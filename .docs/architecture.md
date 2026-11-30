@@ -247,7 +247,7 @@ worker.Dockerfile         Cloud Run 镜像
     - `vexto-scheduler`：启动收集任务；
     - `vexto-budget-push`：调用结算保护；
     - `vexto-tts-invoker`：调用朗读服务；
-  - 建 Workload Identity 池 `github` 和提供方 `vexto-repo`：只接受仓库 `juanchaopan/vexto`、GitHub 环境 `staging` 的令牌，只有主体 `repo:juanchaopan/vexto:environment:staging` 能扮演 `vexto-deploy`；
+  - 建 Workload Identity 池 `github` 和提供方 `vexto-repo`：只接受仓库 `juanchaopan/vexto`、GitHub 环境 `staging` 的令牌，只有主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging` 能扮演 `vexto-deploy`；这是 GitHub 给本仓库签发的不可变主体，带所有者和仓库的编号，改名或重建的同名仓库对不上它；
   - 建 Workload Identity 池 `vercel` 和提供方 `vexto-staging`：签发方 https://oidc.vercel.com/juanchaopan1，受众 https://vercel.com/juanchaopan1，只有主体 `owner:juanchaopan1:project:vexto-staging:environment:production` 能扮演 `vexto-tts-invoker`；
   - 用 Google 的示例镜像作占位，建 Cloud Run 任务 `vexto-collect` 和服务 `vexto-tts`、`vexto-billing-guard`；第一次真正的部署把占位镜像换成 vexto 的镜像；
   - 建 Cloud Scheduler 任务 `vexto-collect`：`*/15 * * * *`（UTC），以 `vexto-scheduler` 的身份调用 Cloud Run API 的 `jobs.run`；建好时是暂停的，第一次真正的部署之后再恢复；
@@ -260,6 +260,8 @@ worker.Dockerfile         Cloud Run 镜像
   - 删掉 `vexto-staging` 的 Production 环境里 Neon 集成加的 `DATABASE_URL` 和 `DATABASE_URL_UNPOOLED`；
   - 从 Vercel 团队 `juanchaopan1` 卸载 Neon 集成（配置 `icfg_kfKFGjiK0twTc2V5HE6zSCgv`），它没法再把这两个变量写回去；
   - Neon 项目 `vexto-staging-db` 和它的分支、数据库、存储桶 `vexto-staging-audio` 都没有改动，GitHub 环境 `staging` 里的连接地址照常可用。
+- #10 执行过的操作：
+  - 在 `vexto-deploy` 上把 `roles/iam.workloadIdentityUser` 授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，删掉不带编号的主体 `repo:juanchaopan/vexto:environment:staging` 的绑定。
 - Node 版本由 `package.json` 的 `engines`（26.x）决定，函数地区由 `vercel.json` 决定，都不在 Vercel 项目设置里改。
 
 ### Google Cloud 的费用
@@ -486,4 +488,4 @@ Vercel 项目 `vexto-staging` 的 Production 环境里只有部署写进去的�
 - Speak 用什么判定：由 spike #4 决定，Speak 复习在 #5 实现。
 - 生产环境的搭建：包括改名、地址、GitHub 环境 `production` 和它的密钥、生产的 Google Cloud 项目、生产用的 Clerk 应用（沿用 lingocurrent 现有的 `lingocurrent-production-auth`，还是在 Clerk 应用 `vexto` 里建生产实例），以及 Clerk 生产实例的邮件问题。
 
-Last changed: #8 (2026-11-30)
+Last changed: #10 (2026-11-30)
