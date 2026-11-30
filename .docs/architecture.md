@@ -441,7 +441,7 @@ AI 评审只在本机做：开 PR 前跑 `/code-review medium` 和 `/security-re
 
 Google Cloud 的身份：不用任何长期的服务账号密钥。
 
-- GitHub 的部署任务通过 Workload Identity Federation 登录，提供方只接受本仓库、GitHub 环境 `staging` 的令牌，换成部署用的服务账号 `vexto-deploy`，有权推送镜像、更新 Cloud Run 和写 Secret Manager。仓库的 OIDC 设置 `use_immutable_subject` 是打开的，GitHub 签发的令牌用带所有者和仓库编号的不可变主体，所以 `vexto-deploy` 上的 `iam.workloadIdentityUser` 只授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，改名或重建的同名仓库对不上它。`vexto-deploy` 在它自己身上有 `iam.serviceAccountTokenCreator`：冒烟测试扮演它自己取 `vexto-tts` 的身份令牌，gcloud 要先为它自己取得访问令牌；取到身份令牌后，冒烟测试的步骤删掉 Google 的凭据再跑测试（见下文的冒烟测试和 0020）。
+- GitHub 的部署任务通过 Workload Identity Federation 登录，提供方只接受本仓库、GitHub 环境 `staging` 的令牌，换成部署用的服务账号 `vexto-deploy`，有权推送镜像、更新 Cloud Run 和写 Secret Manager。仓库的 OIDC 设置 `use_immutable_subject` 是打开的，GitHub 签发的令牌用带所有者和仓库编号的不可变主体，所以 `vexto-deploy` 上的 `iam.workloadIdentityUser` 只授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，改名或重建的同名仓库对不上它。`vexto-deploy` 在它自己身上有 `iam.serviceAccountTokenCreator`：冒烟测试扮演它自己取 `vexto-tts` 的身份令牌，gcloud 要先为它自己取得访问令牌；取到身份令牌后，冒烟测试的步骤删掉现成的 Google 凭据再跑测试，这是纵深防御，不是隔离（见下文的冒烟测试和 0020）。
 - Web 应用用 Vercel 的 OIDC 令牌（Vercel 项目要开启 OIDC 联合），提供方只接受团队 `juanchaopan1` 的项目 `vexto-staging` 的 Production 环境，换成只有 `vexto-tts` 调用权限（Run Invoker）的服务账号。
 - 朗读服务和结算保护设成需要认证，只有 Run Invoker 能调用；Cloud Scheduler 和预算通知用各自的服务账号调用。
 - 收集任务和朗读服务的运行身份只能读模型存储桶和它们自己的 Secret Manager 密钥；结算保护的运行身份只能停用本项目的结算。
@@ -482,7 +482,7 @@ Vercel 项目 `vexto-staging` 的 Production 环境里只有部署写进去的�
 
 成员名单：`task member -- add|revoke|list <邮箱> --target <环境>` 修改目标环境数据库里的成员表。数据库连接地址由 Neon CLI（`neonctl`，用 `pnpm dlx` 临时运行，版本写死在 `Taskfile.yml` 里）按配置里写的该目标的 Neon 项目和分支取得，项目所有者事先在本机用它登录一次；地址只在内存里交给脚本，不显示，也不写进文件。不用 GitHub 工作流做这件事，因为公开仓库的运行日志和输入谁都能看，会暴露成员的邮箱。
 
-冒烟测试不需要外部账号：访问健康检查接口；确认没登录时 `/` 转到 Clerk 的登录页、`/api/me` 返回 401；用部署任务的 Google 身份取得朗读服务的身份令牌（在日志里遮住），检查它的 `GET /health`，请它把 `Hello` 合成到 `smoke/check.mp3`，再用该目标的 `S3_*` 值从存储桶读回检查。所以冒烟测试的步骤从 GitHub 环境拿到 `S3_*` 的值，只放在测试的环境变量里。这一步取到身份令牌后，先删掉 Google Cloud 登录写下的凭据文件和 gcloud 的配置目录（gcloud 登录时在那里存了一份），清掉指向它们的环境变量和向 GitHub 换取 OIDC 令牌用的两个变量，再跑测试；测试和它用到的包都拿不到能扮演 `vexto-deploy` 的凭据，读存储桶只用 `S3_*` 的值。生产只跑同时打了 `@production-safe` 的测试，这几个都是。
+冒烟测试不需要外部账号：访问健康检查接口；确认没登录时 `/` 转到 Clerk 的登录页、`/api/me` 返回 401；用部署任务的 Google 身份取得朗读服务的身份令牌（在日志里遮住），检查它的 `GET /health`，请它把 `Hello` 合成到 `smoke/check.mp3`，再用该目标的 `S3_*` 值从存储桶读回检查。所以冒烟测试的步骤从 GitHub 环境拿到 `S3_*` 的值，只放在测试的环境变量里。这一步取到身份令牌后，先删掉 Google Cloud 登录写下的凭据文件和 gcloud 的配置目录（gcloud 登录时在那里存了一份），清掉指向它们的环境变量和向 GitHub 换取 OIDC 令牌用的两个变量，再跑测试；测试开始时手里没有现成的 Google 凭据，读存储桶只用 `S3_*` 的值。这是纵深防御，不是隔离：`unset` 只改这一步的 shell，同一台运行器上的进程仍能从父进程的环境（`/proc/$PPID/environ`）读到那两个变量，运行器上还能免密码使用 sudo，专门去找的进程拿到它们就能向 GitHub 要这个环境的 OIDC 令牌，换成 `vexto-deploy`（见 0020 的代价）。生产只跑同时打了 `@production-safe` 的测试，这几个都是。
 
 ## 待定事项
 
