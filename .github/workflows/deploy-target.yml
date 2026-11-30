@@ -1,10 +1,10 @@
-# Deploys one commit to one target. In order: copies the web application's runtime values into
-# the target's Vercel project, applies the database migrations, builds the web application, logs
-# in to Google Cloud, copies the Cloud Run secrets into Secret Manager, builds and pushes the
-# worker image, points the Cloud Run job and services at it, deploys the web application, and
-# runs the smoke tests against the target. The web application and Cloud Run always run the same
-# commit. Called by ci for staging after every passing push to main, and by the manual deploy
-# workflow.
+# Deploys one commit to one target. In order: installs the browsers the smoke tests use, copies
+# the web application's runtime values into the target's Vercel project, applies the database
+# migrations, builds the web application, logs in to Google Cloud, copies the Cloud Run secrets
+# into Secret Manager, builds and pushes the worker image, points the Cloud Run job and services at
+# it, deploys the web application, and runs the smoke tests against the target. The web
+# application and Cloud Run always run the same commit. Called by ci for staging after every
+# passing push to main, and by the manual deploy workflow.
 #
 # ci's runs on main do not cancel each other, so an older commit's run can reach its staging
 # deployment after a newer commit's. ci therefore sets only-if-main-head: the job then checks,
@@ -45,9 +45,9 @@
 # must match syncStepEnv() in scripts/lib/runtime-env.ts, which a unit test checks.
 #
 # The Google Cloud login writes a short-lived credentials file into the workspace for gcloud.
-# The steps that run the project's build code (the migrations and the web application's build)
-# come before it, and the worker image's build context leaves out everything but the files it
-# names (.dockerignore).
+# The steps that run the project's code or its dependencies' (the browser install, the migrations
+# and the web application's build) come before it, and the worker image's build context leaves
+# out everything but the files it names (.dockerignore).
 #
 # The local setup action is referenced as ./...: actionlint cannot parse GitHub's
 # self-repository form $/... yet, so zizmor's self-repository finding is ignored on that line.
@@ -189,6 +189,12 @@ jobs:
         env:
           COMMIT: ${{ inputs.ref }}
         run: node scripts/google-cloud-names.ts >> "$GITHUB_OUTPUT"
+
+      # The smoke tests at the end drive Chromium and WebKit. Installing them before anything
+      # changes means a failed install leaves the target as it was.
+      - name: Install the browsers and their system libraries
+        if: steps.head.outputs.deploy == 'true'
+        run: task browsers -- --with-deps
 
       # Runs before the migrations, so a value stored under the wrong kind stops the deployment
       # before the database changes. Every value the Cloud Run resources read is also one the web
