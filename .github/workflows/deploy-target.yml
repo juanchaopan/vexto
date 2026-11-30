@@ -52,8 +52,12 @@
 # after the deployment they check, and need the login only for the speech service's identity
 # token: their step takes the token, then deletes the credentials file and gcloud's configuration
 # and unsets the variables that point at them and the ones that let a process ask GitHub for a new
-# OIDC token, so the tests and their packages run with no way to act as the deployment's service
-# account.
+# OIDC token, so the tests and their packages start with no ready-made credentials. This is
+# defence in depth, not isolation: unset changes only the step's shell, so a process on the runner
+# that goes looking can still read the two OIDC request variables from a parent process's
+# environment (/proc/$PPID/environ, or any process's through the runner's passwordless sudo), ask
+# GitHub for an OIDC token for this environment and exchange it for the deployment's service
+# account. Running the smoke tests in a separate job without id-token: write would close that gap.
 #
 # The local setup action is referenced as ./...: actionlint cannot parse GitHub's
 # self-repository form $/... yet, so zizmor's self-repository finding is ignored on that line.
@@ -324,8 +328,10 @@ jobs:
       # login's credentials file and gcloud's configuration directory, where setup-gcloud's login
       # keeps its own copy, and unsets the variables that name them and the two a process uses to
       # ask GitHub for an OIDC token the provider would exchange for the same account. gcloud must
-      # then find no credentials, or the tests do not start. This is the job's last step, and the
-      # auth action's post step accepts a credentials file that is already gone.
+      # then find no credentials, or the tests do not start. The tests therefore start with no
+      # ready-made credentials, but a process that goes looking can still read the two OIDC
+      # variables from a parent process's environment (see the header). This is the job's last
+      # step, and the auth action's post step accepts a credentials file that is already gone.
       - name: Run the smoke tests
         if: steps.head.outputs.deploy == 'true'
         env:
