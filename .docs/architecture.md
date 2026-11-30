@@ -240,7 +240,7 @@ worker.Dockerfile         Cloud Run 镜像
   - 建模型存储桶 `vexto-staging-models`（统一访问控制，禁止公开访问），把固定版本的朗读模型放进 `supertonic-3/aafc6e32416a594460b32413efc49d7fe4ce6d46/`（约 399 MB）；
   - 建 Secret Manager 密钥 `DATABASE_URL`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`，版本由 CD 部署时写入；
   - 建服务账号（都是 `@vexto-staging.iam.gserviceaccount.com`）并授权：
-    - `vexto-deploy`：项目上的 `run.admin`；三个运行身份 `vexto-collect`、`vexto-tts`、`vexto-billing-guard` 上的 `iam.serviceAccountUser`；仓库 `vexto` 上的 `artifactregistry.writer`；三个密钥上的 `secretmanager.secretVersionManager` 和 `secretmanager.secretAccessor`；它自己身上的 `iam.serviceAccountOpenIdTokenCreator`；`vexto-tts` 上的 `run.invoker`；
+    - `vexto-deploy`：项目上的 `run.admin`；三个运行身份 `vexto-collect`、`vexto-tts`、`vexto-billing-guard` 上的 `iam.serviceAccountUser`；仓库 `vexto` 上的 `artifactregistry.writer`；三个密钥上的 `secretmanager.secretVersionManager` 和 `secretmanager.secretAccessor`；它自己身上的 `iam.serviceAccountTokenCreator`（冒烟测试扮演它自己取 `vexto-tts` 的身份令牌，先要为它自己取得访问令牌）；`vexto-tts` 上的 `run.invoker`；
     - `vexto-collect`：读模型存储桶和三个密钥；
     - `vexto-tts`：读模型存储桶和两个 S3 密钥；
     - `vexto-billing-guard`：项目上的 `billing.projectManager`；
@@ -261,7 +261,8 @@ worker.Dockerfile         Cloud Run 镜像
   - 从 Vercel 团队 `juanchaopan1` 卸载 Neon 集成（配置 `icfg_kfKFGjiK0twTc2V5HE6zSCgv`），它没法再把这两个变量写回去；
   - Neon 项目 `vexto-staging-db` 和它的分支、数据库、存储桶 `vexto-staging-audio` 都没有改动，GitHub 环境 `staging` 里的连接地址照常可用。
 - #10 执行过的操作：
-  - 在 `vexto-deploy` 上把 `roles/iam.workloadIdentityUser` 授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，删掉不带编号的主体 `repo:juanchaopan/vexto:environment:staging` 的绑定。
+  - 在 `vexto-deploy` 上把 `roles/iam.workloadIdentityUser` 授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，删掉不带编号的主体 `repo:juanchaopan/vexto:environment:staging` 的绑定；
+  - 在 `vexto-deploy` 自己身上把 `roles/iam.serviceAccountTokenCreator` 授给 `vexto-deploy`，删掉 `roles/iam.serviceAccountOpenIdTokenCreator` 的绑定。
 - Node 版本由 `package.json` 的 `engines`（26.x）决定，函数地区由 `vercel.json` 决定，都不在 Vercel 项目设置里改。
 
 ### Google Cloud 的费用
