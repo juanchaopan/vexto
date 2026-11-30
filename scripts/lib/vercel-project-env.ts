@@ -10,12 +10,27 @@
 // kept from the project's list. The list can hold encrypted values, so neither the response nor
 // any part of it is printed.
 import { z } from 'zod';
-import {
-  envAddArgs,
-  type RuntimeValueWithContent,
-  type StepEnv,
-  type SyncPlan,
-} from './runtime-env.ts';
+import type { RuntimeValueKind, StepEnv, SyncPlan } from './runtime-env.ts';
+
+/** The Vercel environment the sync writes to, and so the one its check looks at. */
+const vercelEnvironment = 'production';
+
+/**
+ * Arguments of `vercel env add` for one value. The value itself is never an argument: the
+ * command reads it from standard input.
+ */
+export function envAddArgs(name: string, kind: RuntimeValueKind) {
+  return [
+    'env',
+    'add',
+    name,
+    '--environment',
+    vercelEnvironment,
+    '--force',
+    '--yes',
+    kind === 'secret' ? '--sensitive' : '--no-sensitive',
+  ];
+}
 
 /** One environment variable of the Vercel project, without its value. */
 export type ProjectEnvEntry = {
@@ -103,9 +118,9 @@ export async function readProjectEnv(env: StepEnv, fetchImpl: typeof fetch = fet
 }
 
 /**
- * The names, among those about to be written, that an integration manages in the Production
- * environment, in the order given. A variable of the same name in other environments only, such
- * as Development or Preview, does not stop the write.
+ * The names, among those about to be written, that an integration manages in the environment
+ * the sync writes to, in the order given. A variable of the same name in other environments
+ * only, such as Development or Preview, does not stop the write.
  */
 export function integrationManagedNames(
   names: readonly string[],
@@ -114,7 +129,9 @@ export function integrationManagedNames(
   return names.filter((name) =>
     entries.some(
       (entry) =>
-        entry.key === name && entry.managedByIntegration && entry.targets.includes('production'),
+        entry.key === name &&
+        entry.managedByIntegration &&
+        entry.targets.includes(vercelEnvironment),
     ),
   );
 }
@@ -131,7 +148,7 @@ export type VercelSync = {
   readProjectEnv: () => Promise<readonly ProjectEnvEntry[]>;
   /** Runs `vercel` with these arguments and the value on standard input; resolves to its exit code. */
   write: (args: readonly string[], input: string) => Promise<number>;
-  output?: SyncOutput;
+  output: SyncOutput;
 };
 
 /** The reasons the sync stops before its first write; empty when it may write. */
@@ -160,37 +177,24 @@ async function reasonsToStop(sync: VercelSync) {
   return [];
 }
 
-async function writeValue(sync: VercelSync, output: SyncOutput, value: RuntimeValueWithContent) {
-  const { name, kind } = value;
-  const args = envAddArgs(name, kind);
-  output.log(
-    `${sync.dryRun ? 'Would write' : 'Writing'} ${kind} ${name}: vercel ${args.join(' ')}`,
-  );
-  if (sync.dryRun) {
-    return true;
-  }
-  if ((await sync.write(args, value.value)) !== 0) {
-    output.error(`Writing ${name} to Vercel failed.`);
-    return false;
-  }
-  return true;
-}
-
 /**
  * Copies the planned values and resolves to the exit code. The plan's errors, a failed read of
  * the project's variables and a name an integration manages in Production each stop the sync
  * before the first write; the dry run makes the same checks.
  */
 export async function syncVercelEnv(sync: VercelSync): Promise<number> {
-  const { plan, output = console } = sync;
+  const { plan, dryRun, output } = sync;
   const reasons = await reasonsToStop(sync);
   if (reasons.length > 0) {
     reasons.forEach((reason) => output.error(reason));
     return 1;
   }
   let failed = 0;
-  for (const value of plan.upload) {
-    if (!(await writeValue(sync, output, value))) {
+  for (const { name, kind, value } of plan.upload) {
+    const args = envAddArgs(name, kind);
+    output.log(`${dryRun ? 'Would write' : 'Writing'} ${kind} ${name}: vercel ${args.join(' ')}`);
+    if (!dryRun && (await sync.write(args, value)) !== 0) {
+      output.error(`Writing ${name} to Vercel failed.`);
       failed += 1;
     }
   }

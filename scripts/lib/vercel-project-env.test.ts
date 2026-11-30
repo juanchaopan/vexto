@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SyncPlan } from './runtime-env.ts';
 import {
+  envAddArgs,
   integrationManagedNames,
   parseProjectEnv,
   readProjectEnv,
@@ -41,6 +42,25 @@ function recordedSync(
   };
   return { sync, writes, log, errors, reads: () => reads };
 }
+
+describe('envAddArgs', () => {
+  it('overwrites the Production value, as Sensitive for a secret', () => {
+    expect(envAddArgs('DB_URL', 'secret')).toEqual([
+      'env',
+      'add',
+      'DB_URL',
+      '--environment',
+      'production',
+      '--force',
+      '--yes',
+      '--sensitive',
+    ]);
+  });
+
+  it('stores a variable as a plain value', () => {
+    expect(envAddArgs('BUCKET', 'variable').at(-1)).toBe('--no-sensitive');
+  });
+});
 
 describe('syncVercelEnv', () => {
   it('writes nothing when an integration manages a name it would write to Production', async () => {

@@ -6,7 +6,6 @@ import {
   cliEnv,
   cloudRunSecrets,
   cloudRunVariables,
-  envAddArgs,
   otherKindFlag,
   planSync,
   runtimeValues,
@@ -250,24 +249,5 @@ describe('cliEnv', () => {
   it('drops the runtime values and their flags and keeps the rest', () => {
     const env = stepEnv({ DB_URL: 'postgres://x', BUCKET: 'b', VERCEL_TOKEN: 't', PATH: '/bin' });
     expect(cliEnv(env, values)).toEqual({ VERCEL_TOKEN: 't', PATH: '/bin' });
-  });
-});
-
-describe('envAddArgs', () => {
-  it('overwrites the Production value, as Sensitive for a secret', () => {
-    expect(envAddArgs('DB_URL', 'secret')).toEqual([
-      'env',
-      'add',
-      'DB_URL',
-      '--environment',
-      'production',
-      '--force',
-      '--yes',
-      '--sensitive',
-    ]);
-  });
-
-  it('stores a variable as a plain value', () => {
-    expect(envAddArgs('BUCKET', 'variable').at(-1)).toBe('--no-sensitive');
   });
 });

@@ -13,11 +13,10 @@
 //   VERCEL_CLI_VERSION        Vercel CLI version run through pnpm dlx
 //   VERCEL_TOKEN, VERCEL_ORG_ID, VERCEL_PROJECT_ID  the token, team and project; the sync reads
 //                             the project's variables with them, and the Vercel CLI reads them too
-// The sync step of .github/workflows/deploy-target.yml sets these. Before anything is written,
-// the sync reads the project's variables once (names, environments and whether an integration
-// manages each, never the values); a value under the wrong kind, a name the step does not pass,
-// a failed read, or a name an integration manages in Production stops it with nothing written.
-// --dry-run makes the same checks and prints what would be written, by name and kind only.
+// The sync step of .github/workflows/deploy-target.yml sets these. syncVercelEnv in
+// scripts/lib/vercel-project-env.ts checks the plan and the project's variables before anything
+// is written. --dry-run makes the same checks and prints what would be written, by name and kind
+// only.
 //
 // Each value reaches `vercel env add` on standard input and never on a command line. The runtime
 // values and their flags are removed from the CLI's environment, so the CLI sees no other value.
@@ -40,4 +39,5 @@ process.exitCode = await syncVercelEnv({
   dryRun,
   readProjectEnv: () => readProjectEnv(process.env),
   write: (args, input) => runPnpm(['dlx', `vercel@${cliVersion}`, ...args], { env, input }),
+  output: console,
 });
