@@ -256,6 +256,10 @@ worker.Dockerfile         Cloud Run 镜像
   - Vercel 项目 `vexto-staging` 打开 OIDC 联合，签发方模式选 Team；它的 Development 环境写入 Clerk 应用 `vexto` 开发实例的两个值；
   - GitHub 环境 `staging` 设好 #3 的变量和密钥（见下文）；
   - 仓库级别的密钥 `CLERK_SECRET_KEY` 和变量 `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`：Clerk 应用 `vexto` 开发实例的两个值（和 staging 共用，项目所有者 2026-11-22 决定），用 Clerk CLI 取出，经管道直接交给 `gh` 写入，供 CI 的端到端测试用。
+- #8 执行过的操作：
+  - 删掉 `vexto-staging` 的 Production 环境里 Neon 集成加的 `DATABASE_URL` 和 `DATABASE_URL_UNPOOLED`；
+  - 从 Vercel 团队 `juanchaopan1` 卸载 Neon 集成（配置 `icfg_kfKFGjiK0twTc2V5HE6zSCgv`），它没法再把这两个变量写回去；
+  - Neon 项目 `vexto-staging-db` 和它的分支、数据库、存储桶 `vexto-staging-audio` 都没有改动，GitHub 环境 `staging` 里的连接地址照常可用。
 - Node 版本由 `package.json` 的 `engines`（26.x）决定，函数地区由 `vercel.json` 决定，都不在 Vercel 项目设置里改。
 
 ### Google Cloud 的费用
@@ -441,7 +445,7 @@ Google Cloud 的身份：不用任何长期的服务账号密钥。
 
 环境变量和密钥按环境存放，每个值只在一个地方修改：
 
-- **staging 和 production**：以 GitHub 环境 `staging`、`production` 为准，这两个环境各自保存该目标的全部变量和密钥，只允许从 main 部署。应用运行在 Vercel 上，只能读 Vercel 项目里的环境变量，所以部署任务在构建之前，把运行时要用的值从 GitHub 环境经标准输入写进该目标 Vercel 项目的 Production 环境：密钥写成 Sensitive，变量写成普通类型；GitHub 环境里没有值的名字跳过；某个值存成了错误的类型（密钥存成了变量，或者反过来）时停止同步。Cloud Run 要用的密钥同样经标准输入写进该目标 Google Cloud 项目的 Secret Manager，值没变就不写新版本，写了新版本就删掉旧版本；变量写成 Cloud Run 的环境变量。Vercel 和 Google Cloud 里的值都只是副本，每次部署都会覆盖。运行时变量的名字和类型以 `scripts/lib/runtime-env.ts` 为准，清单里还写明每个值是 Web 应用用、Cloud Run 用还是都用；部署工作流的同步步骤按名字逐个接收这些值，不接收整个密钥集合，一个单元测试保证工作流里的名字和类型与这份清单完全一致。新加一个运行时值，要同时加进清单和同步步骤。
+- **staging 和 production**：以 GitHub 环境 `staging`、`production` 为准，这两个环境各自保存该目标的全部变量和密钥，只允许从 main 部署。应用运行在 Vercel 上，只能读 Vercel 项目里的环境变量，所以部署任务在构建之前，把运行时要用的值从 GitHub 环境经标准输入写进该目标 Vercel 项目的 Production 环境：密钥写成 Sensitive，变量写成普通类型；GitHub 环境里没有值的名字跳过；某个值存成了错误的类型（密钥存成了变量，或者反过来）时停止同步；写任何值之前先检查目标 Vercel 项目，要写的名字里有由集成管理的变量时，报出这些名字并停止同步，一个值都不写（见 0022）。Cloud Run 要用的密钥同样经标准输入写进该目标 Google Cloud 项目的 Secret Manager，值没变就不写新版本，写了新版本就删掉旧版本；变量写成 Cloud Run 的环境变量。Vercel 和 Google Cloud 里的值都只是副本，每次部署都会覆盖。运行时变量的名字和类型以 `scripts/lib/runtime-env.ts` 为准，清单里还写明每个值是 Web 应用用、Cloud Run 用还是都用；部署工作流的同步步骤按名字逐个接收这些值，不接收整个密钥集合，一个单元测试保证工作流里的名字和类型与这份清单完全一致。新加一个运行时值，要同时加进清单和同步步骤。
 - **本机开发**：保存在 Vercel 项目 `vexto-staging` 的 Development 环境，用 `task env-pull` 生成不提交的 `.env.local`。拉取哪个项目和团队写在 `scripts/env-pull.json` 里，可以用环境变量覆盖。本机的 `DATABASE_URL` 指向本机的 PostgreSQL 容器，对象存储指向本机的 S3Mock，`TTS_SERVICE_URL` 指向本机的朗读服务。
 
 | 名称                                                     | 用途                             | 类型 | 谁读                         | 值从哪来                                                                                                    | 由谁设置      |
@@ -471,7 +475,7 @@ CI 的端到端测试要登录 Clerk，用的两个值存在仓库级别，不�
 | `CLERK_SECRET_KEY`                  | Clerk 密钥     | 密钥 | CI 的 `test-e2e` 任务，由 `scripts/test-e2e.ts` 交给容器 | Clerk 应用 `vexto` 的开发实例（和 staging 共用），Clerk CLI | #3       |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Clerk 公开密钥 | 变量 | 同上                                                     | 同上                                                        | #3       |
 
-Vercel 项目 `vexto-staging` 的 Production 环境里有 Neon 集成接入时自动加的 `DATABASE_URL` 和 `DATABASE_URL_UNPOOLED`，部署时由 GitHub 环境里的值覆盖，以 GitHub 的为准；如果 Vercel 不允许覆盖集成管理的变量，#3 回到这一步重新决定。Development 环境里是 Clerk 应用 `vexto` 开发实例的两个值，供本机开发用。
+Vercel 项目 `vexto-staging` 的 Production 环境里只有部署写进去的值。Vercel 团队上不装往目标 Vercel 项目写变量的集成，Web 应用读的每个值都只来自 GitHub 环境（见 0022）；同步时，要写的名字在目标 Vercel 项目上由集成管理的，在写任何值之前停下，报出这些名字。Development 环境里是 Clerk 应用 `vexto` 开发实例的两个值，供本机开发用。
 
 成员名单：`task member -- add|revoke|list <邮箱> --target <环境>` 修改目标环境数据库里的成员表。数据库连接地址由 Neon CLI（`neonctl`，用 `pnpm dlx` 临时运行，版本写死在 `Taskfile.yml` 里）按配置里写的该目标的 Neon 项目和分支取得，项目所有者事先在本机用它登录一次；地址只在内存里交给脚本，不显示，也不写进文件。不用 GitHub 工作流做这件事，因为公开仓库的运行日志和输入谁都能看，会暴露成员的邮箱。
 
@@ -482,4 +486,4 @@ Vercel 项目 `vexto-staging` 的 Production 环境里有 Neon 集成接入时�
 - Speak 用什么判定：由 spike #4 决定，Speak 复习在 #5 实现。
 - 生产环境的搭建：包括改名、地址、GitHub 环境 `production` 和它的密钥、生产的 Google Cloud 项目、生产用的 Clerk 应用（沿用 lingocurrent 现有的 `lingocurrent-production-auth`，还是在 Clerk 应用 `vexto` 里建生产实例），以及 Clerk 生产实例的邮件问题。
 
-Last changed: #3 (2026-11-23)
+Last changed: #8 (2026-11-30)
