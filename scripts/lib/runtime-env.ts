@@ -140,20 +140,3 @@ export function cliEnv<Env extends StepEnv>(env: Env, values: readonly RuntimeVa
   }
   return result as Env;
 }
-
-/**
- * Arguments of `vercel env add` for one value. The value itself is never an argument: the
- * command reads it from standard input.
- */
-export function envAddArgs(name: string, kind: RuntimeValueKind) {
-  return [
-    'env',
-    'add',
-    name,
-    '--environment',
-    'production',
-    '--force',
-    '--yes',
-    kind === 'secret' ? '--sensitive' : '--no-sensitive',
-  ];
-}
