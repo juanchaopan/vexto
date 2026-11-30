@@ -105,7 +105,7 @@ CI 总是跑全部检查。PR 上的每一项都是必过检查：
 
 合并到 main 后，`ci` 再完整跑一遍，全部通过后自动部署 staging，并跑冒烟测试。main 上每个提交的 `ci` 各自运行，后来的推送不会取消前面的，所以先推送的提交可能后跑完。部署 staging 时排队，一次只部署一个；轮到某个提交部署时，如果它已经不是 main 的最新提交，就跳过部署，任务照样算成功，日志里写明跳过的原因，这样晚跑完的旧提交不会把 staging 上的新代码盖掉。手动部署用工作流 `deploy`：选目标 staging 或 production，填版本标签（如 `v1.2.3`），staging 也可以填 main 上的提交 SHA；这个提交必须在 main 上，并且它在 main 上的 `ci` 已经跑完、全部检查通过。手动部署不检查是不是 main 的最新提交，可以有意部署旧版本。
 
-一次部署（`.github/workflows/deploy-target.yml`）按这个顺序：把 Web 应用的运行时值写进 Vercel → 迁移数据库 → 构建 Web 应用 → 用 Workload Identity Federation 登录 Google Cloud → 把 Cloud Run 的密钥写进 Secret Manager → 构建并推送镜像 → 更新 Cloud Run 任务和服务 → 部署 Web 应用 → 冒烟测试。Web 应用和 Cloud Run 总是同一个提交。Google Cloud 的登录会在工作区写一个短期的凭据文件，所以会运行项目构建代码的两步（迁移和 Web 应用的构建）放在登录之前，镜像的构建上下文只收 `.dockerignore` 里列出的文件。
+一次部署（`.github/workflows/deploy-target.yml`）按这个顺序：安装冒烟测试用的浏览器 → 把 Web 应用的运行时值写进 Vercel → 迁移数据库 → 构建 Web 应用 → 用 Workload Identity Federation 登录 Google Cloud → 把 Cloud Run 的密钥写进 Secret Manager → 构建并推送镜像 → 更新 Cloud Run 任务和服务 → 部署 Web 应用 → 冒烟测试。Web 应用和 Cloud Run 总是同一个提交。Google Cloud 的登录会在工作区写一个短期的凭据文件，gcloud 登录时在它的配置目录里也存一份，所以安装软件包或运行项目构建代码的三步（浏览器的安装、迁移和 Web 应用的构建）放在登录之前，镜像的构建上下文只收 `.dockerignore` 里列出的文件。冒烟测试的步骤先取朗读服务的身份令牌，再删掉凭据文件和 gcloud 的配置目录，清掉指向它们的环境变量和向 GitHub 换取 OIDC 令牌用的两个变量，确认 gcloud 已经没有凭据后才跑测试，所以冒烟测试开始时手里没有现成的 Google 凭据。这是纵深防御，不是隔离：`unset` 只改这一步的 shell，同一台运行器上的进程仍能从父进程的环境（`/proc/$PPID/environ`）读到那两个变量，运行器上还能免密码使用 sudo，专门去找的进程拿到它们就能向 GitHub 要这个环境的 OIDC 令牌，换成 `vexto-deploy`（见 `.docs/decisions/0020-google-cloud-authentication.md` 的代价）。
 
 ### Google Cloud 的资源名字
 

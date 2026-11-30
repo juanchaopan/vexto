@@ -223,7 +223,7 @@ worker.Dockerfile         Cloud Run 镜像
 | production | Vercel 项目 `lingocurrent-production`                                                                                                                           | 待定                                                        | Neon 项目 `lingocurrent-production-db`（ID `misty-art-39773764`，aws-us-east-2），分支 `production`（`br-mute-sea-bdqamwb7`）；存储桶 `lingocurrent-production-audio`（私有）；Google Cloud 项目以后单独建                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 - staging 在每次合并到 main 且 CI 通过后由 CD 自动部署，部署后跑全部冒烟测试。main 上每个提交各自跑一次 CI，互不取消；部署一次只跑一个，轮到某个提交部署时，如果它已经不是 main 的最新提交，就跳过部署，留给更新的提交。
-- 一次部署按这个顺序：迁移数据库 → 构建并推送镜像 → 更新 Cloud Run 任务和服务 → 部署 Vercel → 冒烟测试。Web 应用和 Cloud Run 总是同一个提交，代码和数据库结构的版本一致。
+- 一次部署按这个顺序：安装冒烟测试用的浏览器 → 迁移数据库 → 构建并推送镜像 → 更新 Cloud Run 任务和服务 → 部署 Vercel → 冒烟测试。Web 应用和 Cloud Run 总是同一个提交，代码和数据库结构的版本一致。
 - 每个目标都有一个手动启动的部署任务；生产只部署 main 上通过 CI 的版本标签。手动部署不检查是不是最新提交，可以有意部署旧版本。
 - 生产的改名、地址、环境和密钥以后单独搭建，在那之前运行生产部署任务会在检查设置的一步失败。搭建时先建 GitHub 环境 `production` 并限定只允许 main 部署，再放密钥。
 - 资源用 `vercel`、`neon`、`gcloud` 和 `gh` 命令行直接创建和修改，不用基础设施即代码。#1 执行过的操作：
@@ -260,6 +260,9 @@ worker.Dockerfile         Cloud Run 镜像
   - 删掉 `vexto-staging` 的 Production 环境里 Neon 集成加的 `DATABASE_URL` 和 `DATABASE_URL_UNPOOLED`；
   - 从 Vercel 团队 `juanchaopan1` 卸载 Neon 集成（配置 `icfg_kfKFGjiK0twTc2V5HE6zSCgv`），它没法再把这两个变量写回去；
   - Neon 项目 `vexto-staging-db` 和它的分支、数据库、存储桶 `vexto-staging-audio` 都没有改动，GitHub 环境 `staging` 里的连接地址照常可用。
+- #10 执行过的操作：
+  - 在 `vexto-deploy` 上把 `roles/iam.workloadIdentityUser` 授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，删掉主体 `repo:juanchaopan/vexto:environment:staging` 的绑定，因为仓库的 OIDC 设置 `use_immutable_subject` 是打开的，GitHub 给本仓库签发的令牌用不可变主体；这种主体带所有者和仓库的编号，改名或重建的同名仓库对不上它；
+  - 在 `vexto-deploy` 自己身上把 `roles/iam.serviceAccountTokenCreator` 授给 `vexto-deploy`，删掉 `roles/iam.serviceAccountOpenIdTokenCreator` 的绑定，因为冒烟测试扮演 `vexto-deploy` 自己取 `vexto-tts` 的身份令牌，gcloud 要先为它自己取得访问令牌。
 - Node 版本由 `package.json` 的 `engines`（26.x）决定，函数地区由 `vercel.json` 决定，都不在 Vercel 项目设置里改。
 
 ### Google Cloud 的费用
@@ -438,7 +441,7 @@ AI 评审只在本机做：开 PR 前跑 `/code-review medium` 和 `/security-re
 
 Google Cloud 的身份：不用任何长期的服务账号密钥。
 
-- GitHub 的部署任务通过 Workload Identity Federation 登录，提供方只接受本仓库、GitHub 环境 `staging` 的令牌，换成部署用的服务账号，有权推送镜像、更新 Cloud Run 和写 Secret Manager。
+- GitHub 的部署任务通过 Workload Identity Federation 登录，提供方只接受本仓库、GitHub 环境 `staging` 的令牌，换成部署用的服务账号 `vexto-deploy`，有权推送镜像、更新 Cloud Run 和写 Secret Manager。仓库的 OIDC 设置 `use_immutable_subject` 是打开的，GitHub 签发的令牌用带所有者和仓库编号的不可变主体，所以 `vexto-deploy` 上的 `iam.workloadIdentityUser` 只授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，改名或重建的同名仓库对不上它。`vexto-deploy` 在它自己身上有 `iam.serviceAccountTokenCreator`：冒烟测试扮演它自己取 `vexto-tts` 的身份令牌，gcloud 要先为它自己取得访问令牌；取到身份令牌后，冒烟测试的步骤删掉现成的 Google 凭据再跑测试，这是纵深防御，不是隔离（见下文的冒烟测试和 0020）。
 - Web 应用用 Vercel 的 OIDC 令牌（Vercel 项目要开启 OIDC 联合），提供方只接受团队 `juanchaopan1` 的项目 `vexto-staging` 的 Production 环境，换成只有 `vexto-tts` 调用权限（Run Invoker）的服务账号。
 - 朗读服务和结算保护设成需要认证，只有 Run Invoker 能调用；Cloud Scheduler 和预算通知用各自的服务账号调用。
 - 收集任务和朗读服务的运行身份只能读模型存储桶和它们自己的 Secret Manager 密钥；结算保护的运行身份只能停用本项目的结算。
@@ -479,11 +482,11 @@ Vercel 项目 `vexto-staging` 的 Production 环境里只有部署写进去的�
 
 成员名单：`task member -- add|revoke|list <邮箱> --target <环境>` 修改目标环境数据库里的成员表。数据库连接地址由 Neon CLI（`neonctl`，用 `pnpm dlx` 临时运行，版本写死在 `Taskfile.yml` 里）按配置里写的该目标的 Neon 项目和分支取得，项目所有者事先在本机用它登录一次；地址只在内存里交给脚本，不显示，也不写进文件。不用 GitHub 工作流做这件事，因为公开仓库的运行日志和输入谁都能看，会暴露成员的邮箱。
 
-冒烟测试不需要外部账号：访问健康检查接口；确认没登录时 `/` 转到 Clerk 的登录页、`/api/me` 返回 401；用部署任务的 Google 身份取得朗读服务的身份令牌（在日志里遮住），检查它的 `GET /health`，请它把 `Hello` 合成到 `smoke/check.mp3`，再用该目标的 `S3_*` 值从存储桶读回检查。所以冒烟测试的步骤从 GitHub 环境拿到 `S3_*` 的值，只放在测试的环境变量里。生产只跑同时打了 `@production-safe` 的测试，这几个都是。
+冒烟测试不需要外部账号：访问健康检查接口；确认没登录时 `/` 转到 Clerk 的登录页、`/api/me` 返回 401；用部署任务的 Google 身份取得朗读服务的身份令牌（在日志里遮住），检查它的 `GET /health`，请它把 `Hello` 合成到 `smoke/check.mp3`，再用该目标的 `S3_*` 值从存储桶读回检查。所以冒烟测试的步骤从 GitHub 环境拿到 `S3_*` 的值，只放在测试的环境变量里。这一步取到身份令牌后，先删掉 Google Cloud 登录写下的凭据文件和 gcloud 的配置目录（gcloud 登录时在那里存了一份），清掉指向它们的环境变量和向 GitHub 换取 OIDC 令牌用的两个变量，再跑测试；测试开始时手里没有现成的 Google 凭据，读存储桶只用 `S3_*` 的值。这是纵深防御，不是隔离：`unset` 只改这一步的 shell，同一台运行器上的进程仍能从父进程的环境（`/proc/$PPID/environ`）读到那两个变量，运行器上还能免密码使用 sudo，专门去找的进程拿到它们就能向 GitHub 要这个环境的 OIDC 令牌，换成 `vexto-deploy`（见 0020 的代价）。生产只跑同时打了 `@production-safe` 的测试，这几个都是。
 
 ## 待定事项
 
 - Speak 用什么判定：由 spike #4 决定，Speak 复习在 #5 实现。
 - 生产环境的搭建：包括改名、地址、GitHub 环境 `production` 和它的密钥、生产的 Google Cloud 项目、生产用的 Clerk 应用（沿用 lingocurrent 现有的 `lingocurrent-production-auth`，还是在 Clerk 应用 `vexto` 里建生产实例），以及 Clerk 生产实例的邮件问题。
 
-Last changed: #8 (2026-11-30)
+Last changed: #10 (2026-11-30)

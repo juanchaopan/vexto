@@ -1,10 +1,10 @@
-# Deploys one commit to one target. In order: copies the web application's runtime values into
-# the target's Vercel project, applies the database migrations, builds the web application, logs
-# in to Google Cloud, copies the Cloud Run secrets into Secret Manager, builds and pushes the
-# worker image, points the Cloud Run job and services at it, deploys the web application, and
-# runs the smoke tests against the target. The web application and Cloud Run always run the same
-# commit. Called by ci for staging after every passing push to main, and by the manual deploy
-# workflow.
+# Deploys one commit to one target. In order: installs the browsers the smoke tests use, copies
+# the web application's runtime values into the target's Vercel project, applies the database
+# migrations, builds the web application, logs in to Google Cloud, copies the Cloud Run secrets
+# into Secret Manager, builds and pushes the worker image, points the Cloud Run job and services at
+# it, deploys the web application, and runs the smoke tests against the target. The web
+# application and Cloud Run always run the same commit. Called by ci for staging after every
+# passing push to main, and by the manual deploy workflow.
 #
 # ci's runs on main do not cancel each other, so an older commit's run can reach its staging
 # deployment after a newer commit's. ci therefore sets only-if-main-head: the job then checks,
@@ -44,10 +44,20 @@
 # context also holds that name, so a value stored under the wrong kind stops the sync. Their envs
 # must match syncStepEnv() in scripts/lib/runtime-env.ts, which a unit test checks.
 #
-# The Google Cloud login writes a short-lived credentials file into the workspace for gcloud.
-# The steps that run the project's build code (the migrations and the web application's build)
-# come before it, and the worker image's build context leaves out everything but the files it
-# names (.dockerignore).
+# The Google Cloud login writes a short-lived credentials file into the workspace, and
+# setup-gcloud logs gcloud in with it, keeping a copy in gcloud's configuration directory. The
+# steps that install packages or run the project's build code (the browser install, the
+# migrations and the web application's build) come before the login, and the worker image's build
+# context leaves out everything but the files it names (.dockerignore). The smoke tests come last,
+# after the deployment they check, and need the login only for the speech service's identity
+# token: their step takes the token, then deletes the credentials file and gcloud's configuration
+# and unsets the variables that point at them and the ones that let a process ask GitHub for a new
+# OIDC token, so the tests and their packages start with no ready-made credentials. This is
+# defence in depth, not isolation: unset changes only the step's shell, so a process on the runner
+# that goes looking can still read the two OIDC request variables from a parent process's
+# environment (/proc/$PPID/environ, or any process's through the runner's passwordless sudo), ask
+# GitHub for an OIDC token for this environment and exchange it for the deployment's service
+# account. Running the smoke tests in a separate job without id-token: write would close that gap.
 #
 # The local setup action is referenced as ./...: actionlint cannot parse GitHub's
 # self-repository form $/... yet, so zizmor's self-repository finding is ignored on that line.
@@ -190,6 +200,12 @@ jobs:
           COMMIT: ${{ inputs.ref }}
         run: node scripts/google-cloud-names.ts >> "$GITHUB_OUTPUT"
 
+      # The smoke tests at the end drive Chromium and WebKit. Installing them before anything
+      # changes means a failed install leaves the target as it was.
+      - name: Install the browsers and their system libraries
+        if: steps.head.outputs.deploy == 'true'
+        run: task browsers -- --with-deps
+
       # Runs before the migrations, so a value stored under the wrong kind stops the deployment
       # before the database changes. Every value the Cloud Run resources read is also one the web
       # application reads, so this step checks them all. Each value goes to the CLI on standard
@@ -304,9 +320,18 @@ jobs:
 
       # Production runs only the smoke tests that are safe against real user data. The speech
       # service's smoke test calls vexto-tts with an identity token of the deployment's service
-      # account for TTS_SERVICE_URL, then reads the fixed smoke object it wrote from the bucket to
-      # check it is a playable MP3. The token is masked in the log; it and the bucket credentials
-      # reach the tests in their environment only.
+      # account for TTS_SERVICE_URL, then reads the fixed smoke object it wrote from the bucket,
+      # with the S3_* values, to check it is a playable MP3. The token is masked in the log; it
+      # and the bucket credentials reach the tests in their environment only.
+      #
+      # The token is all the tests need from Google Cloud. Once it is taken, the step deletes the
+      # login's credentials file and gcloud's configuration directory, where setup-gcloud's login
+      # keeps its own copy, and unsets the variables that name them and the two a process uses to
+      # ask GitHub for an OIDC token the provider would exchange for the same account. gcloud must
+      # then find no credentials, or the tests do not start. The tests therefore start with no
+      # ready-made credentials, but a process that goes looking can still read the two OIDC
+      # variables from a parent process's environment (see the header). This is the job's last
+      # step, and the auth action's post step accepts a credentials file that is already gone.
       - name: Run the smoke tests
         if: steps.head.outputs.deploy == 'true'
         env:
@@ -329,6 +354,19 @@ jobs:
           fi
           echo "::add-mask::$TTS_ID_TOKEN"
           export TTS_ID_TOKEN
+          if [ -z "$GOOGLE_GHA_CREDS_PATH" ]; then
+            echo "::error::The Google Cloud login named no credentials file to delete."
+            exit 1
+          fi
+          rm -f -- "$GOOGLE_GHA_CREDS_PATH"
+          rm -rf -- "${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}"
+          unset GOOGLE_APPLICATION_CREDENTIALS CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE \
+            GOOGLE_GHA_CREDS_PATH CLOUDSDK_CONFIG \
+            ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          if gcloud auth print-access-token > /dev/null 2>&1; then
+            echo "::error::gcloud still has credentials, so the smoke tests do not run."
+            exit 1
+          fi
           if [ "$TARGET" = production ]; then
             task test-smoke -- "$APP_URL" --production-safe
           else
