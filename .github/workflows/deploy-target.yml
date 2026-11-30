@@ -45,9 +45,10 @@
 # must match syncStepEnv() in scripts/lib/runtime-env.ts, which a unit test checks.
 #
 # The Google Cloud login writes a short-lived credentials file into the workspace for gcloud.
-# The steps that run the project's code or its dependencies' (the browser install, the migrations
-# and the web application's build) come before it, and the worker image's build context leaves
-# out everything but the files it names (.dockerignore).
+# The steps that install packages or run the project's build code (the browser install, the
+# migrations and the web application's build) come before it, and the worker image's build
+# context leaves out everything but the files it names (.dockerignore). The smoke tests run after
+# it, because they need the login for the speech service's identity token.
 #
 # The local setup action is referenced as ./...: actionlint cannot parse GitHub's
 # self-repository form $/... yet, so zizmor's self-repository finding is ignored on that line.
