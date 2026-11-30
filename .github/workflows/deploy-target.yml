@@ -44,11 +44,16 @@
 # context also holds that name, so a value stored under the wrong kind stops the sync. Their envs
 # must match syncStepEnv() in scripts/lib/runtime-env.ts, which a unit test checks.
 #
-# The Google Cloud login writes a short-lived credentials file into the workspace for gcloud.
-# The steps that install packages or run the project's build code (the browser install, the
-# migrations and the web application's build) come before it, and the worker image's build
-# context leaves out everything but the files it names (.dockerignore). The smoke tests run after
-# it, because they need the login for the speech service's identity token.
+# The Google Cloud login writes a short-lived credentials file into the workspace, and
+# setup-gcloud logs gcloud in with it, keeping a copy in gcloud's configuration directory. The
+# steps that install packages or run the project's build code (the browser install, the
+# migrations and the web application's build) come before the login, and the worker image's build
+# context leaves out everything but the files it names (.dockerignore). The smoke tests come last,
+# after the deployment they check, and need the login only for the speech service's identity
+# token: their step takes the token, then deletes the credentials file and gcloud's configuration
+# and unsets the variables that point at them and the ones that let a process ask GitHub for a new
+# OIDC token, so the tests and their packages run with no way to act as the deployment's service
+# account.
 #
 # The local setup action is referenced as ./...: actionlint cannot parse GitHub's
 # self-repository form $/... yet, so zizmor's self-repository finding is ignored on that line.
@@ -311,9 +316,16 @@ jobs:
 
       # Production runs only the smoke tests that are safe against real user data. The speech
       # service's smoke test calls vexto-tts with an identity token of the deployment's service
-      # account for TTS_SERVICE_URL, then reads the fixed smoke object it wrote from the bucket to
-      # check it is a playable MP3. The token is masked in the log; it and the bucket credentials
-      # reach the tests in their environment only.
+      # account for TTS_SERVICE_URL, then reads the fixed smoke object it wrote from the bucket,
+      # with the S3_* values, to check it is a playable MP3. The token is masked in the log; it
+      # and the bucket credentials reach the tests in their environment only.
+      #
+      # The token is all the tests need from Google Cloud. Once it is taken, the step deletes the
+      # login's credentials file and gcloud's configuration directory, where setup-gcloud's login
+      # keeps its own copy, and unsets the variables that name them and the two a process uses to
+      # ask GitHub for an OIDC token the provider would exchange for the same account. gcloud must
+      # then find no credentials, or the tests do not start. This is the job's last step, and the
+      # auth action's post step accepts a credentials file that is already gone.
       - name: Run the smoke tests
         if: steps.head.outputs.deploy == 'true'
         env:
@@ -336,6 +348,19 @@ jobs:
           fi
           echo "::add-mask::$TTS_ID_TOKEN"
           export TTS_ID_TOKEN
+          if [ -z "$GOOGLE_GHA_CREDS_PATH" ]; then
+            echo "::error::The Google Cloud login named no credentials file to delete."
+            exit 1
+          fi
+          rm -f -- "$GOOGLE_GHA_CREDS_PATH"
+          rm -rf -- "${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}"
+          unset GOOGLE_APPLICATION_CREDENTIALS CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE \
+            GOOGLE_GHA_CREDS_PATH CLOUDSDK_CONFIG \
+            ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          if gcloud auth print-access-token > /dev/null 2>&1; then
+            echo "::error::gcloud still has credentials, so the smoke tests do not run."
+            exit 1
+          fi
           if [ "$TARGET" = production ]; then
             task test-smoke -- "$APP_URL" --production-safe
           else
