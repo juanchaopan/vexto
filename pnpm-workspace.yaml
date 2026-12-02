@@ -17,3 +17,13 @@ allowBuilds:
   ssh2: false
   cpu-features: false
   protobufjs: false
+
+# Versions forced outside the ranges that dependents declare, each only to fix a vulnerability that
+# `pnpm audit` reports and no upstream release fixes yet.
+# - tar: the dev dependency license-checker-rseidelsohn reaches tar through @npmcli/arborist,
+#   pacote and node-gyp, which accept only tar 7; its high advisories are fixed in 8.0.2. The
+#   license check only reads the installed dependency tree and never extracts an archive, so the
+#   major version does not affect it. Remove this once pacote and node-gyp accept tar 8 and
+#   license-checker-rseidelsohn uses those releases.
+overrides:
+  tar: ^8.0.2
