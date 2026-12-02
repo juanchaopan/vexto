@@ -17,3 +17,11 @@ allowBuilds:
   ssh2: false
   cpu-features: false
   protobufjs: false
+
+# The dev dependency license-checker-rseidelsohn reaches tar through @npmcli/arborist, pacote and
+# node-gyp, which accept only tar 7; its high advisories are fixed in 8.0.2, and the license check
+# never extracts an archive. See .docs/decisions/0023-dependency-overrides.md for when to remove
+# these overrides.
+overrides:
+  pacote>tar: ^8.0.2
+  node-gyp>tar: ^8.0.2
