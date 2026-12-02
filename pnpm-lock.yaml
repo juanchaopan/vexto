@@ -172,7 +172,8 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  tar: ^8.0.2
+  pacote>tar: ^8.0.2
+  node-gyp>tar: ^8.0.2
 
 importers:
 
