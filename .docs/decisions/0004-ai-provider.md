@@ -16,7 +16,7 @@
 
 ## 决定
 
-用 OpenAI 的 `gpt-6-luna`，服务端用 OpenAI 官方 TypeScript SDK 直接调用，不经过网关。模型名放在配置里，不写死在代码里。
+用 OpenAI 的 `gpt-6-luna`，服务端用 OpenAI 官方 TypeScript SDK 直接调用，不经过网关。Speak 的同音词判定也复用这个模型，Speak 盲听转写使用 OpenAI 的 `gpt-transcribe`（见 0024）。模型名都放在配置里，不写死在代码里。
 
 ## 理由
 
@@ -32,4 +32,4 @@
 
 查词质量不够、价格变化，或者 OpenAI 发布了新一代的低价模型时。
 
-Last changed: #1 (2026-11-21)
+Last changed: #5 (2026-12-02)
