@@ -331,9 +331,9 @@ S3Mock 不校验预签名地址的签名，所以“过期的预签名地址不�
 | 步骤检查     | 项目自己的脚本：按 `Step:` 尾行检查每个提交只改了该步骤允许改的文件，跳过把 main 合进来的提交                                                                                                                                                                                                                                                                                                           |
 | PR 标题      | 项目自己的脚本：类型和分支名对应                                                                                                                                                                                                                                                                                                                                                                        |
 | 文档格式     | Prettier + markdownlint-cli2，覆盖 `.docs/` 和根目录的 Markdown                                                                                                                                                                                                                                                                                                                                         |
-| AI 精简      | 开 PR 前在本机跑 `/simplify`                                                                                                                                                                                                                                                                                                                                                                            |
-| AI 评审      | 开 PR 前在本机跑 `/code-review medium`，不在 CI 里跑                                                                                                                                                                                                                                                                                                                                                    |
-| AI 安全评审  | 开 PR 前在本机跑 `/security-review`                                                                                                                                                                                                                                                                                                                                                                     |
+| AI 精简      | 开 PR 前在本机由一个新的代理做：Claude Code 用 `/simplify`；Codex 和 Antigravity 由一个新的子代理按 dev-workflow 的 `review-simplify.md` 做                                                                                                                                                                                                                                                             |
+| AI 评审      | 开 PR 前在本机由一个新的代理做正确性评审，级别 medium：Claude Code 用 `/code-review medium`；Codex 用 `codex review --base main`（没有级别）；Antigravity 由一个新的子代理按 dev-workflow 的 `review-correctness.md` 以 medium 级别做。不在 CI 里跑                                                                                                                                                     |
+| AI 安全评审  | 开 PR 前在本机由一个新的代理做：Claude Code 用 `/security-review`；Codex 和 Antigravity 由一个新的子代理按 dev-workflow 的 `review-security.md` 做                                                                                                                                                                                                                                                      |
 
 git hook 由 lefthook 管理。hook 可以被跳过，所以 hook 里的每项检查在 CI 里都会再跑一遍。
 
@@ -367,7 +367,7 @@ git hook 由 lefthook 管理。hook 可以被跳过，所以 hook 里的每项�
 | 提交前（只查暂存的文件） | Prettier、ESLint、markdownlint、gitleaks；改了工作流时跑 actionlint 和 zizmor                                                                                                                                                              |
 | 写提交信息时             | commitlint、步骤检查                                                                                                                                                                                                                       |
 | 推送前                   | 类型检查、受影响的单元测试                                                                                                                                                                                                                 |
-| 开 PR 前                 | 架构规则、重复代码；受影响的单元、组件、集成（含安全用例）和端到端测试；改了迁移相关的文件时跑迁移测试；`/simplify`、`/code-review medium`、`/security-review`                                                                             |
+| 开 PR 前                 | 架构规则、重复代码；受影响的单元、组件、集成（含安全用例）和端到端测试；改了迁移相关的文件时跑迁移测试；AI 精简、AI 评审和 AI 安全评审，按所用的代理做（见“静态检查”）                                                                     |
 | PR CI                    | 格式、lint、文档格式、密钥泄露、工作流配置、提交信息和步骤检查、PR 标题、类型检查、构建、架构规则、重复代码、CodeQL、依赖漏洞、许可证、全部单元、组件、集成和安全测试，两种浏览器的端到端测试，改了迁移相关的文件时的迁移测试，`risk-gate` |
 | 合并到 main 后           | 完整再跑一遍 CI，通过后部署 staging                                                                                                                                                                                                        |
 | 部署到 staging 后        | 全部冒烟测试                                                                                                                                                                                                                               |
@@ -381,7 +381,7 @@ vexto 是公开仓库，GitHub 标准运行机的 CI 分钟不限量。
 
 ## 评审标准和风险规则
 
-AI 评审只在本机做：开 PR 前跑 `/code-review medium` 和 `/security-review`，不在 CI 里跑，所以不需要 Claude GitHub App 和 API 密钥。CodeQL 在 PR 上留下的代码扫描意见也算评审意见，合并前要处理。
+AI 评审只在本机做：开 PR 前做精简、正确性评审（级别 medium）和安全评审，每项由一个新的代理先读 `REVIEW.md` 和 `AGENTS.md` 再做。开发用 Claude Code、Codex 或 Antigravity 都可以，三种代理各自的命令或说明见“静态检查”的最后三行：有内置命令的照原样用，不改写它的提示词；没有的由新的子代理按 dev-workflow 的 `review-simplify.md`、`review-correctness.md`、`review-security.md` 做。`codex review --base main` 不能带自定义说明，只读 `AGENTS.md`，所以 `AGENTS.md` 写明评审标准在 `REVIEW.md`。CI 里不跑 AI 评审，所以不需要 Claude GitHub App 和 API 密钥；Antigravity 的无界面模式要用交互式登录缓存下来的凭据，也不能在 CI 里评审。CodeQL 在 PR 上留下的代码扫描意见也算评审意见，合并前要处理。
 
 `REVIEW.md` 的内容：
 
@@ -397,7 +397,8 @@ AI 评审只在本机做：开 PR 前跑 `/code-review medium` 和 `/security-re
 风险规则写在 `.github/risk-rules.txt`。CI 任务 `risk` 检出目标分支，用目标分支上的规则文件、分级脚本和 `.nvmrc` 来分级，PR 里改动的规则文件和分级脚本对自己不起作用。以下情况一律算高风险：目标分支上缺规则文件、分级脚本或 `.nvmrc`；PR 改动的文件达到 3000 个（接口最多只返回 3000 个），或者列出的数目和 PR 的改动文件数对不上。工作流 `risk.yml` 本身按 PR 里的版本运行，改了它的 PR 能改掉这道门槛；这类 PR 改的是 `.github/**`，一定是高风险，审批时要专门检查对门槛的改动。
 
 - 高风险：
-  - `.github/**`、`lefthook.yml`、`.claude/**`、`AGENTS.md`、`CLAUDE.md`、`REVIEW.md`、`Taskfile.yml`；
+  - `.github/**`、`lefthook.yml`、`Taskfile.yml`；
+  - 三种代理的设置、技能、子代理、hook 和它们读的规则：`.claude/**`、`.codex/**`、`.agents/**`、`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`REVIEW.md`；
   - 检查工具的配置：`eslint.config.mjs`、`.prettierrc.json`、`.prettierignore`、`.dependency-cruiser.cjs`、`.jscpd.json`、`commitlint.config.mjs`、`.markdownlint-cli2.jsonc`、`.gitleaks.toml`、`tsconfig.json`、`vitest.config.ts`、`playwright.config.ts`；
   - 截图基线 `**/*-snapshots/**`；
   - `**/auth/**`、`drizzle/**`、`**/*.sql`、`**/.env*`、`vercel.json`。
@@ -489,4 +490,4 @@ Vercel 项目 `vexto-staging` 的 Production 环境里只有部署写进去的�
 - Speak 用什么判定：由 spike #4 决定，Speak 复习在 #5 实现。
 - 生产环境的搭建：包括改名、地址、GitHub 环境 `production` 和它的密钥、生产的 Google Cloud 项目、生产用的 Clerk 应用（沿用 lingocurrent 现有的 `lingocurrent-production-auth`，还是在 Clerk 应用 `vexto` 里建生产实例），以及 Clerk 生产实例的邮件问题。
 
-Last changed: #10 (2026-11-30)
+Last changed: #13 (2026-12-01)
