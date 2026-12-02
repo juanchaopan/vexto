@@ -3,7 +3,7 @@
 // earliest (by due time, then card ID), and only when nothing is due the oldest new word (by the
 // card's creation time, then ID). The counts are, per mode, the questions due now and the new
 // words. "Now" is the database's time, so every device and server agrees on what is due.
-import { and, asc, eq, gt, inArray, isNull, lt, lte, min, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, lt, lte, min, sql } from 'drizzle-orm';
 import type { Executor } from '../../../lib/db/client.ts';
 import {
   FINAL_ROUND,
@@ -12,7 +12,7 @@ import {
   vocabularyCards,
   type TranslationOption,
 } from '../../vocabulary/index.ts';
-import { REVIEWABLE_MODES, type ReviewableMode } from '../domain/schedule.ts';
+import type { ReviewableMode } from '../domain/schedule.ts';
 
 const now = sql`now()`;
 
@@ -81,9 +81,7 @@ export async function reviewCounts(
       fresh: sql<number>`count(*) filter (where ${isNew})`.mapWith(Number),
     })
     .from(reviewProgress)
-    .where(
-      and(eq(reviewProgress.ownerId, ownerId), inArray(reviewProgress.mode, [...REVIEWABLE_MODES])),
-    )
+    .where(eq(reviewProgress.ownerId, ownerId))
     .groupBy(reviewProgress.mode);
   const counts: Record<ReviewableMode, ModeCounts> = {
     speak: { due: 0, new: 0 },
@@ -91,15 +89,19 @@ export async function reviewCounts(
     translate: { due: 0, new: 0 },
   };
   for (const row of rows) {
-    if (row.mode === 'speak' || row.mode === 'spell' || row.mode === 'translate') {
-      counts[row.mode] = { due: row.due, new: row.fresh };
-    }
+    counts[row.mode] = { due: row.due, new: row.fresh };
   }
   return counts;
 }
 
-/** A mode's progress with the database's time, held until the transaction ends. */
-export type HeldProgress = { round: number; dueAt: Date | null; now: Date };
+/** A mode's progress and card word forms with the database's time, held until the transaction ends. */
+export type HeldProgress = {
+  round: number;
+  dueAt: Date | null;
+  now: Date;
+  lemma: string;
+  acceptedForms: string[];
+};
 
 function progressQuery(executor: Executor, ownerId: string, cardId: string, mode: ReviewableMode) {
   return executor
@@ -107,6 +109,8 @@ function progressQuery(executor: Executor, ownerId: string, cardId: string, mode
       round: reviewProgress.round,
       dueAt: reviewProgress.dueAt,
       now: sql<Date>`now()`.mapWith(reviewProgress.dueAt),
+      lemma: vocabularyCards.lemma,
+      acceptedForms: vocabularyCards.acceptedForms,
     })
     .from(reviewProgress)
     .innerJoin(vocabularyCards, eq(vocabularyCards.id, reviewProgress.cardId))

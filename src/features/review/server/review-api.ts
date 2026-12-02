@@ -26,10 +26,10 @@ import {
   moveProgress,
   nextCardId,
   nextDueAt,
-  questionCard,
   readProgress,
   reviewCounts,
   translationOptions,
+  type HeldProgress,
 } from './review-queries.ts';
 import { questionOf } from './review-questions.ts';
 import { nextQuestionRequest, type SpeakRequest, type SubmitRequest } from './review-request.ts';
@@ -71,19 +71,6 @@ export async function nextQuestionResult(
 
 type Verdict = { correct: boolean; answer: string };
 
-async function judgeSpelling(
-  tx: Transaction,
-  ownerId: string,
-  cardId: string,
-  text: string,
-): Promise<Verdict> {
-  const card = await questionCard(tx, ownerId, cardId);
-  if (!card) {
-    throw cardNotFound();
-  }
-  return { correct: isAcceptedSpelling(text, card.acceptedForms), answer: card.lemma };
-}
-
 /**
  * Judges a chosen option. An option the card does not have is one of a question shown before the
  * card was replaced, whose options are new, so the card changed meanwhile.
@@ -100,29 +87,24 @@ async function judgeChoice(tx: Transaction, cardId: string, optionId: string): P
   return { correct: optionId === right.id, answer: right.meaningZh };
 }
 
-function judge(tx: Transaction, ownerId: string, body: SubmitRequest): Promise<Verdict> {
-  return body.mode === 'spell'
-    ? judgeSpelling(tx, ownerId, body.cardId, body.answer.text)
-    : judgeChoice(tx, body.cardId, body.answer.optionId.toLowerCase());
-}
-
-async function answerQuestion(
+async function commitAnswer(
   tx: Transaction,
   ownerId: string,
-  body: SubmitRequest,
+  cardId: string,
+  mode: ReviewableMode,
+  resolveVerdict: (progress: HeldProgress) => Promise<Verdict> | Verdict,
 ): Promise<ApiResult> {
-  const mode: ReviewableMode = body.mode;
-  const progress = await holdProgress(tx, ownerId, body.cardId, mode);
+  const progress = await holdProgress(tx, ownerId, cardId, mode);
   if (!progress) {
     throw cardNotFound();
   }
   if (!isAnswerable(progress, progress.now)) {
     throw closedQuestion();
   }
-  const verdict = await judge(tx, ownerId, body);
+  const verdict = await resolveVerdict(progress);
   const step = stepAfter(progress.round, verdict.correct);
   const dueAt = dueAfter(progress.now, step.wait);
-  await moveProgress(tx, ownerId, body.cardId, mode, { round: step.round, dueAt });
+  await moveProgress(tx, ownerId, cardId, mode, { round: step.round, dueAt });
   return dataResult({
     result: verdict.correct ? 'correct' : 'incorrect',
     answer: verdict.answer,
@@ -141,36 +123,17 @@ export function submitAnswerResult(member: RequestMember, body: SubmitRequest): 
     request: { cardId: body.cardId.toLowerCase(), mode: body.mode, answer: body.answer },
   };
   return inTransaction((tx) =>
-    runOperation(tx, { ...operation, requestId }, (work) => answerQuestion(work, ownerId, body)),
+    runOperation(tx, { ...operation, requestId }, (work) =>
+      commitAnswer(work, ownerId, body.cardId, body.mode, (progress) =>
+        body.mode === 'spell'
+          ? {
+              correct: isAcceptedSpelling(body.answer.text, progress.acceptedForms),
+              answer: progress.lemma,
+            }
+          : judgeChoice(work, body.cardId, body.answer.optionId.toLowerCase()),
+      ),
+    ),
   );
-}
-
-async function commitSpeakVerdict(
-  work: Transaction,
-  ownerId: string,
-  cardId: string,
-  result: 'correct' | 'incorrect',
-): Promise<ApiResult> {
-  const progress = await holdProgress(work, ownerId, cardId, 'speak');
-  if (!progress) {
-    throw cardNotFound();
-  }
-  if (!isAnswerable(progress, progress.now)) {
-    throw closedQuestion();
-  }
-  const latestCard = await questionCard(work, ownerId, cardId);
-  if (!latestCard) {
-    throw cardNotFound();
-  }
-  const step = stepAfter(progress.round, result === 'correct');
-  const dueAt = dueAfter(progress.now, step.wait);
-  await moveProgress(work, ownerId, cardId, 'speak', { round: step.round, dueAt });
-  return dataResult({
-    result,
-    answer: latestCard.lemma,
-    round: step.round,
-    dueAt: dueAt?.toISOString() ?? null,
-  });
 }
 
 /** `POST /api/review/speak` for the member. */
@@ -195,9 +158,8 @@ export async function speakAnswerResult(
   if (replayed) {
     return replayed;
   }
-  const card = await questionCard(database, ownerId, body.cardId);
-  const progress = card ? await readProgress(database, ownerId, body.cardId, 'speak') : undefined;
-  if (!card || !progress) {
+  const progress = await readProgress(database, ownerId, body.cardId, 'speak');
+  if (!progress) {
     throw cardNotFound();
   }
   if (!isAnswerable(progress, progress.now)) {
@@ -206,17 +168,20 @@ export async function speakAnswerResult(
   const verdict = await judgeSpokenWord(services ?? modelServices(), {
     ownerId,
     cardId: body.cardId,
-    acceptedForms: card.acceptedForms,
+    acceptedForms: progress.acceptedForms,
     audio: body.audio,
     mimeType: body.mimeType,
   });
   if (verdict.kind === 'invalid') {
     return dataResult({ result: 'invalid' });
   }
-  const outcome = verdict.kind;
+  const correct = verdict.kind === 'correct';
   return inTransaction((tx) =>
     runOperation(tx, { ...operation, requestId }, (work) =>
-      commitSpeakVerdict(work, ownerId, body.cardId, outcome),
+      commitAnswer(work, ownerId, body.cardId, 'speak', (latest) => ({
+        correct,
+        answer: latest.lemma,
+      })),
     ),
   );
 }

@@ -64,21 +64,7 @@ const resultSchema = z.object({
 
 export type SubmitResult = z.infer<typeof resultSchema>;
 
-const speakOutcomeSchema = z.discriminatedUnion('result', [
-  z.object({ result: z.literal('invalid') }),
-  z.object({
-    result: z.literal('correct'),
-    answer: z.string(),
-    round: z.number().int(),
-    dueAt: isoTime.nullable(),
-  }),
-  z.object({
-    result: z.literal('incorrect'),
-    answer: z.string(),
-    round: z.number().int(),
-    dueAt: isoTime.nullable(),
-  }),
-]);
+const speakOutcomeSchema = z.union([z.object({ result: z.literal('invalid') }), resultSchema]);
 
 export type SpeakOutcome = z.infer<typeof speakOutcomeSchema>;
 

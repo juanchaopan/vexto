@@ -171,9 +171,11 @@ function stopMediaRecorder(recorder: MediaRecorder): Promise<void> {
   });
 }
 
-async function openRecorder(
-  stream: MediaStream,
-): Promise<{ recorder: MediaRecorder; chosenMime: string; chunks: Blob[] }> {
+function openRecorder(stream: MediaStream): {
+  recorder: MediaRecorder;
+  chosenMime: string;
+  chunks: Blob[];
+} {
   const chosenMime = pickMimeType();
   try {
     const recorder = chosenMime
@@ -209,17 +211,15 @@ async function startBrowserRecording(
   } catch {
     throw new Error(MIC_ACCESS_ERROR);
   }
-  const { recorder, chosenMime, chunks } = await openRecorder(stream);
+  const { recorder, chosenMime, chunks } = openRecorder(stream);
   const meter = createAudioMeter(stream);
   const startedAt = Date.now();
-  let stopped = false;
   let stopPromise: Promise<RecordingOutcome> | null = null;
 
   const finish = (autoStopped: boolean): Promise<RecordingOutcome> => {
     if (stopPromise) {
       return stopPromise;
     }
-    stopped = true;
     clearTimeout(maxTimer);
     meter.sample();
     const durationMs = autoStopped ? MAX_RECORD_MS : Date.now() - startedAt;
@@ -234,15 +234,12 @@ async function startBrowserRecording(
   };
 
   const maxTimer = setTimeout(() => {
-    if (!stopped) {
-      void finish(true).then(onAutoStop);
-    }
+    void finish(true).then(onAutoStop);
   }, MAX_RECORD_MS);
 
   return {
     stop: () => finish(false),
     cancel() {
-      stopped = true;
       clearTimeout(maxTimer);
       meter.close();
       if (recorder.state !== 'inactive') {

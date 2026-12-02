@@ -31,10 +31,7 @@ export type ReviewSession = {
   text: string;
   optionId: string | null;
   recording: boolean;
-  recordElapsed: number;
   recorded: RecordedClip | null;
-  localError: string | null;
-  pendingOperationId: string | null;
   sending: boolean;
   /** The last submit sent, which Retry sends again as it is. */
   sent: SentSubmission | null;
@@ -46,10 +43,7 @@ const unanswered = {
   text: '',
   optionId: null,
   recording: false,
-  recordElapsed: 0,
   recorded: null,
-  localError: null,
-  pendingOperationId: null,
   sending: false,
   sent: null,
   outcome: null,
@@ -89,10 +83,7 @@ export function leaveReview(mode: ReviewableMode): void {
   sessions[mode].setState({
     active: false,
     recording: false,
-    recordElapsed: 0,
     recorded: null,
-    localError: null,
-    pendingOperationId: null,
   });
 }
 
@@ -114,44 +105,31 @@ export function chooseOption(mode: ReviewableMode, optionId: string): void {
   sessions[mode].setState({ optionId });
 }
 
-/** Prepares a Speak session when the person presses Hold to record or re-record. */
+/** Clears a prior Speak invalid banner when the person presses Hold to record or re-record. */
 export function prepareSpeakRecording(): void {
-  sessions.speak.setState((session) => ({
-    localError: null,
-    outcome: session.outcome?.kind === 'invalid' ? null : session.outcome,
-  }));
+  if (sessions.speak.getState().outcome?.kind === 'invalid') {
+    sessions.speak.setState({ outcome: null });
+  }
 }
 
-/** Marks Speak recording active at elapsed time 0. */
+/** Marks Speak recording active. */
 export function enterSpeakRecording(): void {
-  sessions.speak.setState({ recording: true, recordElapsed: 0, localError: null });
+  sessions.speak.setState({ recording: true });
 }
 
-/** Updates the live Speak recording timer in seconds. */
-export function setSpeakElapsed(seconds: number): void {
-  sessions.speak.setState({ recordElapsed: seconds });
-}
-
-/** Stores a new validated Speak recording, revoking any previous clip and resetting operationId. */
+/** Stores a new validated Speak recording, revoking any previous clip and clearing prior submit state. */
 export function acceptSpeakClip(clip: RecordedClip): void {
   revokeClip(sessions.speak.getState().recorded);
   sessions.speak.setState({
     recording: false,
-    recordElapsed: 0,
     recorded: clip,
-    localError: null,
-    pendingOperationId: null,
     sent: null,
   });
 }
 
-/** Ends Speak recording with a local precheck or microphone error, keeping any prior clip. */
-export function failSpeakRecording(message: string): void {
-  sessions.speak.setState({
-    recording: false,
-    recordElapsed: 0,
-    localError: message,
-  });
+/** Ends Speak recording without replacing any prior clip. */
+export function stopSpeakRecording(): void {
+  sessions.speak.setState({ recording: false });
 }
 
 /** Whether the answer can no longer be changed: on its way, or its final/offline outcome is set. */

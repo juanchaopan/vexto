@@ -54,7 +54,7 @@ function buildSubmission(
     }
     return {
       submission: {
-        operationId: state.pendingOperationId ?? crypto.randomUUID(),
+        operationId: state.sent?.mode === 'speak' ? state.sent.operationId : crypto.randomUUID(),
         cardId: question.cardId,
         mode: 'speak',
         audio: state.recorded.blob,
@@ -110,7 +110,7 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
       session.setState({ sending: false, outcome: { kind: 'offline' } });
     } else if (hasErrorCode(error, 'CONFLICT')) {
       progressChanged(queryClient);
-      session.setState({ sending: false, outcome: { kind: 'changed' }, pendingOperationId: null });
+      session.setState({ sending: false, outcome: { kind: 'changed' } });
     } else if (hasErrorCode(error, 'NOT_FOUND')) {
       progressChanged(queryClient);
       showToast(DELETED);
@@ -129,7 +129,6 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
     session.setState({
       sending: true,
       sent: submission,
-      pendingOperationId: submission.operationId,
       outcome: null,
       ...answerOf(submission),
     });
@@ -140,7 +139,7 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
           session.setState({
             sending: false,
             outcome: { kind: 'invalid' },
-            pendingOperationId: null,
+            sent: null,
           });
         }
         return;
@@ -150,7 +149,6 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
         session.setState({
           sending: false,
           outcome: { kind: 'answered', result },
-          pendingOperationId: null,
         });
       }
     } catch (error) {

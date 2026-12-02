@@ -8,15 +8,14 @@
 // at most 80 characters and is read-only once the answer is sent. Words on either side of a blank
 // can be looked up; a selection that reaches into a blank says
 // `Select words on one side of the blank.` and asks nothing.
-import { Button } from '../../../lib/ui/button.tsx';
 import { ExampleCarousel } from '../../../lib/ui/example-carousel.tsx';
-import { Icon } from '../../../lib/ui/icon.tsx';
 import { useLookupBridge, type ExampleLookupContext } from '../../../lib/ui/lookup-bridge.ts';
-import { useSpeech, type Speech } from '../../../lib/ui/speech-audio.ts';
+import { useSpeech } from '../../../lib/ui/speech-audio.ts';
 import { SpeechFailureRow } from '../../../lib/ui/speech-controls.tsx';
 import { showToast } from '../../../lib/ui/toast.tsx';
 import { isShown, standInText, touchesGap, type ClozeSegment } from '../domain/cloze.ts';
 import { SPELL_ANSWER_MAX_LENGTH } from '../domain/spelling.ts';
+import { PlayExampleButton } from './play-example-button.tsx';
 import type { SpellQuestion } from './review-api.ts';
 import { isLocked, showExample, useSession, writeAnswer } from './review-session.ts';
 import { SelectWordsButton } from './select-words-button.tsx';
@@ -28,26 +27,6 @@ const WORD = /[\p{L}\p{N}]/u;
 /** The parts of an example a person can choose words from: the text around its blanks. */
 function choosableParts(segments: readonly ClozeSegment[]) {
   return segments.filter(isShown).filter((segment) => WORD.test(segment.text));
-}
-
-type PlayExampleProps = { speech: Speech; cardId: string; exampleId: string };
-
-function PlayExample({ speech, cardId, exampleId }: PlayExampleProps) {
-  const generating = speech.pending !== null;
-  return (
-    <Button
-      aria-label={generating ? 'Generating example audio' : 'Play the full example'}
-      aria-busy={generating || undefined}
-      onClick={() => {
-        if (!generating) {
-          speech.play('example', { kind: 'card-example', cardId, exampleId });
-        }
-      }}
-    >
-      <Icon name={generating ? 'loader-circle' : 'volume-2'} spin={generating} />
-      Play example
-    </Button>
-  );
 }
 
 function AnswerField() {
@@ -110,7 +89,7 @@ export function SpellPrompt({ question }: { question: SpellQuestion }) {
         }}
         lead={
           shown ? (
-            <PlayExample speech={speech} cardId={question.cardId} exampleId={shown.id} />
+            <PlayExampleButton speech={speech} cardId={question.cardId} exampleId={shown.id} />
           ) : undefined
         }
         controls={

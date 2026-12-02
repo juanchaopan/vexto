@@ -2,7 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { ApiError } from './errors.ts';
 import { dataResult } from './responses.ts';
-import { handleRequest, newRequestId, parseInput, readJsonBody } from './route.ts';
+import {
+  handleRequest,
+  newRequestId,
+  parseInput,
+  readJsonBody,
+  readMultipartBody,
+} from './route.ts';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -104,5 +110,39 @@ describe('readJsonBody', () => {
     });
     await expect(readJsonBody(post(''), schema)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
     expect(await readJsonBody(post(''), z.undefined())).toBeUndefined();
+  });
+});
+
+describe('readMultipartBody', () => {
+  it('reads a multipart/form-data body', async () => {
+    const form = new FormData();
+    form.set('cardId', 'card-1');
+    const request = new Request('http://localhost/api/x', { method: 'POST', body: form });
+
+    const parsed = await readMultipartBody(request);
+
+    expect(parsed.get('cardId')).toBe('card-1');
+  });
+
+  it('refuses non-multipart content types and malformed multipart payloads as INVALID_INPUT', async () => {
+    const jsonRequest = new Request('http://localhost/api/x', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    const brokenMultipart = new Request('http://localhost/api/x', {
+      method: 'POST',
+      headers: { 'content-type': 'multipart/form-data' },
+      body: 'not multipart',
+    });
+
+    await expect(readMultipartBody(jsonRequest)).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: 'The request body must be multipart/form-data.',
+    });
+    await expect(readMultipartBody(brokenMultipart)).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: 'The request body must be multipart/form-data.',
+    });
   });
 });

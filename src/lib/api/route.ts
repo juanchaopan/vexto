@@ -1,7 +1,8 @@
 // The frame every Route Handler of the web application runs in: each request gets an ID, the
 // handler's result is sent as JSON, an ApiError is answered with its code, and anything else is
 // logged under the request ID and answered as INTERNAL without its message. Also the readers of
-// request input the handlers share: a JSON body, a query string, and text bound for the database.
+// request input the handlers share: a JSON or multipart body, a query string, and text bound for
+// the database.
 import { z } from 'zod';
 import { errorFields, log } from '../log.ts';
 import { ApiError } from './errors.ts';
@@ -57,6 +58,19 @@ export async function readJsonBody<T>(request: Request, schema: z.ZodType<T>): P
     throw new ApiError('INVALID_INPUT', 'The request body is not JSON.');
   }
   return parseInput(schema, value);
+}
+
+/** Reads a multipart/form-data request body, refusing other content types or malformed payloads. */
+export async function readMultipartBody(request: Request): Promise<FormData> {
+  const contentType = request.headers.get('content-type') ?? '';
+  if (contentType.split(';', 1)[0].trim().toLowerCase() !== 'multipart/form-data') {
+    throw new ApiError('INVALID_INPUT', 'The request body must be multipart/form-data.');
+  }
+  try {
+    return await request.formData();
+  } catch {
+    throw new ApiError('INVALID_INPUT', 'The request body must be multipart/form-data.');
+  }
 }
 
 /**
