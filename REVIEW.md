@@ -1,6 +1,6 @@
 # 评审标准
 
-开 PR 前在本机跑 `/code-review medium` 和 `/security-review`，评审按下面的规则看代码。CI 里不跑 AI 评审。
+开 PR 前在本机做 AI 评审，Claude Code、Codex 和 Antigravity 各自的做法见 `AGENTS.md`；评审按下面的规则看代码。CI 里不跑 AI 评审。
 
 ## 规则
 

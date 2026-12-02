@@ -88,7 +88,15 @@ git hook 由 lefthook 管理，`task setup` 会装好。hook 调用和 CI 相同
 
 1. `task arch` 和 `task duplication`；
 2. 受影响的单元、组件、集成（含安全用例）和端到端测试；改了迁移相关的文件时跑 `task test-migration`；
-3. `/simplify`，然后 `/code-review medium` 和 `/security-review`，评审标准见 `REVIEW.md`。
+3. AI 精简，然后 AI 正确性评审（级别 medium）和 AI 安全评审。每项由一个新的代理先读 `REVIEW.md` 和 `AGENTS.md` 再做，评审标准见 `REVIEW.md`。用 Claude Code、Codex 或 Antigravity 都可以，各自按下表做；内置命令照原样用，不改写它们的提示词：
+
+   | 代理        | 精简                                                 | 正确性评审                                                        | 安全评审                                             |
+   | ----------- | ---------------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------- |
+   | Claude Code | `/simplify`                                          | `/code-review medium`                                             | `/security-review`                                   |
+   | Codex       | 新的子代理按 dev-workflow 的 `review-simplify.md` 做 | `codex review --base main`（没有级别）                            | 新的子代理按 dev-workflow 的 `review-security.md` 做 |
+   | Antigravity | 新的子代理按 dev-workflow 的 `review-simplify.md` 做 | 新的子代理按 dev-workflow 的 `review-correctness.md` 以 medium 做 | 新的子代理按 dev-workflow 的 `review-security.md` 做 |
+
+CI 里不跑 AI 评审，不装 Claude GitHub App，也不设 API 密钥；Antigravity 的无界面模式要用交互式登录缓存下来的凭据，也不能在 CI 里评审。
 
 CI 总是跑全部检查。PR 上的每一项都是必过检查：
 
@@ -99,7 +107,7 @@ CI 总是跑全部检查。PR 上的每一项都是必过检查：
 
 要不要跑迁移测试由 CI 的 `test-migration` 任务判断：PR 或推送改了迁移相关的文件时才运行 `task test-migration`，没有改时直接报告成功。`task test-migration` 本身不做这个判断，每次都跑全部迁移测试。
 
-风险和人工审批：`risk` 用目标分支上的 `.github/risk-rules.txt` 和分级脚本给 PR 打上 `risk:low`、`risk:medium` 或 `risk:high`；GitHub 最多列出 3000 个改动的文件，列出的数目达到 3000 或者和 PR 记录的不一致时，一律算高风险。中、高风险的 PR 要有人看过之后加上 `human-reviewed` 标签，`risk-gate` 才会通过；它只认在 PR 当前的最新提交到达之后加上的标签，所以有新提交后要看过新提交再重新加上（有新提交时 `risk` 也会去掉这个标签）。规则和分级脚本取自目标分支，PR 改了它们要合并后才生效；但工作流 `.github/workflows/risk.yml` 在 PR 上跑的是 PR 自己的版本，改了它的 PR 可以改掉自己的门禁。这样的 PR 一律是高风险，评审时要检查门禁的改动。
+风险和人工审批：`risk` 用目标分支上的 `.github/risk-rules.txt` 和分级脚本给 PR 打上 `risk:low`、`risk:medium` 或 `risk:high`；GitHub 最多列出 3000 个改动的文件，列出的数目达到 3000 或者和 PR 记录的不一致时，一律算高风险。三种代理的设置、技能、子代理、hook 和规则（`.claude/**`、`.codex/**`、`.agents/**`、`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`REVIEW.md`）决定代码怎样写、检查怎样做，改了它们的 PR 也是高风险。中、高风险的 PR 要有人看过之后加上 `human-reviewed` 标签，`risk-gate` 才会通过；它只认在 PR 当前的最新提交到达之后加上的标签，所以有新提交后要看过新提交再重新加上（有新提交时 `risk` 也会去掉这个标签）。规则和分级脚本取自目标分支，PR 改了它们要合并后才生效；但工作流 `.github/workflows/risk.yml` 在 PR 上跑的是 PR 自己的版本，改了它的 PR 可以改掉自己的门禁。这样的 PR 一律是高风险，评审时要检查门禁的改动。
 
 ## 部署
 
