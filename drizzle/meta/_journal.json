@@ -15,6 +15,13 @@
       "when": 1795389731949,
       "tag": "0001_seed_and_shared_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796239742232,
+      "tag": "0002_speak_usage_kinds",
+      "breakpoints": true
     }
   ]
 }

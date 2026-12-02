@@ -243,6 +243,129 @@ describe('trackUsage', () => {
       expect.objectContaining({ status: 'unknown', estimatedCost: null, priceVersion: null }),
     ]);
   });
+
+  it('records speak_transcribe with audio duration cost and byteCount, and leaves cost empty when audioMs is unknown', async () => {
+    const memberId = await newMember();
+    const pricedCardId = randomUUID();
+    const unknownDurationCardId = randomUUID();
+
+    await trackUsage(
+      db,
+      {
+        kind: 'speak_transcribe',
+        provider: aiConfig.provider,
+        model: aiConfig.transcription.model,
+        ownerId: memberId,
+        resourceType: 'card',
+        resourceId: pricedCardId,
+      },
+      async () => ({
+        result: { text: 'resilient' },
+        outcome: {
+          status: 'succeeded',
+          requestId: 'req_transcribe_1',
+          audioMs: 2_000,
+          byteCount: 18_432,
+        },
+      }),
+      () => ({ status: 'failed' }),
+    );
+
+    expect(await recordsFor(pricedCardId)).toEqual([
+      expect.objectContaining({
+        kind: 'speak_transcribe',
+        provider: aiConfig.provider,
+        model: aiConfig.transcription.model,
+        ownerId: memberId,
+        resourceType: 'card',
+        resourceId: pricedCardId,
+        status: 'succeeded',
+        requestId: 'req_transcribe_1',
+        audioMs: 2_000,
+        byteCount: 18_432,
+        estimatedCost: '0.000150',
+        priceVersion: priceConfig.version,
+      }),
+    ]);
+
+    await trackUsage(
+      db,
+      {
+        kind: 'speak_transcribe',
+        provider: aiConfig.provider,
+        model: aiConfig.transcription.model,
+        ownerId: memberId,
+        resourceType: 'card',
+        resourceId: unknownDurationCardId,
+      },
+      async () => ({
+        result: { text: 'resilient' },
+        outcome: {
+          status: 'succeeded',
+          requestId: 'req_transcribe_2',
+          byteCount: 12_000,
+        },
+      }),
+      () => ({ status: 'failed' }),
+    );
+
+    expect(await recordsFor(unknownDurationCardId)).toEqual([
+      expect.objectContaining({
+        kind: 'speak_transcribe',
+        status: 'succeeded',
+        requestId: 'req_transcribe_2',
+        audioMs: null,
+        byteCount: 12_000,
+        estimatedCost: null,
+        priceVersion: null,
+      }),
+    ]);
+  });
+
+  it('records speak_homophone with token usage and estimated cost', async () => {
+    const memberId = await newMember();
+    const cardId = randomUUID();
+
+    await trackUsage(
+      db,
+      {
+        kind: 'speak_homophone',
+        provider: aiConfig.provider,
+        model: aiConfig.model,
+        ownerId: memberId,
+        resourceType: 'card',
+        resourceId: cardId,
+      },
+      async () => ({
+        result: { isHomophone: true },
+        outcome: {
+          status: 'succeeded',
+          requestId: 'req_homophone_1',
+          inputTokens: 250,
+          outputTokens: 40,
+        },
+      }),
+      () => ({ status: 'failed' }),
+    );
+
+    expect(await recordsFor(cardId)).toEqual([
+      expect.objectContaining({
+        kind: 'speak_homophone',
+        provider: aiConfig.provider,
+        model: aiConfig.model,
+        ownerId: memberId,
+        resourceType: 'card',
+        resourceId: cardId,
+        status: 'succeeded',
+        requestId: 'req_homophone_1',
+        inputTokens: 250,
+        outputTokens: 40,
+        // 250 × 0.10 / 10^6 + 40 × 0.50 / 10^6 = 0.000025 + 0.000020 = 0.000045
+        estimatedCost: '0.000045',
+        priceVersion: priceConfig.version,
+      }),
+    ]);
+  });
 });
 
 describe('pricedOutcome', () => {
@@ -256,6 +379,23 @@ describe('pricedOutcome', () => {
         priceVersion: priceConfig.version,
       },
     );
+  });
+
+  it('prices transcription by its audio duration and leaves unknown duration unpriced', () => {
+    const transcription = { provider: aiConfig.provider, model: aiConfig.transcription.model };
+    expect(
+      pricedOutcome(transcription, { status: 'succeeded', audioMs: 2_000, byteCount: 16_000 }),
+    ).toEqual({
+      status: 'succeeded',
+      audioMs: 2_000,
+      byteCount: 16_000,
+      estimatedCost: '0.000150',
+      priceVersion: priceConfig.version,
+    });
+    expect(pricedOutcome(transcription, { status: 'succeeded', byteCount: 16_000 })).toEqual({
+      status: 'succeeded',
+      byteCount: 16_000,
+    });
   });
 
   it('keeps an estimate the outcome already has', () => {

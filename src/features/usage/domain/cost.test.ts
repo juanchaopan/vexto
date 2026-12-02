@@ -9,6 +9,8 @@ const tokens: Price = {
 
 const cpu: Price = { unit: 'cpu-seconds', usdPerCpuSecond: '0.000024' };
 
+const audioMinutes: Price = { unit: 'audio-minutes', usdPerAudioMinute: '0.0045' };
+
 describe('estimateCost', () => {
   it('prices input and output tokens per million', () => {
     // 812 × 0.10 / 10^6 + 96 × 0.50 / 10^6 = 0.0000812 + 0.000048 = 0.0001292
@@ -32,10 +34,27 @@ describe('estimateCost', () => {
     );
   });
 
+  it('prices audio duration per minute and rounds half up', () => {
+    // 60 000 ms = 1 min × 0.0045 = 0.0045; 2 000 ms = 2 s × 0.0045 / 60 = 0.00015
+    expect(estimateCost(audioMinutes, { audioMs: 60_000 })).toBe('0.004500');
+    expect(estimateCost(audioMinutes, { audioMs: 2_000 })).toBe('0.000150');
+    expect(estimateCost(audioMinutes, { audioMs: 1_000 })).toBe('0.000075');
+    expect(estimateCost(audioMinutes, { audioMs: 0 })).toBe('0.000000');
+    // 20 ms × 0.0045 / 60 000 = 0.0000015 (exact half micro-dollar) -> 0.000002
+    expect(estimateCost(audioMinutes, { audioMs: 20 })).toBe('0.000002');
+    // 19 ms × 0.0045 / 60 000 = 0.000001425 -> 0.000001
+    expect(estimateCost(audioMinutes, { audioMs: 19 })).toBe('0.000001');
+  });
+
   it('gives no estimate when the usage the price needs is unknown', () => {
     expect(estimateCost(tokens, { inputTokens: 10 })).toBeUndefined();
     expect(estimateCost(tokens, { inputTokens: null, outputTokens: 3 })).toBeUndefined();
     expect(estimateCost(cpu, { inputTokens: 10, outputTokens: 3 })).toBeUndefined();
+    expect(estimateCost(audioMinutes, {})).toBeUndefined();
+    expect(estimateCost(audioMinutes, { audioMs: null })).toBeUndefined();
+    expect(estimateCost(audioMinutes, { audioMs: -1 })).toBeUndefined();
+    expect(estimateCost(audioMinutes, { audioMs: 1.5 })).toBeUndefined();
+    expect(estimateCost(audioMinutes, { inputTokens: 10, outputTokens: 3 })).toBeUndefined();
   });
 
   it('keeps large amounts exact', () => {

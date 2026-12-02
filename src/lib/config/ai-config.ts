@@ -10,7 +10,7 @@ const plainName = z.string().regex(/^[a-z0-9][a-z0-9._-]*$/, 'must be a plain lo
 const aiShape = z.strictObject({
   /** Recorded on usage records; `openai` is the only provider the code calls. */
   provider: z.literal('openai'),
-  /** The model every lookup, example and option call uses, such as `gpt-6-luna`. */
+  /** The model every lookup, example, option and homophone call uses, such as `gpt-6-luna`. */
   model: plainName,
   /** How long one call may take before it counts as timed out. */
   requestTimeoutMs: z.number().int().min(1000).max(60_000),
@@ -18,6 +18,13 @@ const aiShape = z.strictObject({
   maxOutputTokens: z.number().int().min(200).max(32_000),
   /** How much the model reasons before it answers. */
   reasoningEffort: z.enum(['none', 'low', 'medium', 'high']),
+  /** Blind speech transcription parameters for Speak review. */
+  transcription: z.strictObject({
+    /** The model every Speak transcription call uses, such as `gpt-transcribe`. */
+    model: plainName,
+    /** How long one transcription call may take before it counts as timed out. */
+    requestTimeoutMs: z.number().int().min(1000).max(60_000),
+  }),
 });
 
 export type AiConfig = z.infer<typeof aiShape>;

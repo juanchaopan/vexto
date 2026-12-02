@@ -35,11 +35,17 @@ const cpuPrice = z.strictObject({
   usdPerCpuSecond: dollars,
 });
 
+const audioMinutePrice = z.strictObject({
+  ...origin,
+  unit: z.literal('audio-minutes'),
+  usdPerAudioMinute: dollars,
+});
+
 const pricesShape = z
   .strictObject({
     /** Recorded on every priced usage record. */
     version: z.string().regex(/^[A-Za-z0-9._-]{1,40}$/, 'must be a short version name'),
-    prices: z.array(z.discriminatedUnion('unit', [tokenPrice, cpuPrice])).min(1),
+    prices: z.array(z.discriminatedUnion('unit', [tokenPrice, cpuPrice, audioMinutePrice])).min(1),
   })
   .superRefine((config, context) => {
     const seen = new Set<string>();

@@ -1,9 +1,9 @@
-// Usage records (.docs/design/rules.md, 用量记录): every actual call to the AI or to speech
-// synthesis gets a `pending` row just before it is made, and the row is completed with the
-// provider's request ID, the usage, the status and the estimated cost with the price version once
-// the outcome is known. Usage that is not known stays null and is never written as 0, and so does
-// the cost it would need. The records are written on the database itself, outside any
-// transaction, as external calls are.
+// Usage records (.docs/design/rules.md, 用量记录): every actual call to the AI, speech
+// transcription or speech synthesis gets a `pending` row just before it is made, and the row is
+// completed with the provider's request ID, the usage, the status and the estimated cost with the
+// price version once the outcome is known. Usage that is not known stays null and is never
+// written as 0, and so does the cost it would need. The records are written on the database
+// itself, outside any transaction, as external calls are.
 //
 // A record is kept for the cost even when the member it was made for is revoked, but it names
 // only an active member: `task member -- revoke` clears the owner of the records it finds, and a

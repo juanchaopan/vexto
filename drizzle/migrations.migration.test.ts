@@ -1,4 +1,9 @@
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrateTestDatabase, POSTGRES_IMAGE } from '../scripts/lib/test-services.ts';
@@ -83,7 +88,7 @@ describe('the first migration scripts', () => {
 
     const [{ count }] = await sql<{ count: number }[]>`
       select count(*)::int as count from drizzle.__drizzle_migrations`;
-    expect(count).toBe(2);
+    expect(count).toBe(3);
   });
 
   it('create the keys, foreign keys and checks', async () => {
@@ -331,6 +336,141 @@ describe('the constraints', () => {
         `insert into usage_records (kind, provider, model, status)
          values ('speak', 'openai', 'model', 'pending')`,
       );
+      await tx`insert into usage_records (kind, provider, model, status)
+        values ('speak_transcribe', 'openai', 'gpt-transcribe', 'pending')`;
+      await tx`insert into usage_records (kind, provider, model, status)
+        values ('speak_homophone', 'openai', 'gpt-6-luna', 'pending')`;
     });
+  });
+});
+
+describe('incremental migration 0002_speak_usage_kinds', () => {
+  it('preserves existing usage_records rows from 0001 and widens usage_records_kind_check', async () => {
+    const upgradeDb = 'vexto_upgrade_0002';
+    await sql.unsafe(`create database ${upgradeDb}`);
+    const upgradeUri = container.getConnectionUri().replace(/\/vexto(\?|$)/, `/${upgradeDb}$1`);
+    const upgradeSql = postgres(upgradeUri, { max: 2, onnotice: () => {} });
+    const stagedDir = mkdtempSync(path.join(tmpdir(), 'vexto-mig-0001-'));
+
+    try {
+      const drizzleDir = path.resolve(import.meta.dirname);
+      const journal = JSON.parse(
+        readFileSync(path.join(drizzleDir, 'meta', '_journal.json'), 'utf8'),
+      ) as { version: string; dialect: string; entries: Array<{ tag: string }> };
+      const priorEntries = journal.entries.slice(0, 2);
+      mkdirSync(path.join(stagedDir, 'meta'), { recursive: true });
+      for (const entry of priorEntries) {
+        copyFileSync(
+          path.join(drizzleDir, `${entry.tag}.sql`),
+          path.join(stagedDir, `${entry.tag}.sql`),
+        );
+      }
+      writeFileSync(
+        path.join(stagedDir, 'meta', '_journal.json'),
+        JSON.stringify({ ...journal, entries: priorEntries }),
+      );
+
+      await migrate(drizzle(upgradeSql), { migrationsFolder: stagedDir });
+
+      const [{ id: memberId }] = await upgradeSql<{ id: string }[]>`
+        insert into members (email, status) values ('upgrade@example.com', 'active') returning id`;
+      const resourceId = crypto.randomUUID();
+      const longRequestId = `req_${'a'.repeat(200)}_中文_'quoted'_"double"\\slash\nline2`;
+      const longErrorCode = `err_${'x'.repeat(120)}`;
+      const maxPriceVersion = 'v'.repeat(40);
+
+      const [{ id: sparseId }] = await upgradeSql<{ id: string }[]>`
+        insert into usage_records (kind, provider, model, status)
+        values ('lookup', 'openai', 'gpt-6-luna', 'pending')
+        returning id`;
+      const [{ id: richId }] = await upgradeSql<{ id: string }[]>`
+        insert into usage_records (
+          kind, provider, model, engine_revision, request_id, status,
+          input_tokens, output_tokens, audio_ms, cpu_ms, byte_count,
+          estimated_cost, price_version, owner_id, resource_type, resource_id,
+          finished_at, error_code
+        )
+        values (
+          'article_tts', 'supertonic', 'supertonic-3', 'rev-0001', ${longRequestId}, 'failed',
+          12345, 678, 300000, 680000, 9007199254740991,
+          '999999.999999', ${maxPriceVersion}, ${memberId}, 'article', ${resourceId},
+          now(), ${longErrorCode}
+        )
+        returning id`;
+
+      // At schema 0001, Speak usage kinds are rejected by usage_records_kind_check.
+      await expect(
+        upgradeSql`insert into usage_records (kind, provider, model, status)
+          values ('speak_transcribe', 'openai', 'gpt-transcribe', 'pending')`,
+      ).rejects.toMatchObject({ constraint_name: 'usage_records_kind_check' });
+      await expect(
+        upgradeSql`insert into usage_records (kind, provider, model, status)
+          values ('speak_homophone', 'openai', 'gpt-6-luna', 'pending')`,
+      ).rejects.toMatchObject({ constraint_name: 'usage_records_kind_check' });
+
+      await migrateTestDatabase(upgradeUri);
+
+      const [{ count }] = await upgradeSql<{ count: number }[]>`
+        select count(*)::int as count from drizzle.__drizzle_migrations`;
+      expect(count).toBe(3);
+
+      const [sparse] = await upgradeSql`select * from usage_records where id = ${sparseId}`;
+      expect(sparse).toMatchObject({
+        id: sparseId,
+        kind: 'lookup',
+        provider: 'openai',
+        model: 'gpt-6-luna',
+        status: 'pending',
+        engine_revision: null,
+        request_id: null,
+        input_tokens: null,
+        output_tokens: null,
+        audio_ms: null,
+        cpu_ms: null,
+        byte_count: null,
+        estimated_cost: null,
+        price_version: null,
+        owner_id: null,
+        resource_type: null,
+        resource_id: null,
+        finished_at: null,
+        error_code: null,
+      });
+
+      const [rich] = await upgradeSql`select * from usage_records where id = ${richId}`;
+      expect(rich).toMatchObject({
+        id: richId,
+        kind: 'article_tts',
+        provider: 'supertonic',
+        model: 'supertonic-3',
+        engine_revision: 'rev-0001',
+        request_id: longRequestId,
+        status: 'failed',
+        input_tokens: 12345,
+        output_tokens: 678,
+        audio_ms: 300000,
+        cpu_ms: 680000,
+        byte_count: '9007199254740991',
+        estimated_cost: '999999.999999',
+        price_version: maxPriceVersion,
+        owner_id: memberId,
+        resource_type: 'article',
+        resource_id: resourceId,
+        error_code: longErrorCode,
+      });
+
+      await upgradeSql`insert into usage_records (kind, provider, model, status, audio_ms, byte_count)
+        values ('speak_transcribe', 'openai', 'gpt-transcribe', 'succeeded', 2000, 18432)`;
+      await upgradeSql`insert into usage_records (kind, provider, model, status, input_tokens, output_tokens)
+        values ('speak_homophone', 'openai', 'gpt-6-luna', 'succeeded', 250, 40)`;
+      await expect(
+        upgradeSql`insert into usage_records (kind, provider, model, status)
+          values ('speak', 'openai', 'gpt-transcribe', 'pending')`,
+      ).rejects.toMatchObject({ constraint_name: 'usage_records_kind_check' });
+    } finally {
+      rmSync(stagedDir, { recursive: true, force: true });
+      await upgradeSql.end();
+      await sql.unsafe(`drop database if exists ${upgradeDb}`);
+    }
   });
 });

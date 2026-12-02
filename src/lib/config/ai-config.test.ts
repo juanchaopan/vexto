@@ -14,9 +14,13 @@ function problems(value: unknown) {
 }
 
 describe('aiConfig', () => {
-  it('reads the committed provider, model and call parameters', () => {
+  it('reads the committed provider, model, transcription and call parameters', () => {
     expect(aiConfig).toEqual(committed);
     expect(aiConfig.provider).toBe('openai');
+    expect(aiConfig.transcription).toEqual({
+      model: 'gpt-transcribe',
+      requestTimeoutMs: 15_000,
+    });
   });
 });
 
@@ -35,5 +39,32 @@ describe('parseAiConfig', () => {
   it('refuses an unknown reasoning effort and unknown fields', () => {
     expect(problems({ ...committed, reasoningEffort: 'extreme' })).toContain('reasoningEffort');
     expect(problems({ ...committed, apiKey: 'sk-test' })).toContain('config/ai.json');
+  });
+
+  it('refuses invalid or missing transcription configuration', () => {
+    const { transcription: _, ...withoutTranscription } = committed;
+    void _;
+    expect(problems(withoutTranscription)).toContain('transcription');
+    expect(
+      problems({ ...committed, transcription: { ...committed.transcription, model: 'Bad Name' } }),
+    ).toContain('transcription.model');
+    expect(
+      problems({
+        ...committed,
+        transcription: { ...committed.transcription, requestTimeoutMs: 500 },
+      }),
+    ).toContain('transcription.requestTimeoutMs');
+    expect(
+      problems({
+        ...committed,
+        transcription: { ...committed.transcription, requestTimeoutMs: 120_000 },
+      }),
+    ).toContain('transcription.requestTimeoutMs');
+    expect(
+      problems({
+        ...committed,
+        transcription: { ...committed.transcription, prompt: 'leak' },
+      }),
+    ).toContain('transcription');
   });
 });
