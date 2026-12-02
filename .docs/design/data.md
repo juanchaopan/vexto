@@ -23,6 +23,7 @@
   | `review_progress`                                                  | `vocabulary` | 复习的三种模式和第 7 轮（完成）也定义在这里：保存词卡要建进度行，列表要按进度筛选和排序。`review` 功能通过 `vocabulary` 的 `index.ts` 读写词卡、选项和进度，`vocabulary` 不引用 `review` |
 
 - 每一列都有规则、界面或接口用到；索引按界面提供的每种排序和搜索建，索引里的 `owner_id` 都在最前面。
+- Speak 复习的原始录音不建表、不落盘、不存对象存储，只在接口请求内存中流转，判定完成后立即丢弃。
 
 ## 成员
 
@@ -172,7 +173,7 @@ Last visited 排序用 `visits` 的索引。
 | `lemma_key`       | `text`    |                                | 规范化的词条，规则见 `rules.md`              |
 | `pos`             | `text`    | CHECK 取值为固定的词性列表     | 列表见 `rules.md`                            |
 | `meaning_zh`      | `text`    | CHECK 最多 30 个字符（含标点） | 中文释义                                     |
-| `accepted_forms`  | `text[]`  | CHECK 至少 1 项                | Spell 接受的词形                             |
+| `accepted_forms`  | `text[]`  | CHECK 至少 1 项                | Spell 和 Speak 接受的词形                    |
 
 唯一约束：`(owner_id, context_hash, selection_start, selection_end)`。
 
@@ -238,7 +239,7 @@ Translate 的四个选项，保存时生成，替换词卡时重新生成。
 
 主键：`(owner_id, card_id, mode)`。索引：`(owner_id, mode, due_at, card_id)`，出题、计数和 Next 排序；`(owner_id, mode, round, card_id)`，Round 排序和轮次筛选。
 
-词卡的状态由三行派生，不存列：三行都是 `round = 0` 且 `due_at` 为空是 New，三行都是 `round = 7` 是 Archived，其余是 Ongoing。#3 不出 Speak 的题，Speak 的行一直是 `round = 0`，所以没有 Archived 的词卡。
+词卡的状态由三行派生，不存列：三行都是 `round = 0` 且 `due_at` 为空是 New，三行都是 `round = 7` 是 Archived，其余是 Ongoing。
 
 Vocabulary 搜索先用 `owner_id` 的索引缩小到一个用户的词卡，再逐行做子串匹配；例句的全文搜索用 `text_fts` 的 GIN 索引。一个用户的词卡不多，不建三元组索引。
 
@@ -286,34 +287,34 @@ CHECK：`state = 'ready'` 时 `byte_size` 和 `duration_ms` 非空。`retiring` 
 
 主键：`(owner_id, operation_id)`。索引：`(created_at)`，用于清理。
 
-`kind` 的取值：`lookup.create`、`lookup.refresh-example`、`vocabulary.save`、`vocabulary.replace`、`vocabulary.refresh-example`、`vocabulary.delete`、`vocabulary.bulk-delete`、`review.submit`。
+`kind` 的取值：`lookup.create`、`lookup.refresh-example`、`vocabulary.save`、`vocabulary.replace`、`vocabulary.refresh-example`、`vocabulary.delete`、`vocabulary.bulk-delete`、`review.submit`。Speak 判定为 `correct` 或 `incorrect` 时也复用 `review.submit`，其 `request_digest` 由 `{ cardId, mode: 'speak', audioSha256 }` 计算，不保存原始录音；判为 `invalid` 时不写回执。
 
 ### usage_records
 
 每次实际的外部调用一行：调用前插入 `pending`，调用后补上结果。项目所有者直接查这张表看用量和估算费用。
 
-| 列                | 类型            | 约束                                                                                                     | 说明                                    |
-| ----------------- | --------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| `id`              | `uuid`          | 主键                                                                                                     |                                         |
-| `kind`            | `text`          | CHECK 取值 `lookup`、`meaning_match`、`example`、`translation`、`article_tts`、`word_tts`、`example_tts` |                                         |
-| `provider`        | `text`          |                                                                                                          | 例如 `openai`、`supertonic`             |
-| `model`           | `text`          |                                                                                                          | 例如 `gpt-6-luna`、`supertonic-3`       |
-| `engine_revision` | `text`          | 可空                                                                                                     | 朗读模型的固定提交                      |
-| `request_id`      | `text`          | 可空                                                                                                     | 服务商返回的请求 ID，和服务商的账单对照 |
-| `status`          | `text`          | CHECK 取值 `pending`、`succeeded`、`failed`、`unknown`                                                   |                                         |
-| `input_tokens`    | `integer`       | 可空                                                                                                     | AI 调用的输入 token                     |
-| `output_tokens`   | `integer`       | 可空                                                                                                     | AI 调用的输出 token                     |
-| `audio_ms`        | `integer`       | 可空                                                                                                     | 合成出的音频时长                        |
-| `cpu_ms`          | `integer`       | 可空                                                                                                     | 合成用的 CPU 时间                       |
-| `byte_count`      | `bigint`        | 可空                                                                                                     | 合成出的 MP3 大小                       |
-| `estimated_cost`  | `numeric(12,6)` | 可空                                                                                                     | 估算金额，美元                          |
-| `price_version`   | `text`          | 可空                                                                                                     | 估算用的价格表版本                      |
-| `owner_id`        | `uuid`          | 可空，外键 `members.id`                                                                                  | 收集任务的调用为空；取消资格时置空      |
-| `resource_type`   | `text`          | 可空                                                                                                     | `article`、`audio`、`lookup` 或 `card`  |
-| `resource_id`     | `uuid`          | 可空                                                                                                     | 调用涉及的资源，对应关系见 `rules.md`   |
-| `started_at`      | `timestamptz`   |                                                                                                          | 按时间统计用                            |
-| `finished_at`     | `timestamptz`   | 可空                                                                                                     | 和 `started_at` 一起得出调用耗时        |
-| `error_code`      | `text`          | 可空                                                                                                     | 失败的原因                              |
+| 列                | 类型            | 约束                                                                                                                                            | 说明                                                |
+| ----------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `id`              | `uuid`          | 主键                                                                                                                                            |                                                     |
+| `kind`            | `text`          | CHECK 取值 `lookup`、`meaning_match`、`example`、`translation`、`article_tts`、`word_tts`、`example_tts`、`speak_transcribe`、`speak_homophone` |                                                     |
+| `provider`        | `text`          |                                                                                                                                                 | 例如 `openai`、`supertonic`                         |
+| `model`           | `text`          |                                                                                                                                                 | 例如 `gpt-6-luna`、`gpt-transcribe`、`supertonic-3` |
+| `engine_revision` | `text`          | 可空                                                                                                                                            | 朗读模型的固定提交                                  |
+| `request_id`      | `text`          | 可空                                                                                                                                            | 服务商返回的请求 ID，和服务商的账单对照             |
+| `status`          | `text`          | CHECK 取值 `pending`、`succeeded`、`failed`、`unknown`                                                                                          |                                                     |
+| `input_tokens`    | `integer`       | 可空                                                                                                                                            | AI 调用的输入 token                                 |
+| `output_tokens`   | `integer`       | 可空                                                                                                                                            | AI 调用的输出 token                                 |
+| `audio_ms`        | `integer`       | 可空                                                                                                                                            | 合成出的音频时长，或转写接口返回的录音时长（毫秒）  |
+| `cpu_ms`          | `integer`       | 可空                                                                                                                                            | 合成用的 CPU 时间                                   |
+| `byte_count`      | `bigint`        | 可空                                                                                                                                            | 合成出的 MP3 大小，或 Speak 上传录音的字节数        |
+| `estimated_cost`  | `numeric(12,6)` | 可空                                                                                                                                            | 估算金额，美元                                      |
+| `price_version`   | `text`          | 可空                                                                                                                                            | 估算用的价格表版本                                  |
+| `owner_id`        | `uuid`          | 可空，外键 `members.id`                                                                                                                         | 收集任务的调用为空；取消资格时置空                  |
+| `resource_type`   | `text`          | 可空                                                                                                                                            | `article`、`audio`、`lookup` 或 `card`              |
+| `resource_id`     | `uuid`          | 可空                                                                                                                                            | 调用涉及的资源，对应关系见 `rules.md`               |
+| `started_at`      | `timestamptz`   |                                                                                                                                                 | 按时间统计用                                        |
+| `finished_at`     | `timestamptz`   | 可空                                                                                                                                            | 和 `started_at` 一起得出调用耗时                    |
+| `error_code`      | `text`          | 可空                                                                                                                                            | 失败的原因                                          |
 
 未知的用量留空，不当作 0。用量记录一直保留。
 
@@ -330,4 +331,4 @@ CHECK：`state = 'ready'` 时 `byte_size` 和 `duration_ms` 非空。`retiring` 
 | 回执超过 24 小时       | 删除这一行                                                                                                                                                                                                                 |                                         |
 | 条目超过 180 天        | 删除 `seen_items` 的这一行                                                                                                                                                                                                 | 文章本身                                |
 
-Last changed: #3 (2026-11-23)
+Last changed: #5 (2026-12-02)

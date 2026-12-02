@@ -20,7 +20,7 @@ vexto 只有手机触屏布局，以 390×844 CSS 像素的屏幕为准，用手
 
 - 左边是 vexto 的标志（蓝底白色字母 v）。
 - 右边是两个导航按钮，只显示图标：Articles（报纸图标）、Vocabulary（书本图标）。按钮有细边框和圆角；当前所在的一组（Articles 和阅读页；Vocabulary、词卡详情和复习）的按钮浅色填充、强调色边框。
-- Vocabulary 按钮右上角有红色和黄色的数字圆点，是 Spell 和 Translate 相加的到期题数和新词题数（计数规则见 `rules.md`）；0 时不显示。数字不能点。按钮的可访问名称写明两个数，例如 `Vocabulary, 5 due reviews, 4 new reviews`。数字随进度更新：答完一道题，它的数字随即减一（见“复习的共同部分”）。
+- Vocabulary 按钮右上角有红色和黄色的数字圆点，是 Speak、Spell 和 Translate 三种模式相加的到期题数和新词题数（计数规则见 `rules.md`）；0 时不显示。数字不能点。按钮的可访问名称写明两个数，例如 `Vocabulary, 7 due reviews, 7 new reviews`。数字随进度更新：答完一道题，它的数字随即减一（见“复习的共同部分”）。
 - 最右边是头像，显示当前用户姓名的首字母（最多两个，大写），点开账号菜单（51）。
 
 点顶栏的导航按钮进入列表时：
@@ -42,47 +42,49 @@ vexto 只有手机触屏布局，以 390×844 CSS 像素的屏幕为准，用手
 - 写操作进行中，触发它的按钮禁用并把图标换成转圈，同一个操作不能重复提交。
 - 第一次加载中：Articles 和 Vocabulary 在列表的位置显示禁用的 `Loading…` 和转圈图标，和加载下一批相同（11）；阅读页在文章到达之前只显示 `← Articles`；词卡详情在加载中只显示关闭按钮。
 - 加载失败时，失败文字和 `Retry` 画在内容本来的位置，页面上的返回或关闭按钮保留；加载下一批失败时，已加载的保留，失败画在 Load more 的位置。查词浮窗里的失败画在浮窗里；其余操作的失败用短提示。
-- `Retry` 原样重发同一个请求（同一个 `operationId`）。用户改了内容再提交是新的操作。
+- `Retry` 原样重发同一个请求（同一个 `operationId`）。用户改了内容再提交（含 Speak 重录）是新的操作。
 - 每种错误显示在哪里、显示什么，见下面的“错误的显示”。
 
 ### 错误的显示
 
 “没有响应”指请求发不出去或连接中断（例如断网）。
 
-| 错误                                               | 在哪里                             | 怎样显示                                                                                                                                                                           | 文字或去向                                                                                                    | Retry |
-| -------------------------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ----- |
-| `UNAUTHENTICATED`                                  | 任何请求                           | 先续期会话（规则见 `rules.md` 的“错误和断网”）：会话还在时不换页，读取重发一次，写操作不重发，显示和这个操作的 `INTERNAL` 一样但不带 Retry；续不上才换页，被拒的操作自己不显示失败 | 登录页（01）                                                                                                  | 否    |
-| `NOT_A_MEMBER`                                     | 任何请求                           | 重新读取自己的资料后换页，被拒的操作自己不显示失败                                                                                                                                 | 没有资格页（02）                                                                                              | 否    |
-| `TERMS_REQUIRED`                                   | 任何请求                           | 重新读取自己的资料后换页，被拒的操作自己不显示失败                                                                                                                                 | 条款页（03）                                                                                                  | 否    |
-| `NOT_FOUND`                                        | 打开文章、连续播放到下一篇         | 回到 Articles，短提示；连续播放接着播队列里的下一篇                                                                                                                                | `This article is no longer available.`（55）                                                                  | 否    |
-| `NOT_FOUND`                                        | 打开词卡详情、词卡例句的刷新和读音 | 回到 Vocabulary，列表重新读取，短提示                                                                                                                                              | `This word was deleted.`                                                                                      | 否    |
-| `NOT_FOUND`                                        | 替换                               | 对话框关闭，短提示，浮窗和列表重新读取                                                                                                                                             | `This word changed on another device.`                                                                        | 否    |
-| `NOT_FOUND`                                        | 单个删除                           | 当作删除成功：词卡从列表消失，不提示                                                                                                                                               | —                                                                                                             | —     |
-| `NOT_FOUND`                                        | 提交答案                           | 短提示，取下一题                                                                                                                                                                   | `This word was deleted.`                                                                                      | 否    |
-| `CONFLICT`                                         | 保存、替换、两种刷新例句           | 短提示，当前画面重新读取；替换时对话框关闭                                                                                                                                         | `This word changed on another device.`                                                                        | 否    |
-| `CONFLICT`                                         | 提交答案                           | 黄色结果行，按钮是 Next（50）                                                                                                                                                      | `This word changed on another device.`                                                                        | 否    |
-| `CONFLICT`                                         | 确认条款                           | 重新载入页面，显示当前版本的条款                                                                                                                                                   | —                                                                                                             | 否    |
-| `DUPLICATE_WORD`                                   | 保存                               | 打开替换对话框（29）                                                                                                                                                               | —                                                                                                             | —     |
-| `SELECTION_CHANGED`                                | 批量删除                           | 确认框关闭，仍在选择模式，已经不存在的词从列表和选择里去掉，短提示                                                                                                                 | `Some words changed. Check your selection.`                                                                   | 否    |
-| `HIDDEN_RANGE`                                     | 查词                               | 短提示，不开浮窗                                                                                                                                                                   | `Select words on one side of the blank.`                                                                      | 否    |
-| `INVALID_INPUT`                                    | 查词的选区太长                     | 短提示，不开浮窗；服务端返回时关掉刚打开的这一层                                                                                                                                   | `Select up to 8 words.`（26）                                                                                 | 否    |
-| `NOT_FOUND`、`INVALID_INPUT`、`OPERATION_MISMATCH` | 上面没有列出的情况                 | 和这个操作的 `INTERNAL` 一样，但不带 Retry                                                                                                                                         | 见下面几行                                                                                                    | 否    |
-| `INTERNAL`、`UNAVAILABLE`、没有响应                | Articles 第一批 / 下一批           | 列表位置 / Load more 的位置                                                                                                                                                        | `Couldn't load articles.`（52）/ `Couldn't load more articles.`（53）                                         | 是    |
-| 同上                                               | Vocabulary 第一批 / 下一批         | 列表位置 / Load more 的位置                                                                                                                                                        | `Couldn't load words.`（67）/ `Couldn't load more words.`（68）                                               | 是    |
-| 同上                                               | 阅读页 / 词卡详情 / 下一题         | 内容的位置                                                                                                                                                                         | `Couldn't load this article.`（69）/ `Couldn't load this word.`（70）/ `Couldn't load the next review.`（71） | 是    |
-| 同上                                               | 文章的播放地址或播放出错           | 短提示，播放器没在播                                                                                                                                                               | `Couldn't play this article.`（54）                                                                           | 是    |
-| `NOT_FOUND`                                        | 文章的播放地址                     | 短提示，播放器没在播                                                                                                                                                               | `Couldn't play this article.`                                                                                 | 否    |
-| `INTERNAL`、`UNAVAILABLE`、没有响应                | 单词、例句的读音                   | 浮窗和词卡详情里在词条下面的错误行（单词和例句的读音都在这里）；Spell 题里在例句下面                                                                                               | `Audio isn't available right now.`（24）                                                                      | 是    |
-| `INTERNAL`、`UNAVAILABLE`                          | 查词                               | 浮窗内                                                                                                                                                                             | `Couldn't explain this.`（25）                                                                                | 是    |
-| 没有响应                                           | 查词                               | 浮窗内                                                                                                                                                                             | `You're offline. Connect to look up words.`（56）                                                             | 是    |
-| `INTERNAL`、`UNAVAILABLE`、没有响应                | 刷新例句                           | 短提示，原来的例句不变                                                                                                                                                             | `Couldn't get a new example.`（57）                                                                           | 是    |
-| 同上                                               | 保存                               | 短提示，浮窗保持打开                                                                                                                                                               | `Couldn't save the word.`（58）                                                                               | 是    |
-| 同上                                               | 替换                               | 短提示，对话框保持打开                                                                                                                                                             | `Couldn't replace the word.`（59）                                                                            | 是    |
-| 同上                                               | 删除、批量删除                     | 短提示，确认框关闭，所选的词保留                                                                                                                                                   | `Couldn't delete. Try again.`（60）                                                                           | 是    |
-| 同上                                               | 确认条款                           | 短提示，条款页不变                                                                                                                                                                 | `Couldn't save your answer.`（61）                                                                            | 是    |
-| `INTERNAL`、`UNAVAILABLE`                          | 提交答案                           | 短提示，答案保留、可以修改                                                                                                                                                         | `Couldn't save your answer.`（72）                                                                            | 是    |
-| 没有响应                                           | 提交答案                           | 答案保留只读，红色结果行，按钮换成 Retry                                                                                                                                           | `Not saved. Reconnect to check the result.`（49）                                                             | 是    |
-| 任何错误                                           | 计数、记录访问                     | 不提示；计数保留原来的数字                                                                                                                                                         | —                                                                                                             | 否    |
+| 错误                                               | 在哪里                             | 怎样显示                                                                                                                                                                           | 文字或去向                                                                                                                               | Retry |
+| -------------------------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| `UNAUTHENTICATED`                                  | 任何请求                           | 先续期会话（规则见 `rules.md` 的“错误和断网”）：会话还在时不换页，读取重发一次，写操作不重发，显示和这个操作的 `INTERNAL` 一样但不带 Retry；续不上才换页，被拒的操作自己不显示失败 | 登录页（01）                                                                                                                             | 否    |
+| `NOT_A_MEMBER`                                     | 任何请求                           | 重新读取自己的资料后换页，被拒的操作自己不显示失败                                                                                                                                 | 没有资格页（02）                                                                                                                         | 否    |
+| `TERMS_REQUIRED`                                   | 任何请求                           | 重新读取自己的资料后换页，被拒的操作自己不显示失败                                                                                                                                 | 条款页（03）                                                                                                                             | 否    |
+| `NOT_FOUND`                                        | 打开文章、连续播放到下一篇         | 回到 Articles，短提示；连续播放接着播队列里的下一篇                                                                                                                                | `This article is no longer available.`（55）                                                                                             | 否    |
+| `NOT_FOUND`                                        | 打开词卡详情、词卡例句的刷新和读音 | 回到 Vocabulary，列表重新读取，短提示                                                                                                                                              | `This word was deleted.`                                                                                                                 | 否    |
+| `NOT_FOUND`                                        | 替换                               | 对话框关闭，短提示，浮窗和列表重新读取                                                                                                                                             | `This word changed on another device.`                                                                                                   | 否    |
+| `NOT_FOUND`                                        | 单个删除                           | 当作删除成功：词卡从列表消失，不提示                                                                                                                                               | —                                                                                                                                        | —     |
+| `NOT_FOUND`                                        | 提交答案（含 Speak）               | 短提示，取下一题                                                                                                                                                                   | `This word was deleted.`                                                                                                                 | 否    |
+| `CONFLICT`                                         | 保存、替换、两种刷新例句           | 短提示，当前画面重新读取；替换时对话框关闭                                                                                                                                         | `This word changed on another device.`                                                                                                   | 否    |
+| `CONFLICT`                                         | 提交答案（含 Speak）               | 黄色结果行，按钮是 Next（50）                                                                                                                                                      | `This word changed on another device.`                                                                                                   | 否    |
+| `CONFLICT`                                         | 确认条款                           | 重新载入页面，显示当前版本的条款                                                                                                                                                   | —                                                                                                                                        | 否    |
+| `DUPLICATE_WORD`                                   | 保存                               | 打开替换对话框（29）                                                                                                                                                               | —                                                                                                                                        | —     |
+| `SELECTION_CHANGED`                                | 批量删除                           | 确认框关闭，仍在选择模式，已经不存在的词从列表和选择里去掉，短提示                                                                                                                 | `Some words changed. Check your selection.`                                                                                              | 否    |
+| `HIDDEN_RANGE`                                     | 查词                               | 短提示，不开浮窗                                                                                                                                                                   | `Select words on one side of the blank.`                                                                                                 | 否    |
+| `INVALID_INPUT`                                    | 查词的选区太长                     | 短提示，不开浮窗；服务端返回时关掉刚打开的这一层                                                                                                                                   | `Select up to 8 words.`（26）                                                                                                            | 否    |
+| `NOT_FOUND`、`INVALID_INPUT`、`OPERATION_MISMATCH` | 上面没有列出的情况                 | 和这个操作的 `INTERNAL` 一样，但不带 Retry                                                                                                                                         | 见下面几行                                                                                                                               | 否    |
+| `INTERNAL`、`UNAVAILABLE`、没有响应                | Articles 第一批 / 下一批           | 列表位置 / Load more 的位置                                                                                                                                                        | `Couldn't load articles.`（52）/ `Couldn't load more articles.`（53）                                                                    | 是    |
+| 同上                                               | Vocabulary 第一批 / 下一批         | 列表位置 / Load more 的位置                                                                                                                                                        | `Couldn't load words.`（67）/ `Couldn't load more words.`（68）                                                                          | 是    |
+| 同上                                               | 阅读页 / 词卡详情 / 下一题         | 内容的位置                                                                                                                                                                         | `Couldn't load this article.`（69）/ `Couldn't load this word.`（70）/ `Couldn't load the next review.`（71）                            | 是    |
+| 同上                                               | 文章的播放地址或播放出错           | 短提示，播放器没在播                                                                                                                                                               | `Couldn't play this article.`（54）                                                                                                      | 是    |
+| `NOT_FOUND`                                        | 文章的播放地址                     | 短提示，播放器没在播                                                                                                                                                               | `Couldn't play this article.`                                                                                                            | 否    |
+| `INTERNAL`、`UNAVAILABLE`、没有响应                | 单词、例句的读音                   | 浮窗和词卡详情里在词条下面的错误行（单词和例句的读音都在这里）；Spell 和 Speak 题里在例句区下面                                                                                    | `Audio isn't available right now.`（24）                                                                                                 | 是    |
+| `INTERNAL`、`UNAVAILABLE`                          | 查词                               | 浮窗内                                                                                                                                                                             | `Couldn't explain this.`（25）                                                                                                           | 是    |
+| 没有响应                                           | 查词                               | 浮窗内                                                                                                                                                                             | `You're offline. Connect to look up words.`（56）                                                                                        | 是    |
+| `INTERNAL`、`UNAVAILABLE`、没有响应                | 刷新例句                           | 短提示，原来的例句不变                                                                                                                                                             | `Couldn't get a new example.`（57）                                                                                                      | 是    |
+| 同上                                               | 保存                               | 短提示，浮窗保持打开                                                                                                                                                               | `Couldn't save the word.`（58）                                                                                                          | 是    |
+| 同上                                               | 替换                               | 短提示，对话框保持打开                                                                                                                                                             | `Couldn't replace the word.`（59）                                                                                                       | 是    |
+| 同上                                               | 删除、批量删除                     | 短提示，确认框关闭，所选的词保留                                                                                                                                                   | `Couldn't delete. Try again.`（60）                                                                                                      | 是    |
+| 同上                                               | 确认条款                           | 短提示，条款页不变                                                                                                                                                                 | `Couldn't save your answer.`（61）                                                                                                       | 是    |
+| `INTERNAL`、`UNAVAILABLE`                          | 提交答案（含 Speak）               | 短提示，答案或已录录音保留、可以修改或重录                                                                                                                                         | `Couldn't save your answer.`（72）                                                                                                       | 是    |
+| 没有响应                                           | 提交答案（含 Speak）               | 答案或已录录音保留只读，红色结果行，按钮换成 Retry                                                                                                                                 | `Not saved. Reconnect to check the result.`（49、80）                                                                                    | 是    |
+| Speak 服务端返回 `invalid`                         | 提交 Speak 录音                    | 黄色结果行，进度不变，按钮仍为 Submit，可按住重录                                                                                                                                  | `Couldn't hear a word. Try again.`（78）                                                                                                 | 否    |
+| Speak 本地预检 / 麦克风不可用                      | Speak 录音区下方                   | 红色内联提示行，不发请求，再次按住录音时自动清除                                                                                                                                   | `Microphone access is needed for Speak review.`（79）/ `Recording was too short. Hold and try again.` / `No speech detected. Try again.` | 否    |
+| 任何错误                                           | 计数、记录访问                     | 不提示；计数保留原来的数字                                                                                                                                                         | —                                                                                                                                        | 否    |
 
 ### 浮层和对话框
 
@@ -245,8 +247,8 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
 ### 选词
 
 - 点一个词：查这个词。长按并拖动系统的选择手柄：可以跨视觉行、跨相邻的句子，松手后查选中的这段。直接滑动是滚动页面。
-- 文章、浮窗里的例句、词卡详情的例句和复习题面都可以查词。
-- 选词辅助按钮（文字光标图标，可访问名称 `Select words for lookup`）在文章头、每个例句区和复习题面上。点开选词辅助浮层（64）：标题 `Select words` 和关闭按钮 X；有几句可选时先有 `Sentence` 下拉；然后是 `From` 和 `To` 两个下拉，列出这句话的每个词（`To` 不能早于 `From`）；底部主按钮 `Look up`。点按钮本身不调用 AI，点 Look up 才查。在 Spell 题里，`Sentence` 只列出挖空两侧的片段。
+- 文章、浮窗里的例句、词卡详情的例句和复习题面（Spell 挖空例句两侧和 Translate 例句）都可以查词。
+- 选词辅助按钮（文字光标图标，可访问名称 `Select words for lookup`）在文章头、每个例句区和 Spell、Translate 复习题面上。点开选词辅助浮层（64）：标题 `Select words` 和关闭按钮 X；有几句可选时先有 `Sentence` 下拉；然后是 `From` 和 `To` 两个下拉，列出这句话的每个词（`To` 不能早于 `From`）；底部主按钮 `Look up`。点按钮本身不调用 AI，点 Look up 才查。在 Spell 题里，`Sentence` 只列出挖空两侧的片段。
 - 选区超过 8 个词或 80 个字符：提示 `Select up to 8 words.`，不打开浮窗（26）。
 - 在文章、词卡详情或复习题面上查词时，新的浮窗替换已经打开的所有浮窗；只有在浮窗的例句里查词才在上面再叠一层（见“嵌套浮窗”）。
 - Spell 题里选区跨过挖空：提示 `Select words on one side of the blank.`。
@@ -292,7 +294,7 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
 ## 保存到生词本（28–29、58–59）
 
 - 点浮窗标题栏的加号保存最上层的结果。保存中加号转圈。
-- 保存成功（28）：加号变成对勾（可访问名称 `Saved to Vocabulary`，按下状态），提示 `Saved to Vocabulary.`；顶栏 Vocabulary 上的黄色数字加 2（新词在 Spell 和 Translate 各算一次）。
+- 保存成功（28）：加号变成对勾（可访问名称 `Saved to Vocabulary`，按下状态），提示 `Saved to Vocabulary.`；顶栏 Vocabulary 上的黄色数字加 3（新词在 Speak、Spell 和 Translate 各算一次）。
 - 保存失败（58）：浮窗保持打开，加号恢复、可以再点，提示 `Couldn't save the word.` 和 Retry。
 - 已有同一个意思的词卡时，打开替换对话框（29）：
   - 标题 `Replace saved word?`；下面一行小字 `<词条> · <词性>`；
@@ -308,15 +310,14 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
 
 - 页头：标题 `Vocabulary`，右边选择模式按钮（列表勾选图标，可访问名称 `Select words`；选择模式中变成 X，`Finish selecting`）。
 - 三个复习模式按钮，只显示图标：Speak（麦克风）、Spell（键盘）、Translate（翻译）。这也是进入复习的唯一入口。
-  - Speak 禁用，按钮里写 `Coming soon`，可访问名称 `Speak, coming soon`。
-  - Spell 和 Translate 右上角有这种模式的红色（到期）和黄色（新词）数字，0 时不显示；可访问名称例如 `Spell, 3 due, 2 new`。没有题时按钮也不禁用，点进去看到空状态（48）。
+  - 三个按钮右上角都有各自模式的红色（到期）和黄色（新词）数字，0 时不显示；可访问名称例如 `Speak, 2 due, 3 new`、`Spell, 3 due, 2 new`。没有题时按钮也不禁用，点进去看到空状态（48）。
 - 四个标签：`All`（默认）、`New`、`Ongoing`、`Archived`。
 - 搜索框：占位文字 `Search words, examples, 中文`，旁边是条数，例如 `9 words`，列表加载失败时不显示。
 - 一行四个图标控件：Speak、Spell、Translate 三个轮次筛选（模式图标加漏斗），右边排序。
 - 词卡，整张卡片可以点，打开词卡详情（42）：
   - 词条（强调色）；
   - `<词性> · <中文释义>`，单行；
-  - 三个紧挨着的进度组，每组一行：模式图标、`Round <n>`（下一次要答的轮次，新词是 `Round 1`）或 `Complete`、距离下次复习的时间。到期的 `Due` 是红色。Speak 的进度也照常显示。
+  - 三个紧挨着的进度组，每组一行：模式图标、`Round <n>`（下一次要答的轮次，新词是 `Round 1`）或 `Complete`、距离下次复习的时间。到期的 `Due` 是红色。
 
 ### Vocabulary 的字段
 
@@ -341,10 +342,10 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
 
 | 状态           | 显示                                                                    | 截图 |
 | -------------- | ----------------------------------------------------------------------- | ---- |
-| All            | 全部词卡，默认按词 A–Z                                                  | 30   |
+| All            | 全部词卡，默认按词 A–Z；三个模式按钮启用并显示各自数字                  | 30   |
 | New            | 三种模式都没答过的词                                                    | 31   |
 | Ongoing        | 其余的词                                                                | 32   |
-| Archived       | 三种模式都完成的词；#3 里一定为空，显示 `No words match.`               | 33   |
+| Archived       | 三种模式都完成的词；没有时显示 `No words match.`                        | 33   |
 | 搜索           | 符合的词和条数                                                          | 34   |
 | 左滑中         | 卡片跟着手指左移，露出一部分 Delete                                     | 35   |
 | 左滑打开       | 卡片停在左移 80 像素的位置                                              | 36   |
@@ -370,19 +371,36 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
 - 可以在例句里查词，浮窗贴在屏幕底部上方。
 - 加载失败（70）：保留右上角的关闭按钮，内容位置显示 `Couldn't load this word.` 和 Retry。
 
-## 复习（43–50、63、71–72）
+## 复习（43–50、63、71–80）
 
 ### 复习的共同部分
 
-- 从 Vocabulary 的 Spell 或 Translate 按钮进入（`/review/spell`、`/review/translate`），一次一题。进入复习时暂停正在播的文章，结束后不恢复。
-- 顶部一行：左边是模式名的灰色小字（`Spell` 或 `Translate`），右边是关闭按钮 X（`Close review and return to Vocabulary`）。关闭回到 Vocabulary，恢复列表的状态，焦点回到刚才的模式按钮。已提交的成绩保留，没提交的不算答错。
-- 底部一行：左边 `Round <n>`（这道题答对后进入的轮次），右边主按钮 `Submit →`；提交后变成 `Next →`，取下一题。
-- 提交后题面只读，下面显示一行结果：
+- 从 Vocabulary 的 Speak、Spell 或 Translate 按钮进入（`/review/speak`、`/review/spell`、`/review/translate`），一次一题。进入复习时暂停正在播的文章，结束后不恢复。
+- 顶部一行：左边是模式名的灰色小字（`Speak`、`Spell` 或 `Translate`），右边是关闭按钮 X（`Close review and return to Vocabulary`）。关闭回到 Vocabulary，恢复列表的状态，焦点回到刚才的模式按钮。已提交的成绩保留，没提交的不算答错。
+- 底部一行：左边 `Round <n>`（这道题答对后进入的轮次），右边主按钮 `Submit →`；有了结果后变成 `Next →`，取下一题。
+- 提交并得到有效结果后题面只读，下面显示一行结果：
   - 答对：`Correct · Next review in <时间>`，到第 7 轮时是 `Correct · Complete`；时间按新的轮次的间隔写（1、2、4、7、15、30 天），不用设备时钟计算；
-  - 答错：`<正确答案> · Try again in 10 mins`，Spell 的正确答案是词条，Translate 的是正确选项的中文。
-- 有了结果（答对、答错或别的设备已经答过）后，计数马上重新读取，这道题不再算到期或新词，顶栏 Vocabulary 和模式按钮上的数字随即减一（44、45、47、50、63 的红色数字是 4，答题前是 5）；断网没有结果时（49）数字不变。
+  - 答错：`<正确答案> · Try again in 10 mins`，Speak 和 Spell 的正确答案是词条，Translate 的是正确选项的中文。
+- 有了结果（答对、答错或别的设备已经答过）后，计数马上重新读取，这道题不再算到期或新词，顶栏 Vocabulary 和模式按钮上的数字随即减一（44、45、47、50、63、76、77）；Speak 判为无效录音（78）或断网没有结果时（49、80）数字不变。
 - 键盘收起时，一道题在一屏之内，不出现滚动条；不靠裁剪内容或禁止缩放做到。Spell 弹出软键盘后允许滚动，保证输入框和 Submit 可见。
-- 例句可以用左右箭头和横滑切换，切换时保留已输入的答案。题面里的例句也可以查词。
+- 例句可以用左右箭头和横滑切换，切换时保留已输入的答案或已录好的录音。Spell 和 Translate 题面里的例句还可以查词。
+
+### Speak（73–80）
+
+- 题面从上到下（73）：中文释义（大字）、词性、例句音频区（`Play example` 按钮，可访问名称 `Play the full example`；下方是左右箭头 `Previous example`、`Next example` 和 `1 / N`；不显示例句文字和选词辅助按钮）、录音区（全宽按住录音按钮 `Hold to speak`，高度至少 52px，设 `touch-action: none; user-select: none` 防止手机长按误触系统菜单；键盘焦点下按住 Space 或 Enter 同样可开始、松开停止）。
+- `Play example` 播放当前例句的完整读音，包含目标词；音频生成中按钮图标转圈；读音不可用时，错误行 `Audio isn't available right now.` 和 `Retry` 显示在例句音频区下面。
+- 按住录音中（74）：开始录音前暂停正在播放的例句或回听音频；按钮切为红色边框与浅红底，显示脉冲红点、麦克风图标和 `Recording… 0:02` 实时计时，达到 10 秒自动停止；录音期间禁用 `Play example`、切换例句和 `Submit →`。
+- 松手后本地预检：
+  - 权限被拒绝或设备不支持麦克风（79）：录音按钮下方显示红色内联行 `Microphone access is needed for Speak review.`；
+  - 时长 `< 0.25 秒`：显示 `Recording was too short. Hold and try again.`；
+  - 全程静音：显示 `No speech detected. Try again.`；
+  - 预检未通过不发请求，再次按住录音时自动清除提示；如果此前已有录好的音频则保留，重录成功时替换。
+- 录完待提交（75）：按钮文字变为 `Hold to re-record`，下方显示已录状态栏：`Recorded · 1.8s` 和 `Play recording` 回听按钮（可访问名称 `Play your recording`，播放中切为停止图标与 `Stop recording`，再按停止）。没录音就点 `Submit →` 时弹短提示 `Hold the button to record your answer.`。
+- 提交判定中：`Submit →` 图标转圈并禁用，录音按钮与回听按钮禁用。
+- 答对（76）：录音区只读，显示 `Correct · Next review in 4 days`（或 `Correct · Complete`），按钮变为 `Next →`，顶栏到期或新词数字减 1。
+- 答错（77）：录音区只读，显示 `resilient · Try again in 10 mins`，按钮变为 `Next →`，顶栏数字减 1。
+- 服务端判无效录音（78）：黄色结果行 `Couldn't hear a word. Try again.`，进度和顶栏数字不变，录音区仍可操作（`Hold to re-record`），底部按钮仍为 `Submit →`。再次按住重录时清除该黄色结果行。
+- 断网提交（80）：录音区只读并保留已录音频，红色结果行 `Not saved. Reconnect to check the result.`，按钮换 `Retry` 用同一个 `operationId` 重发；服务端返回 `503`/`500` 时保留已录音频，弹短提示 `Couldn't save your answer.` 和 `Retry`（和 72 相同）。
 
 ### Spell（43–45）
 
@@ -401,13 +419,13 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
 
 ### 复习的其他状态
 
-| 状态         | 显示                                                                                                                                                                                       | 截图 |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- |
-| 没有题       | 顶部一行之下：`No reviews due.`；有以后到期的题时，下面一行灰字 `Next review in <时间>.`，按设备时钟那个时间已经过了时写 `< 1 min`。页面重新获得焦点时重新查询；显示了题目之后不再重新查询 | 48   |
-| 断网         | 答案保留只读，红色结果行 `Not saved. Reconnect to check the result.`；按钮换成 `Retry`，用同一个操作把原来的答案再发一次                                                                   | 49   |
-| 别的设备改了 | 黄色结果行 `This word changed on another device.`；按钮是 Next                                                                                                                             | 50   |
-| 题面加载失败 | 保留模式名和关闭按钮，题目位置显示 `Couldn't load the next review.` 和 Retry                                                                                                               | 71   |
-| 提交失败     | 不是断网（服务端没保存）：答案保留，提示 `Couldn't save your answer.` 和 Retry。Retry 原样重发原来的答案；改了答案再按 Submit 是一次新的提交                                               | 72   |
+| 状态         | 显示                                                                                                                                                                                       | 截图   |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ |
+| 没有题       | 顶部一行之下：`No reviews due.`；有以后到期的题时，下面一行灰字 `Next review in <时间>.`，按设备时钟那个时间已经过了时写 `< 1 min`。页面重新获得焦点时重新查询；显示了题目之后不再重新查询 | 48     |
+| 断网         | 答案或已录录音保留只读，红色结果行 `Not saved. Reconnect to check the result.`；按钮换成 `Retry`，用同一个操作把原来的答案或录音再发一次                                                   | 49、80 |
+| 别的设备改了 | 黄色结果行 `This word changed on another device.`；按钮是 Next                                                                                                                             | 50     |
+| 题面加载失败 | 保留模式名和关闭按钮，题目位置显示 `Couldn't load the next review.` 和 Retry                                                                                                               | 71     |
+| 提交失败     | 不是断网（服务端没保存）：答案或已录录音保留，提示 `Couldn't save your answer.` 和 Retry。Retry 原样重发原来的答案或录音；修改答案或重新录音再按 Submit 是一次新的提交                     | 72     |
 
 ## 账号菜单（51）
 
@@ -417,63 +435,65 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
 
 ## 画面之间的跳转
 
-| 从               | 操作                                                          | 到                                              |
-| ---------------- | ------------------------------------------------------------- | ----------------------------------------------- |
-| 登录             | Google 登录成功                                               | 没有资格、条款或 Articles                       |
-| 没有资格         | Log out                                                       | 登录                                            |
-| 条款（待确认）   | I agree                                                       | Articles                                        |
-| 条款（待确认）   | Log out                                                       | 登录                                            |
-| 条款             | Read the full license                                         | 许可证                                          |
-| 条款（只读）     | X                                                             | 打开它之前的画面                                |
-| 许可证           | X                                                             | 打开它的画面；直接打开时是 Articles 或登录      |
-| 任何有顶栏的画面 | Articles 按钮                                                 | Articles                                        |
-| 任何有顶栏的画面 | Vocabulary 按钮                                               | Vocabulary                                      |
-| 任何有顶栏的画面 | 头像 → Terms / License / Log out                              | 只读条款 / 许可证 / 登录                        |
-| 任何画面         | 接口返回 401 且会话续不上 / `NOT_A_MEMBER` / `TERMS_REQUIRED` | 登录 / 没有资格 / 条款                          |
-| Articles         | 点卡片                                                        | 阅读页（停止播放）；文章已不存在时留在 Articles |
-| Articles         | Play all 或卡片的播放键                                       | 阅读页，开始连续播放                            |
-| 阅读页           | ← Articles                                                    | Articles（恢复列表状态）                        |
-| 阅读页           | 一篇播完（有队列）                                            | Articles，约 500 毫秒后下一篇的阅读页           |
-| 阅读页           | 最后一篇播完                                                  | Articles                                        |
-| Vocabulary       | 点词卡                                                        | 词卡详情；词卡已删除时留在 Vocabulary           |
-| Vocabulary       | Spell / Translate                                             | 复习（`/review/spell` / `/review/translate`）   |
-| 词卡详情         | X                                                             | Vocabulary（恢复列表状态）                      |
-| 复习             | X                                                             | Vocabulary（恢复列表状态）                      |
+| 从               | 操作                                                          | 到                                                              |
+| ---------------- | ------------------------------------------------------------- | --------------------------------------------------------------- |
+| 登录             | Google 登录成功                                               | 没有资格、条款或 Articles                                       |
+| 没有资格         | Log out                                                       | 登录                                                            |
+| 条款（待确认）   | I agree                                                       | Articles                                                        |
+| 条款（待确认）   | Log out                                                       | 登录                                                            |
+| 条款             | Read the full license                                         | 许可证                                                          |
+| 条款（只读）     | X                                                             | 打开它之前的画面                                                |
+| 许可证           | X                                                             | 打开它的画面；直接打开时是 Articles 或登录                      |
+| 任何有顶栏的画面 | Articles 按钮                                                 | Articles                                                        |
+| 任何有顶栏的画面 | Vocabulary 按钮                                               | Vocabulary                                                      |
+| 任何有顶栏的画面 | 头像 → Terms / License / Log out                              | 只读条款 / 许可证 / 登录                                        |
+| 任何画面         | 接口返回 401 且会话续不上 / `NOT_A_MEMBER` / `TERMS_REQUIRED` | 登录 / 没有资格 / 条款                                          |
+| Articles         | 点卡片                                                        | 阅读页（停止播放）；文章已不存在时留在 Articles                 |
+| Articles         | Play all 或卡片的播放键                                       | 阅读页，开始连续播放                                            |
+| 阅读页           | ← Articles                                                    | Articles（恢复列表状态）                                        |
+| 阅读页           | 一篇播完（有队列）                                            | Articles，约 500 毫秒后下一篇的阅读页                           |
+| 阅读页           | 最后一篇播完                                                  | Articles                                                        |
+| Vocabulary       | 点词卡                                                        | 词卡详情；词卡已删除时留在 Vocabulary                           |
+| Vocabulary       | Speak / Spell / Translate                                     | 复习（`/review/speak` / `/review/spell` / `/review/translate`） |
+| 词卡详情         | X                                                             | Vocabulary（恢复列表状态）                                      |
+| 复习             | X                                                             | Vocabulary（恢复列表状态）                                      |
 
 ## 其他提示文字
 
 错误的文字见上面的“错误的显示”。
 
-| 文字                                                       | 形式       | 什么时候                    |
-| ---------------------------------------------------------- | ---------- | --------------------------- |
-| `More records loaded.`                                     | 短提示     | 列表加载完下一批            |
-| `Playback finished.`                                       | 短提示     | 连续播放的最后一篇播完      |
-| `Select up to 8 words.`                                    | 短提示     | 选区超过 8 个词或 80 个字符 |
-| `Select words on one side of the blank.`                   | 短提示     | Spell 题里的选区跨过挖空    |
-| `Example <n> of <N>`                                       | 短提示     | 换例句                      |
-| `Saved to Vocabulary.`                                     | 短提示     | 保存成功                    |
-| `Saved word replaced. Review progress is unchanged.`       | 短提示     | 替换成功                    |
-| `1 word selected.`                                         | 短提示     | 长按进入选择模式            |
-| `Select up to 100 words at a time.`                        | 短提示     | 选择会超过 100 个           |
-| `1 word deleted.` / `<N> words deleted.`                   | 短提示     | 删除成功                    |
-| `Enter your answer.`                                       | 短提示     | Spell 没填就提交            |
-| `Select an option.`                                        | 短提示     | Translate 没选就提交        |
-| `Explaining…`                                              | 浮窗内状态 | 查词进行中                  |
-| `Loading…`                                                 | 列表底部   | 加载下一批                  |
-| `All loaded`                                               | 列表底部   | 全部加载完                  |
-| `No articles yet.`                                         | 列表空状态 | 还没有任何文章              |
-| `No articles match.`                                       | 列表空状态 | 搜索或筛选没有结果          |
-| `No words yet. Select a word while reading to look it up.` | 列表空状态 | 生词本为空                  |
-| `No words match.`                                          | 列表空状态 | 标签、搜索或筛选没有结果    |
-| `No reviews due.` / `Next review in <时间>.`               | 复习空状态 | 这种模式没有可出的题        |
-| `Correct · Next review in <时间>` / `Correct · Complete`   | 复习结果行 | 答对                        |
-| `<正确答案> · Try again in 10 mins`                        | 复习结果行 | 答错                        |
-| `Accepted <日期>.`                                         | 条款页小字 | 从账号菜单打开的只读条款    |
-| `Tap to continue`                                          | 播放器按钮 | 浏览器拦下自动播放          |
+| 文字                                                       | 形式           | 什么时候                    |
+| ---------------------------------------------------------- | -------------- | --------------------------- |
+| `More records loaded.`                                     | 短提示         | 列表加载完下一批            |
+| `Playback finished.`                                       | 短提示         | 连续播放的最后一篇播完      |
+| `Select up to 8 words.`                                    | 短提示         | 选区超过 8 个词或 80 个字符 |
+| `Select words on one side of the blank.`                   | 短提示         | Spell 题里的选区跨过挖空    |
+| `Example <n> of <N>`                                       | 短提示         | 换例句                      |
+| `Saved to Vocabulary.`                                     | 短提示         | 保存成功                    |
+| `Saved word replaced. Review progress is unchanged.`       | 短提示         | 替换成功                    |
+| `1 word selected.`                                         | 短提示         | 长按进入选择模式            |
+| `Select up to 100 words at a time.`                        | 短提示         | 选择会超过 100 个           |
+| `1 word deleted.` / `<N> words deleted.`                   | 短提示         | 删除成功                    |
+| `Hold the button to record your answer.`                   | 短提示         | Speak 没录音就提交          |
+| `Enter your answer.`                                       | 短提示         | Spell 没填就提交            |
+| `Select an option.`                                        | 短提示         | Translate 没选就提交        |
+| `Explaining…`                                              | 浮窗内状态     | 查词进行中                  |
+| `Loading…`                                                 | 列表底部       | 加载下一批                  |
+| `All loaded`                                               | 列表底部       | 全部加载完                  |
+| `No articles yet.`                                         | 列表空状态     | 还没有任何文章              |
+| `No articles match.`                                       | 列表空状态     | 搜索或筛选没有结果          |
+| `No words yet. Select a word while reading to look it up.` | 列表空状态     | 生词本为空                  |
+| `No words match.`                                          | 列表空状态     | 标签、搜索或筛选没有结果    |
+| `No reviews due.` / `Next review in <时间>.`               | 复习空状态     | 这种模式没有可出的题        |
+| `Correct · Next review in <时间>` / `Correct · Complete`   | 复习结果行     | 答对                        |
+| `<正确答案> · Try again in 10 mins`                        | 复习结果行     | 答错                        |
+| `Couldn't hear a word. Try again.`                         | 复习黄色结果行 | Speak 服务端判无效录音      |
+| `Accepted <日期>.`                                         | 条款页小字     | 从账号菜单打开的只读条款    |
+| `Tap to continue`                                          | 播放器按钮     | 浏览器拦下自动播放          |
 
 ## 动画
 
-没有列出的界面变化都没有动画，直接切换。系统设置了减少动态效果（`prefers-reduced-motion: reduce`）时，下表的过渡和平滑滚动都取消，直接到终点。
+没有列出的界面变化都没有动画，直接切换。系统设置了减少动态效果（`prefers-reduced-motion: reduce`）时，下表的过渡、脉冲和平滑滚动都取消，直接到终点或保持静止。
 
 | 动画         | 什么在动                              | 从哪到哪                                                                                          | 时长和曲线                                    | 关键帧                                |
 | ------------ | ------------------------------------- | ------------------------------------------------------------------------------------------------- | --------------------------------------------- | ------------------------------------- |
@@ -482,6 +502,7 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
 | 当前句跟随   | 正文滚动                              | 播放到下一句时，把这一句滚到可见的最近位置（`scrollIntoView({ block: 'nearest' })`）              | 浏览器的平滑滚动                              | 14                                    |
 | 跨篇过渡     | 整个页面                              | 一篇播完 → Articles 列表（定位到下一篇所在的那批）→ 下一篇的阅读页                                | 列表停留约 500 毫秒，页面之间没有过渡         | 17 → 05 → 13                          |
 | 嵌套浮窗     | 下面的浮窗层                          | 每多一层，下面的层向左错开 8px，不能操作                                                          | 没有过渡，直接到位                            | 27                                    |
+| 录音脉冲     | Speak 录音按钮里的红点                | 不透明度 1 / 缩放 1 ↔ 不透明度 0.35 / 缩放 0.82                                                   | 1.2 秒往复，`ease-in-out`，录音中循环         | 74                                    |
 | 转圈         | 加载图标                              | 绕中心旋转一圈                                                                                    | 1 秒一圈，匀速，一直转到完成                  | 11、20、23                            |
 | 短提示       | 顶栏下方的提示框                      | 出现 → 消失（时长见“短提示”）                                                                     | 没有淡入淡出                                  | 26、28、54                            |
 
@@ -494,4 +515,4 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
 | 例句横滑   | 横向至少 45 像素，并且大于竖直移动的 1.3 倍；正在选文字或竖向滑动时不换                             |
 | 防误点     | 左滑之后 400–600 毫秒内、竖滑之后 350 毫秒内，点卡片不打开词卡详情；例句滑动后 400 毫秒内点词不查词 |
 
-Last changed: #3 (2026-11-23)
+Last changed: #5 (2026-12-02)
