@@ -4,10 +4,11 @@ import { randomUUID } from 'node:crypto';
 import { jsonRequest, readSuccess } from '../../../lib/api/testing.ts';
 import { GET as getCounts } from './counts/route.ts';
 import { GET as getNext } from './next/route.ts';
+import { POST as postSpeak } from './speak/route.ts';
 import { POST as postSubmit } from './submit/route.ts';
 
 export type ModeCounts = { due: number; new: number };
-export type Counts = { spell: ModeCounts; translate: ModeCounts };
+export type Counts = { speak: ModeCounts; spell: ModeCounts; translate: ModeCounts };
 
 export type Segment = { start: number; text: string } | { gap: true };
 
@@ -18,7 +19,8 @@ export type QuestionBody = {
   pos: string;
   meaningZh?: string;
   lemma?: string;
-  examples: { id: string; segments?: Segment[]; text?: string }[];
+  exampleIds?: string[];
+  examples?: { id: string; segments?: Segment[]; text?: string }[];
   options?: { id: string; pos: string; meaningZh: string }[];
 };
 
@@ -31,6 +33,8 @@ export type SubmitBody = {
   dueAt: string | null;
 };
 
+export type SpeakBody = SubmitBody | { result: 'invalid' };
+
 export function countsRequest(): Promise<Response> {
   return getCounts();
 }
@@ -41,6 +45,35 @@ export function nextRequest(query: string): Promise<Response> {
 
 export function submitRequest(body: unknown): Promise<Response> {
   return postSubmit(jsonRequest('/api/review/submit', body));
+}
+
+export function speakMultipart(
+  cardId: string,
+  options: {
+    operationId?: string;
+    bytes?: Uint8Array<ArrayBuffer>;
+    mimeType?: string;
+    fileName?: string;
+  } = {},
+): FormData {
+  const form = new FormData();
+  form.append('operationId', options.operationId ?? randomUUID());
+  form.append('cardId', cardId);
+  form.append(
+    'audio',
+    new File([options.bytes ?? new Uint8Array([1, 2, 3, 4])], options.fileName ?? 'clip.webm', {
+      type: options.mimeType ?? 'audio/webm;codecs=opus',
+    }),
+  );
+  return form;
+}
+
+export function speakUploadRequest(body: FormData | Request): Promise<Response> {
+  const request =
+    body instanceof Request
+      ? body
+      : new Request('http://localhost:3000/api/review/speak', { method: 'POST', body });
+  return postSpeak(request);
 }
 
 export async function readCounts(): Promise<Counts> {
@@ -63,4 +96,8 @@ export function choice(cardId: string, optionId: string, operationId = randomUUI
 
 export async function readSubmit(body: unknown): Promise<SubmitBody> {
   return ((await readSuccess(await submitRequest(body))) as { data: SubmitBody }).data;
+}
+
+export async function readSpeak(body: FormData): Promise<SpeakBody> {
+  return ((await readSuccess(await speakUploadRequest(body))) as { data: SpeakBody }).data;
 }

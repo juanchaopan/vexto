@@ -3,12 +3,13 @@
 // round back (never below 0) and comes back in 10 minutes, and only a new word or a due, unfinished
 // mode can be answered.
 import { describe, expect, it } from 'vitest';
-import { FINAL_ROUND } from '../../vocabulary/domain/review-progress.ts';
+import { FINAL_ROUND, REVIEW_MODES } from '../../vocabulary/domain/review-progress.ts';
 import {
   COMPLETE_ROUND,
   dueAfter,
   isAnswerable,
   isNewWord,
+  REVIEWABLE_MODES,
   stepAfter,
   waitToReach,
 } from './schedule.ts';
@@ -18,7 +19,8 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
 describe('the schedule', () => {
-  it('completes a mode at the vocabulary’s final round', () => {
+  it('reviews all three vocabulary modes and completes a mode at the vocabulary’s final round', () => {
+    expect(REVIEWABLE_MODES).toEqual(REVIEW_MODES);
     expect(COMPLETE_ROUND).toBe(FINAL_ROUND);
   });
 

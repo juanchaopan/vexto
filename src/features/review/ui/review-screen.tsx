@@ -28,7 +28,11 @@ import { beginReview, leaveReview, useSession } from './review-session.ts';
 const VOCABULARY_PATH = '/vocabulary';
 const LOAD_FAILED = "Couldn't load the next review.";
 
-const MODE_NAMES: Record<ReviewableMode, string> = { spell: 'Spell', translate: 'Translate' };
+const MODE_NAMES: Record<ReviewableMode, string> = {
+  speak: 'Speak',
+  spell: 'Spell',
+  translate: 'Translate',
+};
 
 /** The selector of the mode's button in Vocabulary, where the focus goes back to. */
 export const modeButtonSelector = (mode: ReviewableMode) => `[data-review-mode="${mode}"]`;

@@ -1,16 +1,22 @@
-// The review requests (.docs/design/interfaces.md, 复习): only Spell and Translate have questions,
-// a Spell answer is 1–80 characters of text, a Translate answer an option ID, and nothing else is
-// taken, such as a round.
+// The review requests (.docs/design/interfaces.md, 复习): Speak, Spell and Translate all have
+// next questions, a Spell answer is 1–80 characters of text, a Translate answer an option ID, a
+// Speak upload carries exact multipart fields with a whitelisted audio file up to 1 MiB, and
+// extra or invalid fields are refused.
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../../lib/api/errors.ts';
 import { parseInput } from '../../../lib/api/route.ts';
-import { nextQuestionRequest, submitRequest } from './review-request.ts';
+import { MAX_SPEAK_AUDIO_BYTES } from '../domain/speak.ts';
+import { nextQuestionRequest, speakRequest, submitRequest } from './review-request.ts';
 
 function invalid(work: () => unknown) {
   expect(work).toThrowError(
     expect.objectContaining({ code: 'INVALID_INPUT' }) as unknown as ApiError,
   );
+}
+
+async function invalidAsync(work: () => Promise<unknown>) {
+  await expect(work()).rejects.toMatchObject({ code: 'INVALID_INPUT' } satisfies Partial<ApiError>);
 }
 
 const spell = (answer: unknown, extra = {}) => ({
@@ -21,14 +27,49 @@ const spell = (answer: unknown, extra = {}) => ({
   ...extra,
 });
 
+function speakForm(
+  overrides: {
+    operationId?: string | File | null;
+    cardId?: string | File | null;
+    audio?: File | string | null;
+    extra?: [string, string][];
+    duplicate?: [string, string | File];
+  } = {},
+): FormData {
+  const form = new FormData();
+  const operationId = overrides.operationId === undefined ? randomUUID() : overrides.operationId;
+  const cardId = overrides.cardId === undefined ? randomUUID() : overrides.cardId;
+  const audio =
+    overrides.audio === undefined
+      ? new File([new Uint8Array([1, 2, 3, 4])], 'clip.webm', { type: 'audio/webm;codecs=opus' })
+      : overrides.audio;
+  if (operationId !== null) {
+    form.append('operationId', operationId);
+  }
+  if (cardId !== null) {
+    form.append('cardId', cardId);
+  }
+  if (audio !== null) {
+    form.append('audio', audio);
+  }
+  if (overrides.duplicate) {
+    form.append(overrides.duplicate[0], overrides.duplicate[1]);
+  }
+  for (const [key, value] of overrides.extra ?? []) {
+    form.append(key, value);
+  }
+  return form;
+}
+
 describe('the next question request', () => {
-  it('takes Spell and Translate', () => {
+  it('takes Speak, Spell and Translate', () => {
+    expect(nextQuestionRequest(new URLSearchParams('mode=speak'))).toBe('speak');
     expect(nextQuestionRequest(new URLSearchParams('mode=spell'))).toBe('spell');
     expect(nextQuestionRequest(new URLSearchParams('mode=translate'))).toBe('translate');
   });
 
-  it('refuses Speak, no mode, a mode given twice and other parameters', () => {
-    invalid(() => nextQuestionRequest(new URLSearchParams('mode=speak')));
+  it('refuses unknown modes, no mode, a mode given twice and other parameters', () => {
+    invalid(() => nextQuestionRequest(new URLSearchParams('mode=listen')));
     invalid(() => nextQuestionRequest(new URLSearchParams('')));
     invalid(() => nextQuestionRequest(new URLSearchParams('mode=spell&mode=translate')));
     invalid(() => nextQuestionRequest(new URLSearchParams('mode=spell&round=3')));
@@ -65,5 +106,65 @@ describe('the submit request', () => {
     invalid(() => parseInput(submitRequest, spell({ text: 'resilient', correct: true })));
     invalid(() => parseInput(submitRequest, spell({ text: 'resilient' }, { mode: 'speak' })));
     invalid(() => parseInput(submitRequest, spell({ text: 'resilient' }, { cardId: '1' })));
+  });
+});
+
+describe('the Speak request', () => {
+  it('accepts valid UUIDs and a whitelisted audio file up to 1 MiB', async () => {
+    const operationId = randomUUID();
+    const cardId = randomUUID();
+    const bytes = new Uint8Array([10, 20, 30]);
+    const parsed = await speakRequest(
+      speakForm({
+        operationId,
+        cardId,
+        audio: new File([bytes], 'clip.webm', { type: 'audio/webm;codecs=opus' }),
+      }),
+    );
+
+    expect(parsed.operationId).toBe(operationId);
+    expect(parsed.cardId).toBe(cardId);
+    expect(parsed.mimeType).toBe('audio/webm');
+    expect(Buffer.compare(parsed.audio, Buffer.from(bytes))).toBe(0);
+  });
+
+  it('accepts audio at the exact 1 MiB limit', async () => {
+    const exactLimit = new Uint8Array(MAX_SPEAK_AUDIO_BYTES);
+    const parsed = await speakRequest(
+      speakForm({ audio: new File([exactLimit], 'clip.m4a', { type: 'audio/mp4' }) }),
+    );
+    expect(parsed.audio.byteLength).toBe(MAX_SPEAK_AUDIO_BYTES);
+    expect(parsed.mimeType).toBe('audio/mp4');
+  });
+
+  it('refuses missing, duplicate or extra fields', async () => {
+    await invalidAsync(() => speakRequest(speakForm({ audio: null })));
+    await invalidAsync(() => speakRequest(speakForm({ cardId: null })));
+    await invalidAsync(() => speakRequest(speakForm({ operationId: null })));
+    await invalidAsync(() => speakRequest(speakForm({ extra: [['round', '6']] })));
+    await invalidAsync(() => speakRequest(speakForm({ duplicate: ['cardId', randomUUID()] })));
+  });
+
+  it('refuses invalid UUIDs, non-file audio, empty audio, oversized audio and bad MIME types', async () => {
+    await invalidAsync(() => speakRequest(speakForm({ operationId: 'not-a-uuid' })));
+    await invalidAsync(() => speakRequest(speakForm({ cardId: '1' })));
+    await invalidAsync(() => speakRequest(speakForm({ audio: 'plain-string' })));
+    await invalidAsync(() =>
+      speakRequest(speakForm({ audio: new File([], 'empty.webm', { type: 'audio/webm' }) })),
+    );
+    await invalidAsync(() =>
+      speakRequest(
+        speakForm({
+          audio: new File([new Uint8Array(MAX_SPEAK_AUDIO_BYTES + 1)], 'big.webm', {
+            type: 'audio/webm',
+          }),
+        }),
+      ),
+    );
+    await invalidAsync(() =>
+      speakRequest(
+        speakForm({ audio: new File([new Uint8Array([1])], 'note.txt', { type: 'text/plain' }) }),
+      ),
+    );
   });
 });

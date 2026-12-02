@@ -8,6 +8,15 @@ describe('sha256Hex', () => {
     );
     expect(sha256Hex('韧性')).toMatch(/^[0-9a-f]{64}$/);
   });
+
+  it('hashes raw bytes into lower-case hex', () => {
+    expect(sha256Hex(Buffer.from('abc', 'utf8'))).toBe(
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    );
+    expect(sha256Hex(new Uint8Array([0, 1, 2]))).toBe(
+      'ae4b3280e56e2faf83f414a6e3dabe9d5fbe18976544c05fed121accb85b53fc',
+    );
+  });
 });
 
 describe('canonicalJson', () => {

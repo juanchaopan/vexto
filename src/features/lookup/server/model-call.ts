@@ -1,16 +1,20 @@
-// One interactive task for the AI (.docs/design/rules.md, 输出 and 用量记录): a lookup, a new
-// example, the Translate options or the same-meaning check. The task is sent with the official
-// OpenAI SDK through the Responses API, with structured output in the task's JSON schema, no
-// tools and nothing stored on OpenAI's side. Every call has its own timeout and usage record:
+// Interactive calls to OpenAI (.docs/design/rules.md, 输出, Speak and 用量记录):
+//   - Responses API tasks (`runModelTask`): a lookup, a new example, the Translate options, the
+//     same-meaning check or the Speak homophone check, with structured output in the task's JSON
+//     schema, no tools and nothing stored on OpenAI's side.
+//   - Blind speech transcription (`runTranscription`): Audio Transcriptions API for Speak review,
+//     with no target word supplied.
+// Every call has its own timeout and usage record:
 //   - a temporary failure (timeout, lost connection, 429, 5xx) is tried once more;
-//   - an answer that fails the task's checks is sent back once with the reasons to be done again;
-//   - when both are used up the task fails as UNAVAILABLE, and nothing of it is kept.
-// A timeout or a lost connection leaves the call's usage unknown. Answers are never logged.
+//   - a Responses API answer that fails the task's checks is sent back once with the reasons;
+//   - when retries are used up the call fails as UNAVAILABLE, and nothing of it is kept.
+// A timeout or a lost connection leaves the call's usage unknown. Audio, transcripts and answers
+// are never logged.
 //
-// Every task is built the same way: the rules go into the instructions, which include DATA_RULE;
-// the words and texts go into the user message as JSON data; and the answer must match a strict
-// schema before the task's own meaning checks run.
-import OpenAI, { APIConnectionError, APIConnectionTimeoutError, APIError } from 'openai';
+// Every Responses API task is built the same way: the rules go into the instructions, which
+// include DATA_RULE; the words and texts go into the user message as JSON data; and the answer
+// must match a strict schema before the task's own meaning checks run.
+import OpenAI, { APIConnectionError, APIConnectionTimeoutError, APIError, toFile } from 'openai';
 import { ApiError } from '../../../lib/api/errors.ts';
 import { aiConfig, type AiConfig } from '../../../lib/config/ai-config.ts';
 import { getDatabase, type Executor } from '../../../lib/db/client.ts';
@@ -219,5 +223,119 @@ export async function runModelTask<T>(services: ModelServices, task: ModelTask<T
     }
     repairs -= 1;
     messages.push(...repairMessages(attempt));
+  }
+}
+
+export type TranscriptionTask = {
+  usage: { kind: UsageKind; ownerId: string; resourceType?: string; resourceId?: string };
+  audio: Uint8Array;
+  filename: string;
+  mimeType: string;
+};
+
+export type TranscriptionResult = {
+  text: string;
+  languages?: string[];
+};
+
+function transcriptionAudioMs(usage: unknown): number | undefined {
+  if (
+    typeof usage === 'object' &&
+    usage !== null &&
+    'seconds' in usage &&
+    typeof usage.seconds === 'number' &&
+    Number.isFinite(usage.seconds) &&
+    usage.seconds >= 0
+  ) {
+    return Math.round(usage.seconds * 1000);
+  }
+  return undefined;
+}
+
+function languageCode(item: unknown): string | undefined {
+  if (typeof item === 'string') {
+    return item;
+  }
+  if (
+    typeof item === 'object' &&
+    item !== null &&
+    'code' in item &&
+    typeof item.code === 'string'
+  ) {
+    return item.code;
+  }
+  return undefined;
+}
+
+function transcriptionLanguages(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  return raw.map(languageCode).filter((code): code is string => code !== undefined);
+}
+
+function transcribeOnce(
+  { client, config, database }: ModelServices,
+  task: TranscriptionTask,
+): Promise<TranscriptionResult> {
+  const start = {
+    ...task.usage,
+    provider: config.provider,
+    model: config.transcription.model,
+  };
+  return trackUsage(
+    database,
+    start,
+    async () => {
+      const file = await toFile(task.audio, task.filename, { type: task.mimeType });
+      const response = await client.audio.transcriptions.create(
+        {
+          model: config.transcription.model,
+          file,
+          language: 'en',
+          response_format: 'json',
+        },
+        { timeout: config.transcription.requestTimeoutMs, maxRetries: 0 },
+      );
+      const outcome: UsageOutcome = {
+        status: 'succeeded',
+        requestId: response._request_id ?? undefined,
+        audioMs: transcriptionAudioMs(response.usage),
+        byteCount: task.audio.byteLength,
+      };
+      const languages = transcriptionLanguages(response.languages);
+      const result: TranscriptionResult =
+        languages === undefined ? { text: response.text } : { text: response.text, languages };
+      return { result, outcome };
+    },
+    (error) => ({ ...outcomeOfError(error), byteCount: task.audio.byteLength }),
+  );
+}
+
+/**
+ * Runs one blind speech transcription with at most one retry on temporary errors; throws
+ * UNAVAILABLE when the transcription API fails. Audio and transcripts are never logged.
+ */
+export async function runTranscription(
+  services: ModelServices,
+  task: TranscriptionTask,
+): Promise<TranscriptionResult> {
+  let retries = 1;
+  for (;;) {
+    try {
+      return await transcribeOnce(services, task);
+    } catch (error) {
+      if (isTemporary(error) && retries > 0) {
+        retries -= 1;
+        continue;
+      }
+      if (error instanceof APIError) {
+        throw unavailable('The AI transcription call failed.', {
+          kind: task.usage.kind,
+          ...outcomeOfError(error),
+        });
+      }
+      throw error;
+    }
   }
 }

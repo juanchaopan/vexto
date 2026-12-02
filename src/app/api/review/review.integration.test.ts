@@ -1,22 +1,30 @@
 // The review endpoints against PostgreSQL (.docs/design/rules.md, 间隔复习 and 并发和多设备): the
 // counts; which question comes next in each mode and what it holds; how a right, a wrong and a
-// final answer move the round and the due time with the database's time; a repeated submit
-// answered from its receipt; two devices answering the same question at once; a question that is
-// not open; a card deleted or replaced meanwhile; and archiving once all three modes complete.
+// final answer move the round and the due time with the database's time; the Speak transcription
+// and homophone pipeline with usage accounting; a repeated submit answered from its receipt; two
+// devices answering the same question at once; a question that is not open; a card deleted or
+// replaced meanwhile; and archiving once all three modes complete.
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { signInAsMember } from '../../../features/account/testing.ts';
+import { openAiDouble, stubOpenAiEnv } from '../../../features/lookup/testing.ts';
 import { insertReviewCard, minutesFromNow, uniqueWord } from '../../../features/review/testing.ts';
+import { usageRecords } from '../../../features/usage/index.ts';
 import { cardRows, setProgress } from '../../../features/vocabulary/testing.ts';
 import { expectApiError, readSuccess } from '../../../lib/api/testing.ts';
-import { closeDatabase } from '../../../lib/db/client.ts';
+import { closeDatabase, getDatabase } from '../../../lib/db/client.ts';
+import { operationReceipts } from '../../../lib/db/schema.ts';
 import { GET as listCards } from '../vocabulary/route.ts';
 import {
   choice,
   nextRequest,
   readCounts,
   readNext,
+  readSpeak,
   readSubmit,
+  speakMultipart,
+  speakUploadRequest,
   spelling,
   submitRequest,
 } from './testing.ts';
@@ -29,11 +37,25 @@ vi.mock('next/server', async () =>
   (await import('../../../features/account/testing.ts')).nextServerStandIn(),
 );
 
+const openai = openAiDouble({
+  defaults: {
+    homophone_check: () => ({ match: false, reason: 'different pronunciation' }),
+  },
+});
+
 beforeAll(() => {
+  stubOpenAiEnv();
+  openai.server.listen();
   vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
 });
 
+afterEach(() => {
+  openai.reset();
+});
+
 afterAll(async () => {
+  openai.server.close();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   await closeDatabase();
 });
@@ -67,7 +89,7 @@ async function stateOf(cardId: string, lemma: string): Promise<string[]> {
 }
 
 describe('the review counts', () => {
-  it('count due questions and new words of Spell and Translate, never Speak', async () => {
+  it('count due questions and new words of Speak, Spell and Translate', async () => {
     const member = await signInAsMember();
     await insertReviewCard(member.id, {
       progress: {
@@ -90,6 +112,7 @@ describe('the review counts', () => {
     });
 
     expect(await readCounts()).toEqual({
+      speak: { due: 1, new: 3 },
       spell: { due: 1, new: 1 },
       translate: { due: 1, new: 2 },
     });
@@ -99,6 +122,7 @@ describe('the review counts', () => {
     await signInAsMember();
 
     expect(await readCounts()).toEqual({
+      speak: { due: 0, new: 0 },
       spell: { due: 0, new: 0 },
       translate: { due: 0, new: 0 },
     });
@@ -171,6 +195,35 @@ describe('the next question', () => {
     expect(JSON.stringify(question)).not.toMatch(/\b(run|ran|running)\b/i);
   });
 
+  it('asks Speak with only meaning, part of speech and ordered example IDs', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'currant',
+      pos: 'noun',
+      meaningZh: '醋栗；无核小葡萄干',
+      acceptedForms: ['currant', 'currants'],
+      examples: [
+        'She sprinkled dried currants over the warm oatmeal.',
+        'A tart currant sauce balances the rich roast duck.',
+      ],
+      progress: { speak: { round: 3, dueAt: minutesFromNow(-1) } },
+    });
+
+    const { question, nextDueAt } = await readNext('speak');
+
+    expect(nextDueAt).toBeNull();
+    expect(question).toEqual({
+      cardId: card.id,
+      mode: 'speak',
+      nextRound: 4,
+      pos: 'noun',
+      meaningZh: '醋栗；无核小葡萄干',
+      exampleIds: card.examples.map((example) => example.id),
+    });
+    const serialized = JSON.stringify(question);
+    expect(serialized).not.toMatch(/currant|oatmeal|duck|http|speech\//i);
+  });
+
   it('asks Translate with the lemma, the examples and the options in their order', async () => {
     const member = await signInAsMember();
     const card = await insertReviewCard(member.id);
@@ -216,7 +269,7 @@ describe('the next question', () => {
   it('refuses another mode', async () => {
     await signInAsMember();
 
-    await expectApiError(await nextRequest('mode=speak'), 'INVALID_INPUT');
+    await expectApiError(await nextRequest('mode=listen'), 'INVALID_INPUT');
     await expectApiError(await nextRequest(''), 'INVALID_INPUT');
   });
 });
@@ -238,6 +291,7 @@ describe('submitting an answer', () => {
     expect(progress.round).toBe(3);
     expect(progress.dueAt?.toISOString()).toBe(result.dueAt);
     expect(await readCounts()).toEqual({
+      speak: { due: 0, new: 1 },
       spell: { due: 0, new: 0 },
       translate: { due: 0, new: 1 },
     });
@@ -354,25 +408,210 @@ describe('submitting an answer', () => {
   });
 });
 
+describe('submitting a Speak recording', () => {
+  async function cardUsage(cardId: string) {
+    return getDatabase().select().from(usageRecords).where(eq(usageRecords.resourceId, cardId));
+  }
+
+  async function receiptCount(ownerId: string) {
+    return (
+      await getDatabase()
+        .select()
+        .from(operationReceipts)
+        .where(eq(operationReceipts.ownerId, ownerId))
+    ).length;
+  }
+
+  it('advances round on exact transcription match without calling homophone check', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'resilient',
+      acceptedForms: ['resilient'],
+      progress: { speak: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+    openai.answerNextTranscription({ text: 'Resilient!', languages: ['en'], seconds: 1.8 });
+
+    const result = await readSpeak(speakMultipart(card.id, { bytes: new Uint8Array([1, 2, 3]) }));
+
+    expect(result).toMatchObject({ result: 'correct', answer: 'resilient', round: 3 });
+    expect(result.result === 'correct' ? offFrom(result.dueAt, 4 * DAY_MS) : Infinity).toBeLessThan(
+      60_000,
+    );
+    expect((await progressOf(card.id, 'speak')).round).toBe(3);
+    expect(openai.transcriptionRequests).toHaveLength(1);
+    expect(openai.requests).toHaveLength(0);
+    const usage = await cardUsage(card.id);
+    expect(usage).toHaveLength(1);
+    expect(usage[0]).toMatchObject({
+      kind: 'speak_transcribe',
+      status: 'succeeded',
+      audioMs: 1800,
+      byteCount: 3,
+    });
+    expect(usage[0].estimatedCost).not.toBeNull();
+    expect(usage[0].priceVersion).not.toBeNull();
+  });
+
+  it('judges a homophone via gpt-6-luna and records both usage rows', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'currant',
+      acceptedForms: ['currant'],
+      progress: { speak: { round: 0, dueAt: null } },
+    });
+    openai.answerNextTranscription({ text: 'Current.', languages: ['en'], seconds: 1.2 });
+    openai.answerNext({ output: { match: true, reason: 'Exact homophone in US and UK English.' } });
+
+    const result = await readSpeak(speakMultipart(card.id));
+
+    expect(result).toMatchObject({ result: 'correct', answer: 'currant', round: 1 });
+    expect((await progressOf(card.id, 'speak')).round).toBe(1);
+    expect(openai.transcriptionRequests).toHaveLength(1);
+    expect(openai.requests).toHaveLength(1);
+    const usage = await cardUsage(card.id);
+    expect(usage.map((row) => row.kind).sort()).toEqual(['speak_homophone', 'speak_transcribe']);
+  });
+
+  it('steps round back on wrong transcription after homophone check rejects', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'sheep',
+      acceptedForms: ['sheep'],
+      progress: { speak: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+    openai.answerNextTranscription({ text: 'Ship.', languages: ['en'], seconds: 1 });
+    openai.answerNext({ output: { match: false, reason: 'Minimal pair with different vowel.' } });
+
+    const result = await readSpeak(speakMultipart(card.id));
+
+    expect(result).toMatchObject({ result: 'incorrect', answer: 'sheep', round: 1 });
+    expect(
+      result.result === 'incorrect' ? offFrom(result.dueAt, 10 * 60_000) : Infinity,
+    ).toBeLessThan(60_000);
+    expect((await progressOf(card.id, 'speak')).round).toBe(1);
+  });
+
+  it('returns invalid for blank text or empty languages, leaving progress and receipts untouched', async () => {
+    const member = await signInAsMember();
+    const dueAt = minutesFromNow(-HOUR);
+    const card = await insertReviewCard(member.id, {
+      progress: { speak: { round: 3, dueAt } },
+    });
+    openai.answerNextTranscription(
+      { text: '   ... ', languages: ['en'], seconds: 1 },
+      { text: 'uh', languages: [], seconds: 1 },
+    );
+
+    expect(await readSpeak(speakMultipart(card.id))).toEqual({ result: 'invalid' });
+    expect(await readSpeak(speakMultipart(card.id))).toEqual({ result: 'invalid' });
+    expect(await progressOf(card.id, 'speak')).toEqual({ round: 3, dueAt });
+    expect(await receiptCount(member.id)).toBe(0);
+    expect(openai.requests).toHaveLength(0);
+    const usage = await cardUsage(card.id);
+    expect(usage).toHaveLength(2);
+    expect(usage.every((row) => row.kind === 'speak_transcribe')).toBe(true);
+  });
+
+  it('leaves audio_ms, estimated_cost and price_version null when duration is unknown', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'resilient',
+      acceptedForms: ['resilient'],
+    });
+    openai.answerNextTranscription({ text: 'resilient', languages: ['en'], seconds: null });
+
+    await readSpeak(speakMultipart(card.id));
+
+    const [usage] = await cardUsage(card.id);
+    expect(usage.kind).toBe('speak_transcribe');
+    expect(usage.audioMs).toBeNull();
+    expect(usage.estimatedCost).toBeNull();
+    expect(usage.priceVersion).toBeNull();
+  });
+
+  it('replays cached result for the same operationId without calling OpenAI, and rejects mismatch', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'resilient',
+      acceptedForms: ['resilient'],
+    });
+    const operationId = randomUUID();
+    const bytes = new Uint8Array([9, 8, 7, 6]);
+    openai.answerNextTranscription({ text: 'resilient', languages: ['en'], seconds: 1.5 });
+
+    const first = await readSpeak(speakMultipart(card.id, { operationId, bytes }));
+    const replay = await readSpeak(speakMultipart(card.id, { operationId, bytes }));
+
+    expect(replay).toEqual(first);
+    expect(openai.transcriptionRequests).toHaveLength(1);
+    expect((await progressOf(card.id, 'speak')).round).toBe(1);
+
+    await expectApiError(
+      await speakUploadRequest(
+        speakMultipart(card.id, { operationId, bytes: new Uint8Array([1, 1, 1, 1]) }),
+      ),
+      'OPERATION_MISMATCH',
+    );
+    expect(openai.transcriptionRequests).toHaveLength(1);
+  });
+
+  it('rejects a second concurrent or duplicate Speak submit with CONFLICT and moves round once', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'resilient',
+      acceptedForms: ['resilient'],
+      progress: { speak: { round: 4, dueAt: minutesFromNow(-1) } },
+    });
+    openai.answerNextTranscription(
+      { delayMs: 40, then: { text: 'resilient', languages: ['en'], seconds: 1 } },
+      { delayMs: 40, then: { text: 'resilient', languages: ['en'], seconds: 1 } },
+    );
+
+    const responses = await Promise.all([
+      speakUploadRequest(speakMultipart(card.id)),
+      speakUploadRequest(speakMultipart(card.id)),
+    ]);
+
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
+    expect((await progressOf(card.id, 'speak')).round).toBe(5);
+  });
+
+  it('returns 503 UNAVAILABLE on OpenAI outage and leaves progress unchanged', async () => {
+    const member = await signInAsMember();
+    const dueAt = minutesFromNow(-HOUR);
+    const card = await insertReviewCard(member.id, {
+      progress: { speak: { round: 2, dueAt } },
+    });
+    openai.answerNextTranscription({ status: 503 }, { status: 503 });
+
+    await expectApiError(await speakUploadRequest(speakMultipart(card.id)), 'UNAVAILABLE');
+    expect(await progressOf(card.id, 'speak')).toEqual({ round: 2, dueAt });
+    expect(await receiptCount(member.id)).toBe(0);
+  });
+});
+
 describe('archiving', () => {
   it('happens once Speak, Spell and Translate are all complete', async () => {
     const member = await signInAsMember();
     const lemma = uniqueWord();
     const card = await insertReviewCard(member.id, {
       lemma,
+      acceptedForms: [lemma],
       progress: {
+        speak: { round: 6, dueAt: minutesFromNow(-1) },
         spell: { round: 7, dueAt: null },
-        translate: { round: 6, dueAt: minutesFromNow(-1) },
+        translate: { round: 7, dueAt: null },
       },
     });
-    await setProgress(member.id, card.id, 'speak', 7, null);
+    openai.answerNextTranscription({ text: lemma, languages: ['en'], seconds: 1.1 });
 
-    await readSubmit(choice(card.id, card.correctOptionId));
+    const result = await readSpeak(speakMultipart(card.id));
 
+    expect(result).toMatchObject({ result: 'correct', round: 7, dueAt: null });
     expect(await stateOf(card.id, lemma)).toEqual(['archived']);
   });
 
-  it('never happens while Speak is not complete, as in this version', async () => {
+  it('does not archive while Speak is not yet complete', async () => {
     const member = await signInAsMember();
     const lemma = uniqueWord();
     const card = await insertReviewCard(member.id, {
@@ -382,6 +621,7 @@ describe('archiving', () => {
         translate: { round: 6, dueAt: minutesFromNow(-1) },
       },
     });
+    await setProgress(member.id, card.id, 'speak', 5, minutesFromNow(HOUR));
 
     await readSubmit(choice(card.id, card.correctOptionId));
 

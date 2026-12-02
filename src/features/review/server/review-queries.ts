@@ -85,9 +85,13 @@ export async function reviewCounts(
       and(eq(reviewProgress.ownerId, ownerId), inArray(reviewProgress.mode, [...REVIEWABLE_MODES])),
     )
     .groupBy(reviewProgress.mode);
-  const counts = { spell: { due: 0, new: 0 }, translate: { due: 0, new: 0 } };
+  const counts: Record<ReviewableMode, ModeCounts> = {
+    speak: { due: 0, new: 0 },
+    spell: { due: 0, new: 0 },
+    translate: { due: 0, new: 0 },
+  };
   for (const row of rows) {
-    if (row.mode === 'spell' || row.mode === 'translate') {
+    if (row.mode === 'speak' || row.mode === 'spell' || row.mode === 'translate') {
       counts[row.mode] = { due: row.due, new: row.fresh };
     }
   }
@@ -97,17 +101,8 @@ export async function reviewCounts(
 /** A mode's progress with the database's time, held until the transaction ends. */
 export type HeldProgress = { round: number; dueAt: Date | null; now: Date };
 
-/**
- * Locks the progress row of the member's card in the mode and reads it with the time of the
- * transaction; undefined when the member has no such card.
- */
-export async function holdProgress(
-  executor: Executor,
-  ownerId: string,
-  cardId: string,
-  mode: ReviewableMode,
-): Promise<HeldProgress | undefined> {
-  const [row] = await executor
+function progressQuery(executor: Executor, ownerId: string, cardId: string, mode: ReviewableMode) {
+  return executor
     .select({
       round: reviewProgress.round,
       dueAt: reviewProgress.dueAt,
@@ -121,8 +116,36 @@ export async function holdProgress(
         eq(reviewProgress.cardId, cardId),
         eq(vocabularyCards.ownerId, ownerId),
       ),
-    )
-    .for('update', { of: reviewProgress });
+    );
+}
+
+/**
+ * Reads the progress row of the member's card in the mode with the database's time, without
+ * locking; undefined when the member has no such card.
+ */
+export async function readProgress(
+  executor: Executor,
+  ownerId: string,
+  cardId: string,
+  mode: ReviewableMode,
+): Promise<HeldProgress | undefined> {
+  const [row] = await progressQuery(executor, ownerId, cardId, mode);
+  return row;
+}
+
+/**
+ * Locks the progress row of the member's card in the mode and reads it with the time of the
+ * transaction; undefined when the member has no such card.
+ */
+export async function holdProgress(
+  executor: Executor,
+  ownerId: string,
+  cardId: string,
+  mode: ReviewableMode,
+): Promise<HeldProgress | undefined> {
+  const [row] = await progressQuery(executor, ownerId, cardId, mode).for('update', {
+    of: reviewProgress,
+  });
   return row;
 }
 

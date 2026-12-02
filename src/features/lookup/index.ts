@@ -31,6 +31,7 @@ export {
   DATA_RULE,
   modelServices,
   runModelTask,
+  runTranscription,
   SHAPE_PROBLEM,
   strictObject,
   verdict,
@@ -38,6 +39,8 @@ export {
   type ModelServices,
   type ModelTask,
   type TaskVerdict,
+  type TranscriptionResult,
+  type TranscriptionTask,
 } from './server/model-call.ts';
 export {
   exampleChecks,

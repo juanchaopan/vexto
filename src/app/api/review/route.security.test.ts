@@ -1,10 +1,10 @@
-// The reviews and hostile input (.docs/design/rules.md, 权限和数据隔离, 间隔复习 and Spell): only
-// signed-in members who accepted the terms reach the endpoints; another member's card is the
-// same 404 as one that does not exist, is never asked and never counted; a made-up card ID, an
-// answer that names another card's option, a round sent along or a mode without questions
-// changes nothing; and a Spell question never gives away the hidden word in any of its forms.
+// The reviews and hostile input (.docs/design/rules.md, 权限和数据隔离, 间隔复习, Speak and Spell):
+// only signed-in members who accepted the terms reach the endpoints; another member's card is the
+// same 404 as one that does not exist, is never asked, never counted and never triggers OpenAI;
+// invalid bodies, uploads or made-up IDs change nothing; and Speak and Spell questions never give
+// away the hidden word in any of its forms.
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   actAsClerkUser,
   signInAsMember,
@@ -12,6 +12,8 @@ import {
   signOutOfClerk,
   uniqueEmail,
 } from '../../../features/account/testing.ts';
+import { openAiDouble, stubOpenAiEnv } from '../../../features/lookup/testing.ts';
+import { MAX_SPEAK_AUDIO_BYTES } from '../../../features/review/domain/speak.ts';
 import { insertReviewCard, minutesFromNow } from '../../../features/review/testing.ts';
 import { cardRows } from '../../../features/vocabulary/testing.ts';
 import { expectApiError, expectNotFound } from '../../../lib/api/testing.ts';
@@ -22,6 +24,8 @@ import {
   nextRequest,
   readCounts,
   readNext,
+  speakMultipart,
+  speakUploadRequest,
   spelling,
   submitRequest,
 } from './testing.ts';
@@ -34,11 +38,21 @@ vi.mock('next/server', async () =>
   (await import('../../../features/account/testing.ts')).nextServerStandIn(),
 );
 
+const openai = openAiDouble();
+
 beforeAll(() => {
+  stubOpenAiEnv();
+  openai.server.listen();
   vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
 });
 
+afterEach(() => {
+  openai.reset();
+});
+
 afterAll(async () => {
+  openai.server.close();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   await closeDatabase();
 });
@@ -56,7 +70,9 @@ async function progressRows(cardId: string) {
 /** A member with a due card, then a second member with nothing, signed in as the second. */
 async function intruderAndCard() {
   const owner = await signInAsMember();
-  const card = await insertReviewCard(owner.id, { progress: { spell: due(), translate: due() } });
+  const card = await insertReviewCard(owner.id, {
+    progress: { speak: due(), spell: due(), translate: due() },
+  });
   const intruder = await signInAsMember();
   actAsClerkUser(intruder.clerkUserId);
   return { card };
@@ -64,8 +80,10 @@ async function intruderAndCard() {
 
 async function everyEndpointAnswers(code: 'UNAUTHENTICATED' | 'TERMS_REQUIRED' | 'NOT_A_MEMBER') {
   await expectApiError(await countsRequest(), code);
+  await expectApiError(await nextRequest('mode=speak'), code);
   await expectApiError(await nextRequest('mode=spell'), code);
   await expectApiError(await submitRequest(spelling(randomUUID(), 'resilient')), code);
+  await expectApiError(await speakUploadRequest(speakMultipart(randomUUID())), code);
 }
 
 describe('the review endpoints', () => {
@@ -85,18 +103,25 @@ describe('the review endpoints', () => {
     expect(await progressRows(card.id)).toEqual(before);
   });
 
-  it('answer someone who is not on the member list with 403', async () => {
+  it('answer someone who is not on the member list or is revoked with 403', async () => {
     signInToClerk([{ address: uniqueEmail('outsider') }]);
 
     await everyEndpointAnswers('NOT_A_MEMBER');
+
+    await signInAsMember({ status: 'revoked' });
+
+    await everyEndpointAnswers('NOT_A_MEMBER');
+    expect(openai.transcriptionRequests).toHaveLength(0);
   });
 
   it('never ask or count another member’s card', async () => {
     await intruderAndCard();
 
+    expect(await readNext('speak')).toEqual({ question: null, nextDueAt: null });
     expect(await readNext('spell')).toEqual({ question: null, nextDueAt: null });
     expect(await readNext('translate')).toEqual({ question: null, nextDueAt: null });
     expect(await readCounts()).toEqual({
+      speak: { due: 0, new: 0 },
       spell: { due: 0, new: 0 },
       translate: { due: 0, new: 0 },
     });
@@ -108,6 +133,9 @@ describe('the review endpoints', () => {
 
     await expectNotFound(await submitRequest(spelling(card.id, card.lemma)));
     await expectNotFound(await submitRequest(choice(card.id, card.correctOptionId)));
+    await expectNotFound(await speakUploadRequest(speakMultipart(card.id)));
+    expect(openai.transcriptionRequests).toHaveLength(0);
+    expect(openai.requests).toHaveLength(0);
     expect(await progressRows(card.id)).toEqual(before);
   });
 
@@ -164,7 +192,7 @@ describe('the review endpoints', () => {
     expect((await progressRows(card.id)).find((row) => row.mode === 'spell')?.round).toBe(1);
   });
 
-  it('never give away the hidden word of a Spell question in any form or case', async () => {
+  it('never give away the hidden word of a Spell or Speak question in any form or case', async () => {
     const member = await signInAsMember();
     await insertReviewCard(member.id, {
       lemma: 'mouse',
@@ -172,11 +200,54 @@ describe('the review endpoints', () => {
       meaningZh: '老鼠',
       acceptedForms: ['mouse', 'mice'],
       examples: ['Mice ran across the floor.', 'A mouse lives in the old barn; the MOUSE is shy.'],
-      progress: { spell: due() },
+      progress: { speak: due(), spell: due() },
     });
 
-    const { question } = await readNext('spell');
+    const spell = await readNext('spell');
+    const speak = await readNext('speak');
 
-    expect(JSON.stringify(question)).not.toMatch(/mouse|mice/i);
+    expect(JSON.stringify(spell.question)).not.toMatch(/mouse|mice/i);
+    expect(JSON.stringify(speak.question)).not.toMatch(/mouse|mice|floor|barn|shy/i);
+  });
+
+  it('refuse invalid Speak uploads with 422 and never call OpenAI', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, { progress: { speak: due() } });
+    const before = await progressRows(card.id);
+
+    await expectApiError(
+      await speakUploadRequest(speakMultipart(card.id, { mimeType: 'text/plain' })),
+      'INVALID_INPUT',
+    );
+    await expectApiError(
+      await speakUploadRequest(speakMultipart(card.id, { bytes: new Uint8Array(0) })),
+      'INVALID_INPUT',
+    );
+    await expectApiError(
+      await speakUploadRequest(
+        speakMultipart(card.id, { bytes: new Uint8Array(MAX_SPEAK_AUDIO_BYTES + 1) }),
+      ),
+      'INVALID_INPUT',
+    );
+
+    const extraField = speakMultipart(card.id);
+    extraField.append('round', '6');
+    await expectApiError(await speakUploadRequest(extraField), 'INVALID_INPUT');
+
+    await expectApiError(await speakUploadRequest(speakMultipart('not-a-uuid')), 'INVALID_INPUT');
+    await expectApiError(
+      await speakUploadRequest(
+        new Request('http://localhost:3000/api/review/speak', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ cardId: card.id }),
+        }),
+      ),
+      'INVALID_INPUT',
+    );
+
+    expect(openai.transcriptionRequests).toHaveLength(0);
+    expect(openai.requests).toHaveLength(0);
+    expect(await progressRows(card.id)).toEqual(before);
   });
 });

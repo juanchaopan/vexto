@@ -45,6 +45,7 @@ function newSession(): StoreApi<ReviewSession> {
 }
 
 const sessions: Record<ReviewableMode, StoreApi<ReviewSession>> = {
+  speak: newSession(),
   spell: newSession(),
   translate: newSession(),
 };

@@ -1,11 +1,14 @@
 // The requests of the review endpoints (.docs/design/interfaces.md, 复习): the mode of
-// `GET /api/review/next` and the body of `POST /api/review/submit`. Only Spell and Translate have
-// questions in this version, so any other mode is invalid input. A Spell answer is text of at
-// most 80 characters with something in it; a Translate answer names an option by its ID. A body
-// with a field the endpoint does not take, such as a round, is invalid input as well.
+// `GET /api/review/next`, the JSON body of `POST /api/review/submit` (Spell and Translate), and
+// the multipart form of `POST /api/review/speak` (Speak). A Spell answer is text of at most 80
+// characters with something in it; a Translate answer names an option by its ID; a Speak upload
+// carries only operationId, cardId and a non-empty whitelisted audio file up to 1 MiB. Extra or
+// repeated fields are invalid input.
 import { z } from 'zod';
+import { ApiError } from '../../../lib/api/errors.ts';
 import { databaseText, parseInput, queryObject } from '../../../lib/api/route.ts';
 import { REVIEWABLE_MODES, type ReviewableMode } from '../domain/schedule.ts';
+import { baseMimeType, isAllowedSpeakAudioMime, MAX_SPEAK_AUDIO_BYTES } from '../domain/speak.ts';
 import { SPELL_ANSWER_MAX_LENGTH } from '../domain/spelling.ts';
 
 const id = z.uuid();
@@ -39,3 +42,61 @@ export const submitRequest = z.discriminatedUnion('mode', [
 ]);
 
 export type SubmitRequest = z.infer<typeof submitRequest>;
+
+export type SpeakRequest = {
+  operationId: string;
+  cardId: string;
+  audio: Buffer;
+  mimeType: string;
+};
+
+const SPEAK_FIELDS = new Set(['operationId', 'cardId', 'audio']);
+const speakIds = z.strictObject({ operationId: id, cardId: id });
+const invalid = (message: string) => new ApiError('INVALID_INPUT', message);
+
+function readSpeakFields(formData: FormData): Map<string, FormDataEntryValue> {
+  const fields = new Map<string, FormDataEntryValue>();
+  for (const [key, value] of formData.entries()) {
+    if (!SPEAK_FIELDS.has(key)) {
+      throw invalid(`The form field ${key} is not allowed.`);
+    }
+    if (fields.has(key)) {
+      throw invalid(`The form field ${key} is given more than once.`);
+    }
+    fields.set(key, value);
+  }
+  if (fields.size !== SPEAK_FIELDS.size) {
+    throw invalid('operationId, cardId and audio are all required.');
+  }
+  return fields;
+}
+
+async function readSpeakAudio(
+  entry: FormDataEntryValue | undefined,
+): Promise<{ audio: Buffer; mimeType: string }> {
+  if (!(entry instanceof File)) {
+    throw invalid('audio must be an uploaded file.');
+  }
+  if (entry.size <= 0 || entry.size > MAX_SPEAK_AUDIO_BYTES) {
+    throw invalid(`audio must be between 1 byte and ${MAX_SPEAK_AUDIO_BYTES} bytes.`);
+  }
+  if (!isAllowedSpeakAudioMime(entry.type)) {
+    throw invalid('audio has an unsupported MIME type.');
+  }
+  const audio = Buffer.from(await entry.arrayBuffer());
+  if (audio.byteLength <= 0 || audio.byteLength > MAX_SPEAK_AUDIO_BYTES) {
+    throw invalid(`audio must be between 1 byte and ${MAX_SPEAK_AUDIO_BYTES} bytes.`);
+  }
+  return { audio, mimeType: baseMimeType(entry.type) };
+}
+
+/** Validates a `POST /api/review/speak` multipart form and reads its audio bytes into memory. */
+export async function speakRequest(formData: FormData): Promise<SpeakRequest> {
+  const fields = readSpeakFields(formData);
+  const ids = parseInput(speakIds, {
+    operationId: fields.get('operationId'),
+    cardId: fields.get('cardId'),
+  });
+  const { audio, mimeType } = await readSpeakAudio(fields.get('audio'));
+  return { operationId: ids.operationId, cardId: ids.cardId, audio, mimeType };
+}
