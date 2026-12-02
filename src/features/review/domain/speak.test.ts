@@ -41,6 +41,10 @@ describe('Speak audio MIME rules', () => {
     expect(isAllowedSpeakAudioMime('text/plain')).toBe(false);
     expect(isAllowedSpeakAudioMime('audio/flac')).toBe(false);
     expect(isAllowedSpeakAudioMime('')).toBe(false);
+    expect(isAllowedSpeakAudioMime('constructor')).toBe(false);
+    expect(isAllowedSpeakAudioMime('constructor;codecs=opus')).toBe(false);
+    expect(isAllowedSpeakAudioMime('__proto__')).toBe(false);
+    expect(isAllowedSpeakAudioMime('toString')).toBe(false);
   });
 
   it('maps each accepted MIME type to its transcription filename extension', () => {
@@ -51,6 +55,10 @@ describe('Speak audio MIME rules', () => {
     expect(extensionForSpeakAudioMime('audio/wav')).toBe('wav');
     expect(extensionForSpeakAudioMime('audio/ogg')).toBe('ogg');
     expect(() => extensionForSpeakAudioMime('text/plain')).toThrow();
+    expect(() => extensionForSpeakAudioMime('constructor')).toThrow();
+    expect(() => extensionForSpeakAudioMime('constructor;codecs=opus')).toThrow();
+    expect(() => extensionForSpeakAudioMime('__proto__')).toThrow();
+    expect(() => extensionForSpeakAudioMime('toString')).toThrow();
   });
 });
 
@@ -58,7 +66,12 @@ describe('spoken text normalization and matching', () => {
   it('normalizes NFC, curly apostrophes, case, hyphens, punctuation and whitespace', () => {
     expect(normalizeSpokenText('  Resilient!  ')).toBe('resilient');
     expect(normalizeSpokenText('Well-known,  really?')).toBe('well known really');
-    expect(normalizeSpokenText('Don\u2019t \u2018stop\u2019.')).toBe("don't 'stop'");
+    expect(normalizeSpokenText('Don\u2019t \u2018stop\u2019.')).toBe("don't stop");
+    expect(normalizeSpokenText("'resilient'")).toBe('resilient');
+    expect(normalizeSpokenText('\u2018resilient\u2019')).toBe('resilient');
+    expect(normalizeSpokenText("don't")).toBe("don't");
+    expect(normalizeSpokenText("'")).toBe('');
+    expect(normalizeSpokenText('\u2019')).toBe('');
     expect(normalizeSpokenText('e\u0301clair.')).toBe('éclair');
     expect(normalizeSpokenText('... ! ? ')).toBe('');
   });
@@ -75,6 +88,8 @@ describe('spoken text normalization and matching', () => {
   it('treats empty normalized text or an empty languages list as blank', () => {
     expect(isBlankTranscription('')).toBe(true);
     expect(isBlankTranscription('  ... ! ')).toBe(true);
+    expect(isBlankTranscription("'")).toBe(true);
+    expect(isBlankTranscription('\u2019')).toBe(true);
     expect(isBlankTranscription('hello', [])).toBe(true);
     expect(isBlankTranscription('hello', ['en'])).toBe(false);
     expect(isBlankTranscription('hello', undefined)).toBe(false);

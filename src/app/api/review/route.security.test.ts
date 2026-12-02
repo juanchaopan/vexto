@@ -219,6 +219,17 @@ describe('the review endpoints', () => {
       await speakUploadRequest(speakMultipart(card.id, { mimeType: 'text/plain' })),
       'INVALID_INPUT',
     );
+    for (const prototypeKey of [
+      'constructor',
+      'constructor;codecs=opus',
+      '__proto__',
+      'toString',
+    ]) {
+      await expectApiError(
+        await speakUploadRequest(speakMultipart(card.id, { mimeType: prototypeKey })),
+        'INVALID_INPUT',
+      );
+    }
     await expectApiError(
       await speakUploadRequest(speakMultipart(card.id, { bytes: new Uint8Array(0) })),
       'INVALID_INPUT',
@@ -226,6 +237,19 @@ describe('the review endpoints', () => {
     await expectApiError(
       await speakUploadRequest(
         speakMultipart(card.id, { bytes: new Uint8Array(MAX_SPEAK_AUDIO_BYTES + 1) }),
+      ),
+      'INVALID_INPUT',
+    );
+    await expectApiError(
+      await speakUploadRequest(
+        new Request('http://localhost:3000/api/review/speak', {
+          method: 'POST',
+          headers: {
+            'content-type': 'multipart/form-data; boundary=----oversized',
+            'content-length': String(MAX_SPEAK_AUDIO_BYTES + 128 * 1024),
+          },
+          body: 'not read',
+        }),
       ),
       'INVALID_INPUT',
     );

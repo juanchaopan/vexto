@@ -60,14 +60,68 @@ export async function readJsonBody<T>(request: Request, schema: z.ZodType<T>): P
   return parseInput(schema, value);
 }
 
-/** Reads a multipart/form-data request body, refusing other content types or malformed payloads. */
-export async function readMultipartBody(request: Request): Promise<FormData> {
+const BODY_TOO_LARGE = 'The request body is too large.';
+
+function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
+}
+
+function hasOversizedContentLength(request: Request, maxBytes: number): boolean {
+  const raw = request.headers.get('content-length')?.trim() ?? '';
+  return /^\d+$/u.test(raw) && Number(raw) > maxBytes;
+}
+
+async function readBoundedBytes(
+  request: Request,
+  maxBytes: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (hasOversizedContentLength(request, maxBytes)) {
+    throw new ApiError('INVALID_INPUT', BODY_TOO_LARGE);
+  }
+  if (!request.body) {
+    return new Uint8Array(0);
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        return concatChunks(chunks, total);
+      }
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new ApiError('INVALID_INPUT', BODY_TOO_LARGE);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+/**
+ * Reads a multipart/form-data request body up to `maxBytes`, refusing oversized bodies, other
+ * content types or malformed payloads.
+ */
+export async function readMultipartBody(request: Request, maxBytes: number): Promise<FormData> {
   const contentType = request.headers.get('content-type') ?? '';
   if (contentType.split(';', 1)[0].trim().toLowerCase() !== 'multipart/form-data') {
     throw new ApiError('INVALID_INPUT', 'The request body must be multipart/form-data.');
   }
+  const combinedBytes = await readBoundedBytes(request, maxBytes);
   try {
-    return await request.formData();
+    return await new Response(combinedBytes, {
+      headers: { 'content-type': contentType },
+    }).formData();
   } catch {
     throw new ApiError('INVALID_INPUT', 'The request body must be multipart/form-data.');
   }

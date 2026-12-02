@@ -15,6 +15,7 @@
 // include DATA_RULE; the words and texts go into the user message as JSON data; and the answer
 // must match a strict schema before the task's own meaning checks run.
 import OpenAI, { APIConnectionError, APIConnectionTimeoutError, APIError, toFile } from 'openai';
+import { z } from 'zod';
 import { ApiError } from '../../../lib/api/errors.ts';
 import { aiConfig, type AiConfig } from '../../../lib/config/ai-config.ts';
 import { getDatabase, type Executor } from '../../../lib/db/client.ts';
@@ -238,6 +239,25 @@ export type TranscriptionResult = {
   languages?: string[];
 };
 
+const transcriptionLanguageItem = z.union([z.string(), z.looseObject({ code: z.string() })]);
+
+const transcriptionResponseSchema = z.looseObject({
+  text: z.string(),
+  languages: z.array(transcriptionLanguageItem).optional(),
+  usage: z.unknown().optional(),
+});
+
+function responseField(value: unknown, key: string): unknown {
+  return typeof value === 'object' && value !== null && key in value
+    ? (value as Record<string, unknown>)[key]
+    : undefined;
+}
+
+function responseRequestId(value: unknown): string | undefined {
+  const id = responseField(value, '_request_id');
+  return typeof id === 'string' ? id : undefined;
+}
+
 function transcriptionAudioMs(usage: unknown): number | undefined {
   if (
     typeof usage === 'object' &&
@@ -252,43 +272,30 @@ function transcriptionAudioMs(usage: unknown): number | undefined {
   return undefined;
 }
 
-function languageCode(item: unknown): string | undefined {
-  if (typeof item === 'string') {
-    return item;
+function transcriptionOutcomeOfError(error: unknown, byteCount: number): UsageOutcome {
+  if (error instanceof SyntaxError) {
+    return { status: 'failed', errorCode: 'invalid_output', byteCount };
   }
-  if (
-    typeof item === 'object' &&
-    item !== null &&
-    'code' in item &&
-    typeof item.code === 'string'
-  ) {
-    return item.code;
-  }
-  return undefined;
+  return { ...outcomeOfError(error), byteCount };
 }
 
-function transcriptionLanguages(raw: unknown): string[] | undefined {
-  if (!Array.isArray(raw)) {
-    return undefined;
-  }
-  return raw.map(languageCode).filter((code): code is string => code !== undefined);
-}
+type TranscriptionAttempt = { ok: true; value: TranscriptionResult } | { ok: false };
 
 function transcribeOnce(
   { client, config, database }: ModelServices,
   task: TranscriptionTask,
-): Promise<TranscriptionResult> {
+): Promise<TranscriptionAttempt> {
   const start = {
     ...task.usage,
     provider: config.provider,
     model: config.transcription.model,
   };
-  return trackUsage(
+  return trackUsage<TranscriptionAttempt>(
     database,
     start,
     async () => {
       const file = await toFile(task.audio, task.filename, { type: task.mimeType });
-      const response = await client.audio.transcriptions.create(
+      const response: unknown = await client.audio.transcriptions.create(
         {
           model: config.transcription.model,
           file,
@@ -297,24 +304,46 @@ function transcribeOnce(
         },
         { timeout: config.transcription.requestTimeoutMs, maxRetries: 0 },
       );
-      const outcome: UsageOutcome = {
-        status: 'succeeded',
-        requestId: response._request_id ?? undefined,
-        audioMs: transcriptionAudioMs(response.usage),
-        byteCount: task.audio.byteLength,
+      const requestId = responseRequestId(response);
+      const audioMs = transcriptionAudioMs(responseField(response, 'usage'));
+      const parsed = transcriptionResponseSchema.safeParse(response);
+      if (!parsed.success) {
+        return {
+          result: { ok: false },
+          outcome: {
+            status: 'failed',
+            errorCode: 'invalid_output',
+            requestId,
+            audioMs,
+            byteCount: task.audio.byteLength,
+          },
+        };
+      }
+      const languages = parsed.data.languages?.map((item) =>
+        typeof item === 'string' ? item : item.code,
+      );
+      const value: TranscriptionResult =
+        languages === undefined
+          ? { text: parsed.data.text }
+          : { text: parsed.data.text, languages };
+      return {
+        result: { ok: true, value },
+        outcome: {
+          status: 'succeeded',
+          requestId,
+          audioMs,
+          byteCount: task.audio.byteLength,
+        },
       };
-      const languages = transcriptionLanguages(response.languages);
-      const result: TranscriptionResult =
-        languages === undefined ? { text: response.text } : { text: response.text, languages };
-      return { result, outcome };
     },
-    (error) => ({ ...outcomeOfError(error), byteCount: task.audio.byteLength }),
+    (error) => transcriptionOutcomeOfError(error, task.audio.byteLength),
   );
 }
 
 /**
  * Runs one blind speech transcription with at most one retry on temporary errors; throws
- * UNAVAILABLE when the transcription API fails. Audio and transcripts are never logged.
+ * UNAVAILABLE when the transcription API fails or returns an invalid payload. Audio and
+ * transcripts are never logged.
  */
 export async function runTranscription(
   services: ModelServices,
@@ -322,20 +351,29 @@ export async function runTranscription(
 ): Promise<TranscriptionResult> {
   let retries = 1;
   for (;;) {
+    let attempt: TranscriptionAttempt;
     try {
-      return await transcribeOnce(services, task);
+      attempt = await transcribeOnce(services, task);
     } catch (error) {
       if (isTemporary(error) && retries > 0) {
         retries -= 1;
         continue;
       }
-      if (error instanceof APIError) {
+      if (error instanceof APIError || error instanceof SyntaxError) {
         throw unavailable('The AI transcription call failed.', {
           kind: task.usage.kind,
-          ...outcomeOfError(error),
+          ...transcriptionOutcomeOfError(error, task.audio.byteLength),
         });
       }
       throw error;
     }
+    if (attempt.ok) {
+      return attempt.value;
+    }
+    throw unavailable('The AI transcription response was invalid.', {
+      kind: task.usage.kind,
+      status: 'failed',
+      errorCode: 'invalid_output',
+    });
   }
 }

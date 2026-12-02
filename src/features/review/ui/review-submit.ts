@@ -21,8 +21,9 @@
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { leavesPage } from '../../../lib/api/access-handling.ts';
 import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
+import { pauseAllAudio } from '../../../lib/ui/audio-focus.ts';
 import { refreshReviewCounts } from '../../../lib/ui/review-counts.ts';
-import { showToast } from '../../../lib/ui/toast.tsx';
+import { dismissToast, showToast } from '../../../lib/ui/toast.tsx';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import {
   requestSubmit,
@@ -52,9 +53,13 @@ function buildSubmission(
     if (!state.recorded) {
       return { missing: RECORD_ANSWER };
     }
+    const operationId =
+      state.sent?.mode === 'speak' && state.sent.audio === state.recorded.blob
+        ? state.sent.operationId
+        : crypto.randomUUID();
     return {
       submission: {
-        operationId: state.sent?.mode === 'speak' ? state.sent.operationId : crypto.randomUUID(),
+        operationId,
         cardId: question.cardId,
         mode: 'speak',
         audio: state.recorded.blob,
@@ -86,6 +91,13 @@ function buildSubmission(
       answer: { optionId: state.optionId },
     },
   };
+}
+
+function canRetrySubmission(state: ReviewSession, submission: SentSubmission): boolean {
+  if (state.sending || state.recording || isLocked(state)) {
+    return false;
+  }
+  return submission.mode !== 'speak' || state.recorded?.blob === submission.audio;
 }
 
 export type Answering = {
@@ -126,10 +138,13 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
   const send = async (submission: SentSubmission): Promise<void> => {
     const visit = session.getState().visit;
     const current = () => session.getState().visit === visit;
+    dismissToast();
+    pauseAllAudio();
     session.setState({
       sending: true,
       sent: submission,
       outcome: null,
+      speakError: null,
       ...answerOf(submission),
     });
     try {
@@ -155,7 +170,7 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
       if (current()) {
         failed(error, submission, () => {
           const state = session.getState();
-          if (current() && !state.sending && !state.recording) {
+          if (current() && canRetrySubmission(state, submission)) {
             void send(submission);
           }
         });

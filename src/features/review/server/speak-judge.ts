@@ -18,6 +18,7 @@ import {
   extensionForSpeakAudioMime,
   isBlankTranscription,
   isExactSpokenMatch,
+  normalizeSpokenText,
 } from '../domain/speak.ts';
 
 export type SpeakVerdict = { kind: 'invalid' } | { kind: 'correct' } | { kind: 'incorrect' };
@@ -76,6 +77,32 @@ function homophoneTask(input: {
   };
 }
 
+const MIN_HOMOPHONE_CHAR_LIMIT = 120;
+
+function wordCount(normalized: string): number {
+  return normalized === '' ? 0 : normalized.split(' ').length;
+}
+
+function isTooLongForHomophone(transcript: string, acceptedForms: readonly string[]): boolean {
+  const heard = normalizeSpokenText(transcript);
+  let maxAcceptedChars = 0;
+  let maxAcceptedWords = 0;
+  for (const form of acceptedForms) {
+    const normalized = normalizeSpokenText(form);
+    if (normalized.length > maxAcceptedChars) {
+      maxAcceptedChars = normalized.length;
+    }
+    const words = wordCount(normalized);
+    if (words > maxAcceptedWords) {
+      maxAcceptedWords = words;
+    }
+  }
+  return (
+    heard.length > Math.max(MIN_HOMOPHONE_CHAR_LIMIT, maxAcceptedChars * 3) ||
+    wordCount(heard) > maxAcceptedWords * 3 + 4
+  );
+}
+
 /** Judges a Speak recording against the card's accepted forms without saving audio. */
 export async function judgeSpokenWord(
   services: ModelServices,
@@ -97,6 +124,9 @@ export async function judgeSpokenWord(
   }
   if (isExactSpokenMatch(transcription.text, input.acceptedForms)) {
     return { kind: 'correct' };
+  }
+  if (isTooLongForHomophone(transcription.text, input.acceptedForms)) {
+    return { kind: 'incorrect' };
   }
   const matched = await runModelTask(
     services,

@@ -8,6 +8,7 @@
 // answer or recording. Speak clips stay only in memory and have their object URLs revoked when
 // replaced or when the question or screen ends.
 import { createStore, useStore, type StoreApi } from 'zustand';
+import { dismissToast } from '../../../lib/ui/toast.tsx';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import type { SentSubmission, SubmitResult } from './review-api.ts';
 import { revokeClip, type RecordedClip } from './speak-recorder.ts';
@@ -32,6 +33,7 @@ export type ReviewSession = {
   optionId: string | null;
   recording: boolean;
   recorded: RecordedClip | null;
+  speakError: string | null;
   sending: boolean;
   /** The last submit sent, which Retry sends again as it is. */
   sent: SentSubmission | null;
@@ -44,6 +46,7 @@ const unanswered = {
   optionId: null,
   recording: false,
   recorded: null,
+  speakError: null,
   sending: false,
   sent: null,
   outcome: null,
@@ -84,6 +87,7 @@ export function leaveReview(mode: ReviewableMode): void {
     active: false,
     recording: false,
     recorded: null,
+    speakError: null,
   });
 }
 
@@ -105,31 +109,43 @@ export function chooseOption(mode: ReviewableMode, optionId: string): void {
   sessions[mode].setState({ optionId });
 }
 
-/** Clears a prior Speak invalid banner when the person presses Hold to record or re-record. */
+/** Clears a prior Speak error or invalid banner when the person presses Hold to record. */
 export function prepareSpeakRecording(): void {
-  if (sessions.speak.getState().outcome?.kind === 'invalid') {
-    sessions.speak.setState({ outcome: null });
-  }
+  const { outcome } = sessions.speak.getState();
+  sessions.speak.setState({
+    speakError: null,
+    ...(outcome?.kind === 'invalid' ? { outcome: null } : {}),
+  });
 }
 
 /** Marks Speak recording active. */
 export function enterSpeakRecording(): void {
-  sessions.speak.setState({ recording: true });
+  sessions.speak.setState({ recording: true, speakError: null });
 }
 
 /** Stores a new validated Speak recording, revoking any previous clip and clearing prior submit state. */
 export function acceptSpeakClip(clip: RecordedClip): void {
-  revokeClip(sessions.speak.getState().recorded);
+  const previous = sessions.speak.getState().recorded;
+  if (previous && previous.objectUrl !== clip.objectUrl) {
+    revokeClip(previous);
+  }
+  dismissToast();
   sessions.speak.setState({
     recording: false,
     recorded: clip,
     sent: null,
+    speakError: null,
   });
 }
 
-/** Ends Speak recording without replacing any prior clip. */
+/** Ends Speak recording with an inline error, keeping any prior clip. */
+export function failSpeakRecording(message: string): void {
+  sessions.speak.setState({ recording: false, speakError: message });
+}
+
+/** Ends Speak recording and clears any inline error without replacing any prior clip. */
 export function stopSpeakRecording(): void {
-  sessions.speak.setState({ recording: false });
+  sessions.speak.setState({ recording: false, speakError: null });
 }
 
 /** Whether the answer can no longer be changed: on its way, or its final/offline outcome is set. */

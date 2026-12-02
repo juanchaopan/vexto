@@ -436,4 +436,154 @@ describe('the Speak review', () => {
     expect(peekVocabularyReturn()).toEqual({ focus: '[data-review-mode="speak"]' });
     expect(router.replace).toHaveBeenCalledWith('/vocabulary');
   });
+
+  it('keeps the active clip objectUrl when auto-stop and manual release race', async () => {
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL');
+    const clip = makeClip(10);
+    let resolveStop!: (outcome: RecordingOutcome) => void;
+    let triggerAutoStop!: (outcome: RecordingOutcome) => void;
+    recorderGlobal.__vextoSpeakRecorder = {
+      start(onAutoStop) {
+        triggerAutoStop = onAutoStop;
+        return Promise.resolve({
+          stop: () =>
+            new Promise<RecordingOutcome>((resolve) => {
+              resolveStop = resolve;
+            }),
+          cancel() {},
+        });
+      },
+    };
+    await openQuestion();
+
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+    await screen.findByText('Recording… 0:00');
+    fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
+
+    await act(async () => {
+      triggerAutoStop({ ok: true, clip });
+      resolveStop({ ok: true, clip });
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByText('Recorded · 10.0s')).toBeVisible();
+    expect(revokeSpy).not.toHaveBeenCalledWith(clip.objectUrl);
+  });
+
+  it('clears a stale 503 Retry toast and uses a fresh operationId after re-recording', async () => {
+    installRecorder(
+      () => ({ ok: true, clip: makeClip(1.2) }),
+      () => ({ ok: true, clip: makeClip(2.1) }),
+    );
+    const unavailable = () => json(503, errorBody('UNAVAILABLE', true));
+    const sent = await openQuestion(
+      speakSubmitRoute(failingOnce(unavailable, () => resultAnswer({ round: 3 }))),
+    );
+
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.2s');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText("Couldn't save your answer.")).toBeVisible();
+
+    await holdAndRelease();
+    expect(await screen.findByText('Recorded · 2.1s')).toBeVisible();
+    expect(screen.queryByText("Couldn't save your answer.")).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    const [first, second] = speakSubmits(sent);
+    expect(formFieldsOf(second.body).operationId).not.toBe(formFieldsOf(first.body).operationId);
+  });
+
+  it('resets Play recording button when Submit is clicked during playback and server returns invalid', async () => {
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    installRecorder(() => ({ ok: true, clip: makeClip(1.8) }));
+    await openQuestion(speakSubmitRoute(() => speakInvalidAnswer()));
+
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.8s');
+    await userEvent.click(screen.getByRole('button', { name: 'Play your recording' }));
+    expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeVisible();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+
+    expect(await screen.findByText("Couldn't hear a word. Try again.")).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Play your recording' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Stop recording' })).toBeNull();
+    playSpy.mockRestore();
+    pauseSpy.mockRestore();
+  });
+
+  it('prevents default on repeated Space keydown events without starting a second recording', async () => {
+    let startCalls = 0;
+    const clip = makeClip(1.5);
+    recorderGlobal.__vextoSpeakRecorder = {
+      start() {
+        startCalls += 1;
+        return Promise.resolve({
+          stop: () => Promise.resolve({ ok: true, clip }),
+          cancel() {},
+        });
+      },
+    };
+    await openQuestion();
+
+    const button = holdButton();
+    const first = new KeyboardEvent('keydown', {
+      key: ' ',
+      repeat: false,
+      bubbles: true,
+      cancelable: true,
+    });
+    button.dispatchEvent(first);
+    expect(first.defaultPrevented).toBe(true);
+    await screen.findByText('Recording… 0:00');
+
+    const repeated = new KeyboardEvent('keydown', {
+      key: ' ',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    button.dispatchEvent(repeated);
+    expect(repeated.defaultPrevented).toBe(true);
+    expect(startCalls).toBe(1);
+
+    fireEvent.keyUp(button, { key: ' ' });
+    expect(await screen.findByText('Recorded · 1.5s')).toBeVisible();
+  });
+
+  it('cancels an in-flight Play example request when the user starts recording', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    installRecorder(() => ({ ok: true, clip: makeClip(1.5) }));
+    let resolvePlayback!: (response: Response) => void;
+    await openQuestion((request) =>
+      request.path === '/api/media/playback'
+        ? new Promise<Response>((resolve) => {
+            resolvePlayback = resolve;
+          })
+        : undefined,
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+    await waitFor(() => expect(resolvePlayback).toBeDefined());
+
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+    await screen.findByText('Recording… 0:00');
+
+    await act(async () => {
+      resolvePlayback(
+        json(200, { data: { url: 'https://audio.test/ex1.mp3', expiresAt: '', durationMs: 1 } }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(speech.src).toBe('');
+    fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
+    expect(await screen.findByText('Recorded · 1.5s')).toBeVisible();
+  });
 });

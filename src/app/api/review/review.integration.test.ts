@@ -491,6 +491,30 @@ describe('submitting a Speak recording', () => {
     expect((await progressOf(card.id, 'speak')).round).toBe(1);
   });
 
+  it('rejects a very long rambling transcript as incorrect without calling homophone check', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'resilient',
+      acceptedForms: ['resilient'],
+      progress: { speak: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+    openai.answerNextTranscription({
+      text: 'I forgot the word so I will just keep talking about unrelated things for a long time instead of saying the target word.',
+      languages: ['en'],
+      seconds: 4.2,
+    });
+
+    const result = await readSpeak(speakMultipart(card.id));
+
+    expect(result).toMatchObject({ result: 'incorrect', answer: 'resilient', round: 1 });
+    expect((await progressOf(card.id, 'speak')).round).toBe(1);
+    expect(openai.transcriptionRequests).toHaveLength(1);
+    expect(openai.requests).toHaveLength(0);
+    const usage = await cardUsage(card.id);
+    expect(usage).toHaveLength(1);
+    expect(usage[0].kind).toBe('speak_transcribe');
+  });
+
   it('returns invalid for blank text or empty languages, leaving progress and receipts untouched', async () => {
     const member = await signInAsMember();
     const dueAt = minutesFromNow(-HOUR);

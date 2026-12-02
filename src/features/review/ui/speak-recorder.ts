@@ -89,8 +89,9 @@ function createAudioMeter(stream: MediaStream): AudioMeter {
   if (typeof AudioContext === 'undefined') {
     return noopMeter;
   }
+  let context: AudioContext | null = null;
   try {
-    const context = new AudioContext();
+    context = new AudioContext();
     const source = context.createMediaStreamSource(stream);
     const analyser = context.createAnalyser();
     analyser.fftSize = 2048;
@@ -115,15 +116,17 @@ function createAudioMeter(stream: MediaStream): AudioMeter {
     };
 
     const timer = setInterval(sample, METER_INTERVAL_MS);
+    const activeContext = context;
     return {
       sample,
       isSilent: () => sampled && maxRms < SILENCE_RMS_THRESHOLD && maxPeak < SILENCE_PEAK_THRESHOLD,
       close() {
         clearInterval(timer);
-        void context.close().catch(() => undefined);
+        void activeContext.close().catch(() => undefined);
       },
     };
   } catch {
+    void context?.close().catch(() => undefined);
     return noopMeter;
   }
 }
@@ -159,15 +162,23 @@ function stopMediaRecorder(recorder: MediaRecorder): Promise<void> {
   if (recorder.state === 'inactive') {
     return Promise.resolve();
   }
-  return new Promise((resolve) => {
-    const done = () => {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
       recorder.removeEventListener('stop', done);
       recorder.removeEventListener('error', done);
+    };
+    const done = () => {
+      cleanup();
       resolve();
     };
     recorder.addEventListener('stop', done);
     recorder.addEventListener('error', done);
-    recorder.stop();
+    try {
+      recorder.stop();
+    } catch (error) {
+      cleanup();
+      reject(error instanceof Error ? error : new Error(MIC_ACCESS_ERROR));
+    }
   });
 }
 
@@ -221,31 +232,49 @@ async function startBrowserRecording(
       return stopPromise;
     }
     clearTimeout(maxTimer);
-    meter.sample();
     const durationMs = autoStopped ? MAX_RECORD_MS : Date.now() - startedAt;
-    const silent = meter.isSilent();
-    meter.close();
-    stopPromise = stopMediaRecorder(recorder).then(() => {
-      stopTracks(stream);
-      const mimeType = recorder.mimeType || chosenMime || chunks[0]?.type || 'audio/webm';
-      return evaluateRecording(chunks, mimeType, durationMs, silent);
-    });
+    stopPromise = (async () => {
+      let silent = false;
+      try {
+        try {
+          meter.sample();
+          silent = meter.isSilent();
+        } finally {
+          meter.close();
+        }
+        await stopMediaRecorder(recorder);
+        const mimeType = recorder.mimeType || chosenMime || chunks[0]?.type || 'audio/webm';
+        return evaluateRecording(chunks, mimeType, durationMs, silent);
+      } finally {
+        stopTracks(stream);
+      }
+    })();
     return stopPromise;
   };
 
   const maxTimer = setTimeout(() => {
-    void finish(true).then(onAutoStop);
+    void finish(true)
+      .then(onAutoStop)
+      .catch(() => onAutoStop({ ok: false, message: MIC_ACCESS_ERROR }));
   }, MAX_RECORD_MS);
 
   return {
     stop: () => finish(false),
     cancel() {
       clearTimeout(maxTimer);
-      meter.close();
-      if (recorder.state !== 'inactive') {
-        recorder.stop();
+      try {
+        if (recorder.state !== 'inactive') {
+          recorder.stop();
+        }
+      } catch {
+        // Stopping a failing recorder during cancel still releases the meter and microphone tracks.
+      } finally {
+        try {
+          meter.close();
+        } finally {
+          stopTracks(stream);
+        }
       }
-      stopTracks(stream);
     },
   };
 }

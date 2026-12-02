@@ -114,12 +114,12 @@ describe('readJsonBody', () => {
 });
 
 describe('readMultipartBody', () => {
-  it('reads a multipart/form-data body', async () => {
+  it('reads a multipart/form-data body within the byte limit', async () => {
     const form = new FormData();
     form.set('cardId', 'card-1');
     const request = new Request('http://localhost/api/x', { method: 'POST', body: form });
 
-    const parsed = await readMultipartBody(request);
+    const parsed = await readMultipartBody(request, 4096);
 
     expect(parsed.get('cardId')).toBe('card-1');
   });
@@ -136,13 +136,59 @@ describe('readMultipartBody', () => {
       body: 'not multipart',
     });
 
-    await expect(readMultipartBody(jsonRequest)).rejects.toMatchObject({
+    await expect(readMultipartBody(jsonRequest, 4096)).rejects.toMatchObject({
       code: 'INVALID_INPUT',
       message: 'The request body must be multipart/form-data.',
     });
-    await expect(readMultipartBody(brokenMultipart)).rejects.toMatchObject({
+    await expect(readMultipartBody(brokenMultipart, 4096)).rejects.toMatchObject({
       code: 'INVALID_INPUT',
       message: 'The request body must be multipart/form-data.',
     });
+  });
+
+  it('rejects an oversized Content-Length immediately without reading the body', async () => {
+    const pull = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ pull }, { highWaterMark: 0 });
+    const request = new Request('http://localhost/api/x', {
+      method: 'POST',
+      headers: {
+        'content-type': 'multipart/form-data; boundary=----test',
+        'content-length': '2048',
+      },
+      body,
+      duplex: 'half',
+    } as RequestInit);
+
+    await expect(readMultipartBody(request, 1024)).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: 'The request body is too large.',
+    });
+    expect(request.bodyUsed).toBe(false);
+    expect(pull).not.toHaveBeenCalled();
+  });
+
+  it('stops reading and cancels an oversized streamed body without Content-Length', async () => {
+    let chunksSent = 0;
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksSent += 1;
+        controller.enqueue(new Uint8Array(600));
+      },
+      cancel,
+    });
+    const request = new Request('http://localhost/api/x', {
+      method: 'POST',
+      headers: { 'content-type': 'multipart/form-data; boundary=----test' },
+      body,
+      duplex: 'half',
+    } as RequestInit);
+
+    await expect(readMultipartBody(request, 1024)).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: 'The request body is too large.',
+    });
+    expect(chunksSent).toBe(2);
+    expect(cancel).toHaveBeenCalledOnce();
   });
 });

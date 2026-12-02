@@ -33,13 +33,13 @@ export function baseMimeType(raw: string): string {
 
 /** Whether `raw` has a base MIME type in the Speak audio whitelist. */
 export function isAllowedSpeakAudioMime(raw: string): boolean {
-  return baseMimeType(raw) in MIME_EXTENSIONS;
+  return Object.hasOwn(MIME_EXTENSIONS, baseMimeType(raw));
 }
 
 /** The file extension for an accepted Speak audio MIME type. */
 export function extensionForSpeakAudioMime(raw: string): string {
   const base = baseMimeType(raw);
-  if (base in MIME_EXTENSIONS) {
+  if (Object.hasOwn(MIME_EXTENSIONS, base)) {
     return MIME_EXTENSIONS[base as SpeakAudioMime];
   }
   throw new Error(`Unsupported Speak audio MIME type: ${raw}`);
@@ -47,7 +47,8 @@ export function extensionForSpeakAudioMime(raw: string): string {
 
 /**
  * Normalizes a spoken transcript or accepted form for exact matching: NFC, curly apostrophes to
- * straight, lower case, hyphens to spaces, punctuation stripped, and whitespace collapsed.
+ * straight, lower case, hyphens to spaces, punctuation and word-edge apostrophes stripped, and
+ * whitespace collapsed.
  */
 export function normalizeSpokenText(text: string): string {
   return text
@@ -56,8 +57,10 @@ export function normalizeSpokenText(text: string): string {
     .toLowerCase()
     .replace(/-/gu, ' ')
     .replace(/[^\p{L}\p{N}'\s]/gu, ' ')
-    .replace(/\s+/gu, ' ')
-    .trim();
+    .split(/\s+/u)
+    .map((token) => token.replace(/^'+|'+$/gu, ''))
+    .filter((token) => token.length > 0)
+    .join(' ');
 }
 
 /** Whether the normalized transcript matches any normalized accepted form. */

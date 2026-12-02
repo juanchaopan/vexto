@@ -158,4 +158,42 @@ describe('runTranscription', () => {
     expect(recorded[0].outcome).toEqual({ status: 'unknown', errorCode: 'timeout', byteCount: 5 });
     expect(recorded[1].outcome).toEqual({ status: 'unknown', errorCode: 'timeout', byteCount: 5 });
   });
+
+  it.each([
+    ['empty object', { _request_id: 'req_empty', usage: { type: 'duration', seconds: 1.2 } }, 1200],
+    ['null text', { text: null, _request_id: 'req_null_text' }, undefined],
+    ['primitive string', 'not json', undefined],
+  ])(
+    'records invalid_output and throws UNAVAILABLE when 200 payload is %s',
+    async (_, payload, expectedAudioMs) => {
+      const create = vi.fn().mockResolvedValue(payload);
+
+      await expect(runTranscription(servicesWith(create), task)).rejects.toMatchObject({
+        code: 'UNAVAILABLE',
+      } satisfies Partial<ApiError>);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(recorded).toHaveLength(1);
+      expect(recorded[0].outcome).toMatchObject({
+        status: 'failed',
+        errorCode: 'invalid_output',
+        byteCount: 5,
+      });
+      expect(recorded[0].outcome.audioMs).toBe(expectedAudioMs);
+    },
+  );
+
+  it('records invalid_output and throws UNAVAILABLE when SDK throws SyntaxError on corrupt 200 JSON', async () => {
+    const create = vi.fn().mockRejectedValue(new SyntaxError('Unexpected end of JSON input'));
+
+    await expect(runTranscription(servicesWith(create), task)).rejects.toMatchObject({
+      code: 'UNAVAILABLE',
+    } satisfies Partial<ApiError>);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0].outcome).toEqual({
+      status: 'failed',
+      errorCode: 'invalid_output',
+      byteCount: 5,
+    });
+  });
 });

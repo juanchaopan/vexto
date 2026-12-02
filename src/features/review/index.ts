@@ -3,6 +3,7 @@
 // The cards and their progress belong to the vocabulary, which this feature reads and writes
 // through the vocabulary's index; the vocabulary never imports reviews. Import this index from
 // server components and route handlers only.
+export { MAX_SPEAK_AUDIO_BYTES } from './domain/speak.ts';
 export {
   nextQuestionResult,
   reviewCountsResult,
