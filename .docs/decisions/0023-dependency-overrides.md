@@ -3,7 +3,7 @@
 ## 背景
 
 - `pnpm audit` 是必过检查，有高危或严重漏洞就失败，main 上的 PR 全部合并不了。
-- `tar` 7 有一批高危漏洞，到 8.0.2 才全部修好。它由开发依赖 license-checker-rseidelsohn 经 `@npmcli/arborist` 和 `pacote` 引入；license-checker-rseidelsohn 固定了 arborist 的版本，连最新的 pacote 也只接受 tar 7，所以升级这些包修不好。
+- `tar` 7 有一批高危漏洞，到 8.0.2 才全部修好。它由开发依赖 license-checker-rseidelsohn 经 `@npmcli/arborist` 引入，arborist 再经 `pacote` 和 `node-gyp` 两条路用到它；license-checker-rseidelsohn 固定了 arborist 的版本，连最新的 pacote 和 node-gyp 也只接受 tar 7，所以升级这些包修不好。
 - license-checker-rseidelsohn 只读已安装的依赖树，不解压任何压缩包，用不到 tar 有漏洞的解压代码。
 - `cross-spawn` 的严重漏洞在 7.1.0 修好，引入它的 `execa` 接受 7.1.x，刷新锁文件就够了，不需要额外设置。
 
@@ -26,11 +26,11 @@
 
 ## 代价
 
-- pacote 声明只接受 tar 7，强制用 tar 8 超出了它声明的范围；许可证检查以外的用法没有经过验证。
+- pacote 和 node-gyp 声明只接受 tar 7，强制用 tar 8 超出了它们声明的范围；许可证检查以外的用法没有经过验证。
 - 这条覆盖要人记得去掉：上游接受 tar 8 以后，它就多余了。
 
 ## 何时重新考虑
 
-pacote 或 license-checker-rseidelsohn 接受 tar 8 时，去掉这条覆盖；`task licenses` 因 tar 失败时，改用上面的另外两个方案之一。
+pacote 和 node-gyp 接受 tar 8、license-checker-rseidelsohn 也用上这些版本时，去掉这条覆盖；`task licenses` 因 tar 失败时，改用上面的另外两个方案之一。
 
 Last changed: #15 (2026-12-02)
