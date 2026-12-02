@@ -1,10 +1,10 @@
 import { expect, test } from '@playwright/test';
 
 // What a visitor without a session gets: the sign-in page and refused interface requests. The
-// first two are smoke tests that only read, so they also run against production: the first shows
-// that the deployed application reaches Clerk with its keys, the second that its session check
-// guards the interface. Clerk's sign-in component is loaded from Clerk's servers when the page
-// opens.
+// smoke tests only read or receive 401 before touching data, so they also run against production:
+// the page checks show that the deployed application reaches Clerk with its keys, and the
+// interface checks show that its session guard rejects unauthenticated requests. Clerk's sign-in
+// component is loaded from Clerk's servers when the page opens.
 
 const CLERK_LOAD_TIMEOUT = 20_000;
 
@@ -28,6 +28,31 @@ test(
   { tag: ['@smoke', '@production-safe'] },
   async ({ request }) => {
     const response = await request.get('/api/me');
+
+    expect(response.status()).toBe(401);
+    expect(response.headers()['cache-control']).toBe('no-store');
+    expect(await response.json()).toMatchObject({ error: { code: 'UNAUTHENTICATED' } });
+  },
+);
+
+test(
+  'a visitor without a session is sent to sign-in from Speak review',
+  { tag: ['@smoke', '@production-safe'] },
+  async ({ page }) => {
+    await page.goto('/review/speak');
+
+    await expect(page).toHaveURL(/\/sign-in/);
+    await expect(page.getByRole('heading', { name: 'Sign in to vexto' })).toBeVisible({
+      timeout: CLERK_LOAD_TIMEOUT,
+    });
+  },
+);
+
+test(
+  'the Speak review endpoint refuses a request without a session',
+  { tag: ['@smoke', '@production-safe'] },
+  async ({ request }) => {
+    const response = await request.post('/api/review/speak');
 
     expect(response.status()).toBe(401);
     expect(response.headers()['cache-control']).toBe('no-store');

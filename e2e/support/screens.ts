@@ -247,7 +247,7 @@ export async function withDemoDay(page: Page, email: string): Promise<void> {
  * Waits for the top bar to be complete: the review counts on the Vocabulary button (none shown
  * for zero) and the avatar's initials, which come once Clerk has loaded the account.
  */
-export async function expectShell(page: Page, counts = { due: 5, new: 4 }): Promise<void> {
+export async function expectShell(page: Page, counts = { due: 7, new: 7 }): Promise<void> {
   await expect(
     page.getByRole('link', {
       name: `Vocabulary, ${counts.due} due reviews, ${counts.new} new reviews`,

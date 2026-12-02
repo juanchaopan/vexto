@@ -17,10 +17,16 @@ import {
   withDemoWords,
   type DemoAccount,
 } from '../support/screens.ts';
+import {
+  beginSpeakHold,
+  endSpeakHold,
+  holdAndReleaseSpeak,
+  installSpeakRecorder,
+} from '../support/speak-recorder.ts';
 
-// Spell and Translate reviews in their confirmed states (.docs/design/screens, 43–50, 63, 71 and
-// 72), with the demo account's nine saved words: `resilient` is the first due word of both modes,
-// at round 2, so its question is Round 3 and a right answer waits 4 days.
+// Speak, Spell and Translate reviews in their confirmed states (.docs/design/screens, 43–50, 63,
+// 71–80), with the demo account's nine saved words: `resilient` is the first due word of all
+// three modes, at round 2, so its question is Round 3 and a right answer waits 4 days.
 
 test.describe.configure({ mode: 'default', timeout: 120_000 });
 const expect = baseExpect.configure({ timeout: 20_000 });
@@ -51,21 +57,23 @@ const option = (meaning: string) =>
     .getByRole('group', { name: 'Options' })
     .getByRole('button', { name: new RegExp(`^${meaning}`) });
 
+const MODE_TITLES = { speak: 'Speak', spell: 'Spell', translate: 'Translate' } as const;
+type ReviewMode = keyof typeof MODE_TITLES;
+
 /** Opens the review of `mode` with the demo vocabulary (or `seeds`). */
 async function openReview(
-  mode: 'spell' | 'translate',
+  mode: ReviewMode,
   seeds: readonly ReviewCardSeed[] = DEMO_WORDS,
-  counts = { due: 5, new: 4 },
+  counts = { due: 7, new: 7 },
 ) {
   await withDemoWords(page, account.email, seeds);
   await account.open(`/review/${mode}`);
-  const title = mode === 'spell' ? 'Spell' : 'Translate';
-  await expect(page.getByRole('heading', { name: title, level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: MODE_TITLES[mode], level: 1 })).toBeVisible();
   await expectShell(page, counts);
 }
 
 /** The question about `resilient`. */
-async function openQuestion(mode: 'spell' | 'translate') {
+async function openQuestion(mode: ReviewMode) {
   await openReview(mode);
   await expect(shown().getByText('Round 3')).toBeVisible();
 }
@@ -100,7 +108,7 @@ test('43 and 44 a Spell question, answered right', async () => {
 
   await answerBox().fill('resilient');
   await submitAndSee('Correct · Next review in 4 days');
-  await expectShell(page, { due: 4, new: 4 });
+  await expectShell(page, { due: 6, new: 7 });
   await captureScreen(page, '44-review-spell-correct');
 });
 
@@ -108,7 +116,7 @@ test('45 a Spell question answered wrong', async () => {
   await openQuestion('spell');
   await answerBox().fill('resiliant');
   await submitAndSee('resilient · Try again in 10 mins');
-  await expectShell(page, { due: 4, new: 4 });
+  await expectShell(page, { due: 6, new: 7 });
   await captureScreen(page, '45-review-spell-wrong');
 });
 
@@ -119,7 +127,7 @@ test('46 and 47 a Translate question, answered right', async () => {
 
   await option(RESILIENT.meaningZh).click();
   await submitAndSee('Correct · Next review in 4 days');
-  await expectShell(page, { due: 4, new: 4 });
+  await expectShell(page, { due: 6, new: 7 });
   await captureScreen(page, '47-review-translate-answered');
 });
 
@@ -127,12 +135,12 @@ test('63 a Translate question answered wrong', async () => {
   await openQuestion('translate');
   await option(RESILIENT.wrongMeanings[0]).click();
   await submitAndSee(`${RESILIENT.meaningZh} · Try again in 10 mins`);
-  await expectShell(page, { due: 4, new: 4 });
+  await expectShell(page, { due: 6, new: 7 });
   await captureScreen(page, '63-review-translate-wrong');
 });
 
 test('48 nothing due, the next review in 4 hours', async () => {
-  await openReview('spell', nothingDueInSpell(), { due: 2, new: 2 });
+  await openReview('spell', nothingDueInSpell(), { due: 4, new: 5 });
   await expect(shown().getByText('No reviews due.')).toBeVisible();
   await expect(shown().getByText('Next review in 4 hours.')).toBeVisible();
   await captureScreen(page, '48-review-empty');
@@ -159,7 +167,7 @@ test('50 the word changed on another device', async () => {
         WHERE members.email = ${account.email} AND cards.lemma = ${RESILIENT.lemma})`;
   });
   await submitAndSee('This word changed on another device.');
-  await expectShell(page, { due: 4, new: 4 });
+  await expectShell(page, { due: 6, new: 7 });
   await captureScreen(page, '50-review-changed');
 });
 
@@ -178,4 +186,85 @@ test('72 the server failing to save the answer', async () => {
   await expect(page.getByText("Couldn't save your answer.")).toBeVisible();
   await expect(answerBox()).toBeEditable();
   await captureScreen(page, '72-review-submit-failed');
+});
+
+test('73, 74, 75 and 76 a Speak question: prompt, recording, recorded and answered right', async () => {
+  await openQuestion('speak');
+  await expect(shown().getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
+  await captureScreen(page, '73-review-speak');
+
+  await installSpeakRecorder(page, [
+    { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 1.8 },
+  ]);
+  const hold = await beginSpeakHold(shown());
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.setFixedTime(now + 2100);
+  await expect(shown().getByText('Recording… 0:02')).toBeVisible();
+  await expect(shown().getByRole('button', { name: 'Play the full example' })).toBeDisabled();
+  await expect(button('Submit')).toBeDisabled();
+  await captureScreen(page, '74-review-speak-recording');
+
+  await endSpeakHold(hold);
+  await expect(button('Hold to re-record')).toBeVisible();
+  await expect(shown().getByText('Recorded · 1.8s')).toBeVisible();
+  await expect(shown().getByRole('button', { name: 'Play your recording' })).toBeVisible();
+  await captureScreen(page, '75-review-speak-recorded');
+
+  await submitAndSee('Correct · Next review in 4 days');
+  await expectShell(page, { due: 6, new: 7 });
+  await captureScreen(page, '76-review-speak-correct');
+});
+
+test('77 a Speak question answered wrong', async () => {
+  await openQuestion('speak');
+  await installSpeakRecorder(page, [
+    { kind: 'clip', payload: 'transcript:ship', durationSeconds: 1.8 },
+  ]);
+  await holdAndReleaseSpeak(shown());
+  await expect(shown().getByText('Recorded · 1.8s')).toBeVisible();
+  await submitAndSee('resilient · Try again in 10 mins');
+  await expectShell(page, { due: 6, new: 7 });
+  await captureScreen(page, '77-review-speak-wrong');
+});
+
+test('78 a Speak recording with no recognizable word', async () => {
+  await openQuestion('speak');
+  await installSpeakRecorder(page, [
+    { kind: 'clip', payload: 'transcript-blank', durationSeconds: 1.2 },
+  ]);
+  await holdAndReleaseSpeak(shown());
+  await expect(shown().getByText('Recorded · 1.2s')).toBeVisible();
+  await submitAndSee("Couldn't hear a word. Try again.");
+  await expect(button('Hold to re-record')).toBeEnabled();
+  await expect(button('Submit')).toBeEnabled();
+  await expectShell(page, { due: 7, new: 7 });
+  await captureScreen(page, '78-review-speak-invalid');
+});
+
+test('79 microphone access denied in Speak review', async () => {
+  await openQuestion('speak');
+  await installSpeakRecorder(page, [
+    { kind: 'error', message: 'Microphone access is needed for Speak review.' },
+  ]);
+  const hold = button('Hold to speak');
+  await hold.dispatchEvent('pointerdown', { button: 0, pointerId: 1, isPrimary: true });
+  await hold.dispatchEvent('pointerup', { button: 0, pointerId: 1, isPrimary: true });
+  await expect(shown().getByRole('alert')).toHaveText(
+    'Microphone access is needed for Speak review.',
+  );
+  await captureScreen(page, '79-review-speak-mic-denied');
+});
+
+test('80 a Speak answer sent offline', async () => {
+  await openQuestion('speak');
+  await installSpeakRecorder(page, [
+    { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 1.8 },
+  ]);
+  await holdAndReleaseSpeak(shown());
+  await expect(shown().getByText('Recorded · 1.8s')).toBeVisible();
+  await dropRequests(page, '**/api/review/speak');
+  await submitAndSee('Not saved. Reconnect to check the result.');
+  await expect(button('Retry')).toBeVisible();
+  await expectShell(page, { due: 7, new: 7 });
+  await captureScreen(page, '80-review-speak-offline');
 });
