@@ -88,13 +88,13 @@ git hook 由 lefthook 管理，`task setup` 会装好。hook 调用和 CI 相同
 
 1. `task arch` 和 `task duplication`；
 2. 受影响的单元、组件、集成（含安全用例）和端到端测试；改了迁移相关的文件时跑 `task test-migration`；
-3. AI 精简，然后正确性评审（级别 medium）和安全评审。评审标准在 `REVIEW.md`，每项检查由一个新的代理先读它和 `AGENTS.md` 再做。内置命令照原样用，不改写提示词；表里写说明文件名的格子，由一个新的子代理按 dev-workflow 的这份说明做：
+3. AI 精简，然后正确性评审（级别 medium）和安全评审。评审标准在 `REVIEW.md`，每项检查由一个新的代理先读它和 `AGENTS.md` 再做。内置命令照原样用，不改写提示词；表里写说明文件名的格子，由一个新的子代理按 dev-workflow 的这份说明做，这些说明在 dev-workflow 插件（https://github.com/juanchaopan/dev-workflow）的 `skills/implement/references/` 下：
 
-   | 代理        | 精简                 | 正确性评审                             | 安全评审             |
-   | ----------- | -------------------- | -------------------------------------- | -------------------- |
-   | Claude Code | `/simplify`          | `/code-review medium`                  | `/security-review`   |
-   | Codex       | `review-simplify.md` | `codex review --base main`（没有级别） | `review-security.md` |
-   | Antigravity | `review-simplify.md` | `review-correctness.md`（medium）      | `review-security.md` |
+   | 代理        | 精简                 | 正确性评审                                                          | 安全评审             |
+   | ----------- | -------------------- | ------------------------------------------------------------------- | -------------------- |
+   | Claude Code | `/simplify`          | `/code-review medium`                                               | `/security-review`   |
+   | Codex       | `review-simplify.md` | `git fetch origin` 后 `codex review --base origin/main`（没有级别） | `review-security.md` |
+   | Antigravity | `review-simplify.md` | `review-correctness.md`（medium）                                   | `review-security.md` |
 
 CI 里不跑 AI 评审。
 

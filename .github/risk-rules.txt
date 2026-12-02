@@ -11,13 +11,14 @@
 lefthook.yml
 Taskfile.yml
 # Settings, skills, subagents, hooks and rules of the coding agents: Claude Code (.claude/),
-# Codex (.codex/) and Antigravity (.agents/, GEMINI.md); all three read AGENTS.md.
+# Codex (.codex/) and Antigravity (.agents/, GEMINI.md); all three read AGENTS.md. The agents
+# also read AGENTS.md, CLAUDE.md and GEMINI.md in subdirectories.
 .claude/**
 .codex/**
 .agents/**
-AGENTS.md
-CLAUDE.md
-GEMINI.md
+**/AGENTS.md
+**/CLAUDE.md
+**/GEMINI.md
 REVIEW.md
 # Configuration of the check tools.
 eslint.config.mjs
