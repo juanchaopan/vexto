@@ -332,7 +332,7 @@ S3Mock 不校验预签名地址的签名，所以“过期的预签名地址不�
 | PR 标题      | 项目自己的脚本：类型和分支名对应                                                                                                                                                                                                                                                                                                                                                                        |
 | 文档格式     | Prettier + markdownlint-cli2，覆盖 `.docs/` 和根目录的 Markdown                                                                                                                                                                                                                                                                                                                                         |
 | AI 精简      | 开 PR 前在本机由一个新的代理做：Claude Code 用 `/simplify`；Codex 和 Antigravity 由一个新的子代理按 dev-workflow 的 `review-simplify.md` 做                                                                                                                                                                                                                                                             |
-| AI 评审      | 开 PR 前在本机由一个新的代理做正确性评审，级别 medium：Claude Code 用 `/code-review medium`；Codex 用 `codex review --base main`（没有级别）；Antigravity 由一个新的子代理按 dev-workflow 的 `review-correctness.md` 以 medium 级别做。不在 CI 里跑                                                                                                                                                     |
+| AI 评审      | 开 PR 前在本机由一个新的代理做正确性评审，级别 medium：Claude Code 用 `/code-review medium`；Codex 用 `codex review --base origin/main`（先 `git fetch origin`，没有级别）；Antigravity 由一个新的子代理按 dev-workflow 的 `review-correctness.md` 以 medium 级别做。不在 CI 里跑                                                                                                                       |
 | AI 安全评审  | 开 PR 前在本机由一个新的代理做：Claude Code 用 `/security-review`；Codex 和 Antigravity 由一个新的子代理按 dev-workflow 的 `review-security.md` 做                                                                                                                                                                                                                                                      |
 
 git hook 由 lefthook 管理。hook 可以被跳过，所以 hook 里的每项检查在 CI 里都会再跑一遍。
@@ -381,7 +381,7 @@ vexto 是公开仓库，GitHub 标准运行机的 CI 分钟不限量。
 
 ## 评审标准和风险规则
 
-AI 评审只在本机做：开 PR 前做精简、正确性评审（级别 medium）和安全评审，每项由一个新的代理先读 `REVIEW.md` 和 `AGENTS.md` 再做。开发用 Claude Code、Codex 或 Antigravity 都可以，三种代理各自的命令或说明见“静态检查”的最后三行：有内置命令的照原样用，不改写它的提示词；没有的由新的子代理按 dev-workflow 的 `review-simplify.md`、`review-correctness.md`、`review-security.md` 做。`codex review --base main` 不能带自定义说明，只读 `AGENTS.md`，所以 `AGENTS.md` 写明评审标准在 `REVIEW.md`。CI 里不跑 AI 评审，所以不需要 Claude GitHub App 和 API 密钥；Antigravity 的无界面模式要用交互式登录缓存下来的凭据，也不能在 CI 里评审。CodeQL 在 PR 上留下的代码扫描意见也算评审意见，合并前要处理。
+AI 评审只在本机做：开 PR 前做精简、正确性评审（级别 medium）和安全评审，每项由一个新的代理先读 `REVIEW.md` 和 `AGENTS.md` 再做。开发用 Claude Code、Codex 或 Antigravity 都可以，三种代理各自的命令或说明见“静态检查”的最后三行：有内置命令的照原样用，不改写它的提示词；没有的由新的子代理按 dev-workflow 的 `review-simplify.md`、`review-correctness.md`、`review-security.md` 做，`AGENTS.md` 写明这三份说明在 dev-workflow 插件里的位置。`codex review --base origin/main` 不能带自定义说明，只读 `AGENTS.md`，所以 `AGENTS.md` 写明评审标准在 `REVIEW.md`。CI 里不跑 AI 评审，所以不需要 Claude GitHub App 和 API 密钥；Antigravity 的无界面模式要用交互式登录缓存下来的凭据，也不能在 CI 里评审。CodeQL 在 PR 上留下的代码扫描意见也算评审意见，合并前要处理。
 
 `REVIEW.md` 的内容：
 
@@ -398,7 +398,7 @@ AI 评审只在本机做：开 PR 前做精简、正确性评审（级别 medium
 
 - 高风险：
   - `.github/**`、`lefthook.yml`、`Taskfile.yml`；
-  - 三种代理的设置、技能、子代理、hook 和它们读的规则：`.claude/**`、`.codex/**`、`.agents/**`、`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`REVIEW.md`；
+  - 三种代理的设置、技能、子代理、hook 和它们读的规则：`.claude/**`、`.codex/**`、`.agents/**`、`**/AGENTS.md`、`**/CLAUDE.md`、`**/GEMINI.md`（子目录里的也算）、`REVIEW.md`；
   - 检查工具的配置：`eslint.config.mjs`、`.prettierrc.json`、`.prettierignore`、`.dependency-cruiser.cjs`、`.jscpd.json`、`commitlint.config.mjs`、`.markdownlint-cli2.jsonc`、`.gitleaks.toml`、`tsconfig.json`、`vitest.config.ts`、`playwright.config.ts`；
   - 截图基线 `**/*-snapshots/**`；
   - `**/auth/**`、`drizzle/**`、`**/*.sql`、`**/.env*`、`vercel.json`。
