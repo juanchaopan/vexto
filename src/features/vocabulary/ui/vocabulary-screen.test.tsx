@@ -144,9 +144,18 @@ describe('the list', () => {
     expect(within(allocate).getByRole('group', { name: 'Speak, Round 1, —' })).toBeVisible();
     expect(within(allocate).getByRole('group', { name: 'Spell, Round 3, Due' })).toBeVisible();
     expect(within(allocate).getByRole('group', { name: 'Translate, Complete, —' })).toBeVisible();
-    expect(await screen.findByRole('button', { name: 'Spell, 3 due, 2 new' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Speak, coming soon' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'Speak, 2 due, 3 new' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Spell, 3 due, 2 new' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Translate, 2 due, 2 new' })).toBeEnabled();
     expect(screen.getByText('All loaded')).toBeVisible();
+  });
+
+  it('opens Speak review from the Speak mode button', async () => {
+    await openScreen(listRoute(() => listAnswer(three)));
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Speak, 2 due, 3 new' }));
+
+    expect(router.push).toHaveBeenCalledWith('/review/speak');
   });
 
   it('sends the tab, the search, a round filter and the sort, each from the first batch', async () => {
@@ -292,6 +301,7 @@ describe('selection mode', () => {
     await screen.findByRole('button', { name: 'word01' });
 
     await userEvent.click(screen.getByRole('button', { name: 'Select words' }));
+    expect(screen.getByRole('button', { name: 'Speak, 2 due, 3 new' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Spell, 3 due, 2 new' })).toBeDisabled();
     await userEvent.click(screen.getByRole('button', { name: 'word01' }));
     await userEvent.click(screen.getByRole('checkbox', { name: 'Select word03' }));

@@ -2,9 +2,9 @@
 
 // The controls above the Vocabulary list (.docs/design/screens.md, Vocabulary 上有什么 and
 // Vocabulary 的字段): the Speak, Spell and Translate buttons with their red due and yellow new
-// counts (Speak is not there yet; the others are disabled in selection mode); the All, New,
-// Ongoing and Archived tabs; the search and the count; a round filter for each mode and the sort;
-// and in selection mode the bar with `Loaded`, the count of chosen words, Delete and Cancel.
+// counts (disabled in selection mode); the All, New, Ongoing and Archived tabs; the search and
+// the count; a round filter for each mode and the sort; and in selection mode the bar with
+// `Loaded`, the count of chosen words, Delete and Cancel.
 import { useRouter } from 'next/navigation';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
@@ -70,13 +70,7 @@ export function ModeButtons({ disabled }: { disabled: boolean }) {
   const counts = useReviewCounts();
   return (
     <div className="mt-[15px] mb-[17px] flex flex-nowrap gap-[15px] px-1 pt-1.5">
-      <div className="relative inline-flex min-w-0 flex-1">
-        <Button className="w-full min-w-0 p-1.5" disabled aria-label="Speak, coming soon">
-          <Icon name={MODE_ICONS.speak} />
-          <span className="text-xs font-normal">Coming soon</span>
-        </Button>
-      </div>
-      {(['spell', 'translate'] as const).map((mode) => {
+      {REVIEW_MODES.map((mode) => {
         const modeCounts = counts?.[mode];
         return (
           <div key={mode} className="relative inline-flex min-w-0 flex-1">

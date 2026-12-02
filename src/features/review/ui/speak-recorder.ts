@@ -1,0 +1,262 @@
+'use client';
+
+// Browser audio capture and local prechecks for Speak review (.docs/design/rules.md, Speak, and
+// .docs/design/screens.md, Speak): records natively with MediaRecorder without transcoding,
+// monitors peak and RMS levels with AudioContext + AnalyserNode, enforces the 10-second maximum
+// and 250-millisecond minimum, rejects silent clips locally, and keeps audio only in memory.
+// Automated tests can supply a deterministic controller via `globalThis.__vextoSpeakRecorder`.
+
+export const MAX_RECORD_MS = 10_000;
+export const MIN_RECORD_MS = 250;
+export const SILENCE_RMS_THRESHOLD = 0.004;
+export const SILENCE_PEAK_THRESHOLD = 0.02;
+
+export const MIC_ACCESS_ERROR = 'Microphone access is needed for Speak review.';
+export const TOO_SHORT_ERROR = 'Recording was too short. Hold and try again.';
+export const NO_SPEECH_ERROR = 'No speech detected. Try again.';
+
+const METER_INTERVAL_MS = 50;
+const PREFERRED_MIMES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'] as const;
+
+export type RecordedClip = {
+  blob: Blob;
+  mimeType: string;
+  durationSeconds: number;
+  objectUrl: string;
+};
+
+export type RecordingOutcome = { ok: true; clip: RecordedClip } | { ok: false; message: string };
+
+export type ActiveRecording = {
+  stop(): Promise<RecordingOutcome>;
+  cancel(): void;
+};
+
+export type SpeakRecorderController = {
+  start(onAutoStop: (outcome: RecordingOutcome) => void): Promise<ActiveRecording>;
+};
+
+export type SpeakRecorderWindow = typeof globalThis & {
+  __vextoSpeakRecorder?: SpeakRecorderController;
+};
+
+/** Releases the in-memory object URL of a recorded clip when it is replaced or discarded. */
+export function revokeClip(clip: RecordedClip | null): void {
+  if (clip?.objectUrl && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(clip.objectUrl);
+  }
+}
+
+function pickMimeType(): string {
+  if (typeof MediaRecorder.isTypeSupported !== 'function') {
+    return '';
+  }
+  return PREFERRED_MIMES.find((mime) => MediaRecorder.isTypeSupported(mime)) ?? '';
+}
+
+function stopTracks(stream: MediaStream): void {
+  for (const track of stream.getTracks()) {
+    track.stop();
+  }
+}
+
+type AudioMeter = {
+  sample(): void;
+  isSilent(): boolean;
+  close(): void;
+};
+
+const noopMeter: AudioMeter = {
+  sample() {},
+  isSilent: () => false,
+  close() {},
+};
+
+function frameLevels(samples: Float32Array): { peak: number; rms: number } {
+  let peak = 0;
+  let sumSquares = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const value = Math.abs(samples[i]);
+    if (value > peak) {
+      peak = value;
+    }
+    sumSquares += value * value;
+  }
+  return { peak, rms: Math.sqrt(sumSquares / samples.length) };
+}
+
+function createAudioMeter(stream: MediaStream): AudioMeter {
+  if (typeof AudioContext === 'undefined') {
+    return noopMeter;
+  }
+  try {
+    const context = new AudioContext();
+    const source = context.createMediaStreamSource(stream);
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 2048;
+    source.connect(analyser);
+    void context.resume().catch(() => undefined);
+
+    const buffer = new Float32Array(analyser.fftSize);
+    let sampled = false;
+    let maxPeak = 0;
+    let maxRms = 0;
+
+    const sample = () => {
+      analyser.getFloatTimeDomainData(buffer);
+      const { peak, rms } = frameLevels(buffer);
+      if (peak > maxPeak) {
+        maxPeak = peak;
+      }
+      if (rms > maxRms) {
+        maxRms = rms;
+      }
+      sampled = true;
+    };
+
+    const timer = setInterval(sample, METER_INTERVAL_MS);
+    return {
+      sample,
+      isSilent: () => sampled && maxRms < SILENCE_RMS_THRESHOLD && maxPeak < SILENCE_PEAK_THRESHOLD,
+      close() {
+        clearInterval(timer);
+        void context.close().catch(() => undefined);
+      },
+    };
+  } catch {
+    return noopMeter;
+  }
+}
+
+function evaluateRecording(
+  chunks: Blob[],
+  mimeType: string,
+  durationMs: number,
+  silent: boolean,
+): RecordingOutcome {
+  if (durationMs < MIN_RECORD_MS) {
+    return { ok: false, message: TOO_SHORT_ERROR };
+  }
+  if (silent) {
+    return { ok: false, message: NO_SPEECH_ERROR };
+  }
+  const blob = new Blob(chunks, { type: mimeType });
+  if (blob.size === 0) {
+    return { ok: false, message: TOO_SHORT_ERROR };
+  }
+  return {
+    ok: true,
+    clip: {
+      blob,
+      mimeType,
+      durationSeconds: durationMs / 1000,
+      objectUrl: URL.createObjectURL(blob),
+    },
+  };
+}
+
+function stopMediaRecorder(recorder: MediaRecorder): Promise<void> {
+  if (recorder.state === 'inactive') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const done = () => {
+      recorder.removeEventListener('stop', done);
+      recorder.removeEventListener('error', done);
+      resolve();
+    };
+    recorder.addEventListener('stop', done);
+    recorder.addEventListener('error', done);
+    recorder.stop();
+  });
+}
+
+async function openRecorder(
+  stream: MediaStream,
+): Promise<{ recorder: MediaRecorder; chosenMime: string; chunks: Blob[] }> {
+  const chosenMime = pickMimeType();
+  try {
+    const recorder = chosenMime
+      ? new MediaRecorder(stream, { mimeType: chosenMime })
+      : new MediaRecorder(stream);
+    const chunks: Blob[] = [];
+    recorder.addEventListener('dataavailable', (event) => {
+      if (event.data.size > 0) {
+        chunks.push(event.data);
+      }
+    });
+    recorder.start();
+    return { recorder, chosenMime, chunks };
+  } catch {
+    stopTracks(stream);
+    throw new Error(MIC_ACCESS_ERROR);
+  }
+}
+
+async function startBrowserRecording(
+  onAutoStop: (outcome: RecordingOutcome) => void,
+): Promise<ActiveRecording> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.mediaDevices?.getUserMedia ||
+    typeof MediaRecorder === 'undefined'
+  ) {
+    throw new Error(MIC_ACCESS_ERROR);
+  }
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    throw new Error(MIC_ACCESS_ERROR);
+  }
+  const { recorder, chosenMime, chunks } = await openRecorder(stream);
+  const meter = createAudioMeter(stream);
+  const startedAt = Date.now();
+  let stopped = false;
+  let stopPromise: Promise<RecordingOutcome> | null = null;
+
+  const finish = (autoStopped: boolean): Promise<RecordingOutcome> => {
+    if (stopPromise) {
+      return stopPromise;
+    }
+    stopped = true;
+    clearTimeout(maxTimer);
+    meter.sample();
+    const durationMs = autoStopped ? MAX_RECORD_MS : Date.now() - startedAt;
+    const silent = meter.isSilent();
+    meter.close();
+    stopPromise = stopMediaRecorder(recorder).then(() => {
+      stopTracks(stream);
+      const mimeType = recorder.mimeType || chosenMime || chunks[0]?.type || 'audio/webm';
+      return evaluateRecording(chunks, mimeType, durationMs, silent);
+    });
+    return stopPromise;
+  };
+
+  const maxTimer = setTimeout(() => {
+    if (!stopped) {
+      void finish(true).then(onAutoStop);
+    }
+  }, MAX_RECORD_MS);
+
+  return {
+    stop: () => finish(false),
+    cancel() {
+      stopped = true;
+      clearTimeout(maxTimer);
+      meter.close();
+      if (recorder.state !== 'inactive') {
+        recorder.stop();
+      }
+      stopTracks(stream);
+    },
+  };
+}
+
+/** Starts a Speak recording, delegating to the test controller when one is installed. */
+export function startSpeakRecording(
+  onAutoStop: (outcome: RecordingOutcome) => void,
+): Promise<ActiveRecording> {
+  const controller = (globalThis as SpeakRecorderWindow).__vextoSpeakRecorder;
+  return controller ? controller.start(onAutoStop) : startBrowserRecording(onAutoStop);
+}

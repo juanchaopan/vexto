@@ -53,6 +53,23 @@ describe('apiRequest', () => {
     );
   });
 
+  it('sends a FormData body as-is without setting Content-Type', async () => {
+    respond(200, { data: { email: 'ann@example.com' } });
+    const form = new FormData();
+    form.append('cardId', 'card-1');
+
+    await apiRequest('/api/review/speak', profile, { method: 'POST', body: form });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/review/speak',
+      expect.objectContaining({
+        method: 'POST',
+        body: form,
+        headers: undefined,
+      }),
+    );
+  });
+
   it('reads the code, retryable and details of an error body', async () => {
     respond(409, {
       error: {

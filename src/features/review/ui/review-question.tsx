@@ -1,12 +1,13 @@
 'use client';
 
 // One review question with its answer (.docs/design/screens.md, 复习的共同部分 and screens 43–50,
-// 63, 72): the prompt of its mode, the result row once the answer is sent, and the bottom row
+// 63, 72–80): the prompt of its mode, the result row once the answer is sent, and the bottom row
 // with `Round <n>`, the round a right answer reaches, and the main button: `Submit →` while
-// answering, `Next →` once the outcome is known, and `Retry` while the answer is unsaved for lack
-// of a response. The result rows:
+// answering (and after Speak invalid), `Next →` once the outcome is known, and `Retry` while the
+// answer is unsaved for lack of a response. The result rows:
 //   - right: `Correct · Next review in <time>`, or `Correct · Complete` on reaching the last round;
 //   - wrong: `<right answer> · Try again in 10 mins`;
+//   - invalid (Speak): `Couldn't hear a word. Try again.` in yellow;
 //   - no response: `Not saved. Reconnect to check the result.` in red;
 //   - changed elsewhere: `This word changed on another device.` in yellow.
 // Return on the keyboard submits as the Submit button does.
@@ -22,10 +23,12 @@ import {
 import type { Question } from './review-api.ts';
 import { askNext, useSession, type Outcome } from './review-session.ts';
 import { useAnswering } from './review-submit.ts';
+import { SpeakPrompt } from './speak-prompt.tsx';
 import { SpellPrompt } from './spell-prompt.tsx';
 import { TranslatePrompt } from './translate-prompt.tsx';
 
 export const NOT_SAVED = 'Not saved. Reconnect to check the result.';
+export const COULD_NOT_HEAR = "Couldn't hear a word. Try again.";
 
 /** A wait as the result row says it: `4 days`, `1 day`, `10 mins`. */
 export function waitText(wait: Wait): string {
@@ -42,6 +45,9 @@ export function resultRow(outcome: Outcome): Row {
   }
   if (outcome.kind === 'changed') {
     return { tone: 'warn', text: CHANGED_ELSEWHERE };
+  }
+  if (outcome.kind === 'invalid') {
+    return { tone: 'warn', text: COULD_NOT_HEAR };
   }
   const { result } = outcome;
   if (result.result === 'incorrect') {
@@ -77,6 +83,7 @@ function ResultRow({ mode }: { mode: ReviewableMode }) {
 function MainButton({ mode, retry }: { mode: ReviewableMode; retry: () => void }) {
   const outcome = useSession(mode, (session) => session.outcome);
   const sending = useSession(mode, (session) => session.sending);
+  const recording = useSession(mode, (session) => session.recording);
   const wide = 'min-w-[90px]';
   if (outcome?.kind === 'offline') {
     return (
@@ -86,7 +93,7 @@ function MainButton({ mode, retry }: { mode: ReviewableMode; retry: () => void }
       </Button>
     );
   }
-  if (outcome) {
+  if (outcome && outcome.kind !== 'invalid') {
     return (
       <Button variant="primary" className={wide} onClick={() => askNext(mode)}>
         Next
@@ -99,13 +106,23 @@ function MainButton({ mode, retry }: { mode: ReviewableMode; retry: () => void }
       type="submit"
       variant="primary"
       className={wide}
-      disabled={sending}
+      disabled={sending || recording}
       aria-busy={sending || undefined}
     >
       Submit
       <Icon name={sending ? 'loader-circle' : 'arrow-right'} spin={sending} />
     </Button>
   );
+}
+
+function Prompt({ question }: { question: Question }) {
+  if (question.mode === 'speak') {
+    return <SpeakPrompt question={question} />;
+  }
+  if (question.mode === 'spell') {
+    return <SpellPrompt question={question} />;
+  }
+  return <TranslatePrompt question={question} />;
 }
 
 export function ReviewQuestion({ mode, question }: { mode: ReviewableMode; question: Question }) {
@@ -120,11 +137,7 @@ export function ReviewQuestion({ mode, question }: { mode: ReviewableMode; quest
       }}
     >
       <div className="flex-1 px-[3px] pt-2">
-        {question.mode === 'spell' ? (
-          <SpellPrompt question={question} />
-        ) : (
-          <TranslatePrompt question={question} />
-        )}
+        <Prompt question={question} />
         <ResultRow mode={mode} />
       </div>
       <div className="mt-3 flex items-center justify-between gap-2.5 border-t border-line pt-2.5">
