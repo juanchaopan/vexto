@@ -6,14 +6,20 @@
 # a pull request from a release/* branch is always high risk.
 
 [high]
-# Repository automation, agent instructions and the task runner.
+# Repository automation and the task runner.
 .github/**
 lefthook.yml
-.claude/**
-AGENTS.md
-CLAUDE.md
-REVIEW.md
 Taskfile.yml
+# Settings, skills, subagents, hooks and rules of the coding agents: Claude Code (.claude/),
+# Codex (.codex/) and Antigravity (.agents/, GEMINI.md); all three read AGENTS.md. The agents
+# also read AGENTS.md, CLAUDE.md and GEMINI.md in subdirectories.
+.claude/**
+.codex/**
+.agents/**
+**/AGENTS.md
+**/CLAUDE.md
+**/GEMINI.md
+REVIEW.md
 # Configuration of the check tools.
 eslint.config.mjs
 .prettierrc.json

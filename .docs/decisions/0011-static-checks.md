@@ -39,7 +39,7 @@
 - 提交和 PR：commitlint 加项目自己的脚本，检查类型和分支对应、issue 号、`Step:` 尾行、步骤允许改的文件、PR 标题。
 - 文档：Prettier 和 markdownlint-cli2。
 - git hook：lefthook。
-- AI 检查都在本机、开 PR 前做：`/simplify`、`/code-review medium` 和 `/security-review`。
+- AI 检查都在本机、开 PR 前做：精简、正确性评审（级别 medium）和安全评审。Claude Code 用 `/simplify`、`/code-review medium` 和 `/security-review`，Codex 和 Antigravity 的做法见 0013。
 
 ## 理由
 
@@ -61,4 +61,4 @@
 
 有了不在本机工作的贡献者时，考虑在 CI 里加 AI 评审；某个工具停止维护时；actionlint 支持 `$/` 写法时；sharp 或 Vercel CLI 的依赖情况变化时。
 
-Last changed: #1 (2026-11-21)
+Last changed: #13 (2026-12-01)
