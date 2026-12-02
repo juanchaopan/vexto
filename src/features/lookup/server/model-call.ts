@@ -258,6 +258,8 @@ function responseRequestId(value: unknown): string | undefined {
   return typeof id === 'string' ? id : undefined;
 }
 
+const MAX_PG_INT = 2_147_483_647;
+
 function transcriptionAudioMs(usage: unknown): number | undefined {
   if (
     typeof usage === 'object' &&
@@ -267,7 +269,8 @@ function transcriptionAudioMs(usage: unknown): number | undefined {
     Number.isFinite(usage.seconds) &&
     usage.seconds >= 0
   ) {
-    return Math.round(usage.seconds * 1000);
+    const audioMs = Math.round(usage.seconds * 1000);
+    return audioMs <= MAX_PG_INT ? audioMs : undefined;
   }
   return undefined;
 }

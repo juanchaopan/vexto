@@ -108,6 +108,38 @@ describe('runTranscription', () => {
     expect(recorded[1].outcome.audioMs).toBeUndefined();
   });
 
+  it('leaves audioMs and estimatedCost undefined when usage duration exceeds PostgreSQL int4', async () => {
+    const create = vi
+      .fn()
+      .mockResolvedValueOnce({
+        text: 'Hello.',
+        usage: { type: 'duration', seconds: 2_147_483.648 },
+        _request_id: 'req_overflow_edge',
+      })
+      .mockResolvedValueOnce({
+        text: 'Hello.',
+        usage: { type: 'duration', seconds: 1e20 },
+        _request_id: 'req_overflow_huge',
+      })
+      .mockResolvedValueOnce({
+        text: 'Hello.',
+        usage: { type: 'duration', seconds: 2_147_483.647 },
+        _request_id: 'req_max_pg_int',
+      });
+
+    await expect(runTranscription(servicesWith(create), task)).resolves.toEqual({ text: 'Hello.' });
+    await expect(runTranscription(servicesWith(create), task)).resolves.toEqual({ text: 'Hello.' });
+    await expect(runTranscription(servicesWith(create), task)).resolves.toEqual({ text: 'Hello.' });
+
+    expect(recorded[0].outcome.audioMs).toBeUndefined();
+    expect(recorded[0].outcome.estimatedCost).toBeUndefined();
+    expect(recorded[0].outcome.priceVersion).toBeUndefined();
+    expect(recorded[1].outcome.audioMs).toBeUndefined();
+    expect(recorded[1].outcome.estimatedCost).toBeUndefined();
+    expect(recorded[1].outcome.priceVersion).toBeUndefined();
+    expect(recorded[2].outcome.audioMs).toBe(2_147_483_647);
+  });
+
   it('retries once on a temporary 503 error and succeeds on the second attempt', async () => {
     const create = vi
       .fn()

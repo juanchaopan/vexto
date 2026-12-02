@@ -85,18 +85,43 @@ function frameLevels(samples: Float32Array): { peak: number; rms: number } {
   return { peak, rms: Math.sqrt(sumSquares / samples.length) };
 }
 
-function createAudioMeter(stream: MediaStream): AudioMeter {
+function closeAudioContext(context: AudioContext | null): void {
+  if (!context || context.state === 'closed') {
+    return;
+  }
+  try {
+    void context.close().catch(() => undefined);
+  } catch {
+    // Ignore close errors while releasing the audio meter.
+  }
+}
+
+// Created and resumed synchronously before awaiting getUserMedia so iOS Safari keeps the user
+// gesture activation needed for the AudioContext to enter the running state.
+function openAudioContext(): AudioContext | null {
   if (typeof AudioContext === 'undefined') {
-    return noopMeter;
+    return null;
   }
   let context: AudioContext | null = null;
   try {
     context = new AudioContext();
+    void context.resume().catch(() => undefined);
+    return context;
+  } catch {
+    closeAudioContext(context);
+    return null;
+  }
+}
+
+function createAudioMeter(stream: MediaStream, context: AudioContext | null): AudioMeter {
+  if (!context) {
+    return noopMeter;
+  }
+  try {
     const source = context.createMediaStreamSource(stream);
     const analyser = context.createAnalyser();
     analyser.fftSize = 2048;
     source.connect(analyser);
-    void context.resume().catch(() => undefined);
 
     const buffer = new Float32Array(analyser.fftSize);
     let sampled = false;
@@ -104,6 +129,11 @@ function createAudioMeter(stream: MediaStream): AudioMeter {
     let maxRms = 0;
 
     const sample = () => {
+      // Skip sampling while the AudioContext is not running; suspended contexts return all-zero
+      // buffers that would falsely register as silence.
+      if (context.state !== 'running') {
+        return;
+      }
       analyser.getFloatTimeDomainData(buffer);
       const { peak, rms } = frameLevels(buffer);
       if (peak > maxPeak) {
@@ -115,18 +145,22 @@ function createAudioMeter(stream: MediaStream): AudioMeter {
       sampled = true;
     };
 
+    let closed = false;
     const timer = setInterval(sample, METER_INTERVAL_MS);
-    const activeContext = context;
     return {
       sample,
       isSilent: () => sampled && maxRms < SILENCE_RMS_THRESHOLD && maxPeak < SILENCE_PEAK_THRESHOLD,
       close() {
+        if (closed) {
+          return;
+        }
+        closed = true;
         clearInterval(timer);
-        void activeContext.close().catch(() => undefined);
+        closeAudioContext(context);
       },
     };
   } catch {
-    void context?.close().catch(() => undefined);
+    closeAudioContext(context);
     return noopMeter;
   }
 }
@@ -216,14 +250,23 @@ async function startBrowserRecording(
   ) {
     throw new Error(MIC_ACCESS_ERROR);
   }
+  const audioContext = openAudioContext();
   let stream: MediaStream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch {
+    closeAudioContext(audioContext);
     throw new Error(MIC_ACCESS_ERROR);
   }
-  const { recorder, chosenMime, chunks } = openRecorder(stream);
-  const meter = createAudioMeter(stream);
+  let recording: ReturnType<typeof openRecorder>;
+  try {
+    recording = openRecorder(stream);
+  } catch (error) {
+    closeAudioContext(audioContext);
+    throw error;
+  }
+  const { recorder, chosenMime, chunks } = recording;
+  const meter = createAudioMeter(stream, audioContext);
   const startedAt = Date.now();
   let stopPromise: Promise<RecordingOutcome> | null = null;
 
