@@ -1059,6 +1059,79 @@
         background: color-mix(in srgb, var(--amber) 12%, var(--surface));
         color: var(--amber);
       }
+      /* Speak prompt: audio-only example bar and hold-to-speak recorder. */
+      .speak-example {
+        display: grid;
+        grid-template-columns: 44px minmax(0, 1fr) 44px;
+        align-items: center;
+        gap: 10px 5px;
+        margin: 16px 0 18px;
+        padding: 12px 8px;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        background: var(--surface);
+      }
+      .speak-example-play {
+        grid-column: 1 / -1;
+        justify-self: start;
+        margin-left: 4px;
+      }
+      .speak-recorder {
+        display: grid;
+        gap: 10px;
+        margin-top: 18px;
+      }
+      .record-button {
+        width: 100%;
+        min-height: 52px;
+        font-size: 14px;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .record-button.is-recording {
+        border-color: var(--red);
+        background: color-mix(in srgb, var(--red) 10%, var(--surface));
+        color: var(--red);
+      }
+      .record-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--red);
+        animation: record-pulse 1.2s ease-in-out infinite;
+      }
+      @keyframes record-pulse {
+        0%,
+        100% {
+          opacity: 1;
+          transform: scale(1);
+        }
+        50% {
+          opacity: 0.35;
+          transform: scale(0.82);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .record-dot {
+          animation: none;
+        }
+      }
+      .recorded-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 4px 4px 4px 10px;
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        background: var(--surface);
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .recorded-bar span {
+        font-variant-numeric: tabular-nums;
+      }
       .submit-row {
         display: flex;
         align-items: center;
@@ -1764,7 +1837,7 @@
 
         const MODES = ['Speak', 'Spell', 'Translate'];
         const MODE_ICONS = ['mic', 'keyboard', 'languages'];
-        const MODE_READY = [false, true, true];
+        const MODE_READY = [true, true, true];
         const REVIEW_STAGES = [1, 2, 4, 7, 15, 30, null];
         const BATCH = 20;
         const MAX_SELECTION_WORDS = 8;
@@ -2086,7 +2159,7 @@
               '脆弱的；易受损的',
             ],
             correct: 1,
-            m: [p(0, null), p(2, -30), p(2, -5)],
+            m: [p(2, -15), p(2, -30), p(2, -5)],
           },
           {
             id: 2,
@@ -2097,7 +2170,7 @@
             examples: ['The school will allocate more time to reading next term.'],
             options: ['分配；划拨', '拒绝；回绝', '收集；采集', '修理；修复'],
             correct: 0,
-            m: [p(0, null), p(2, -20), p(1, 180)],
+            m: [p(1, 240), p(2, -20), p(1, 180)],
           },
           {
             id: 3,
@@ -2119,7 +2192,7 @@
             examples: ['Solar panels can sustain a small research station through the winter.'],
             options: ['打断；中断', '维持；使持续', '隐藏；遮盖', '比较；对照'],
             correct: 1,
-            m: [p(0, null), p(2, -1), p(3, -3)],
+            m: [p(2, -2), p(2, -1), p(3, -3)],
           },
           {
             id: 5,
@@ -2141,7 +2214,7 @@
             examples: ['The river gradually wore a deep channel through the rock.'],
             options: ['逐渐地', '突然地', '大声地', '准确地'],
             correct: 0,
-            m: [p(0, null), p(4, 10080), p(3, 2)],
+            m: [p(3, 5760), p(4, 10080), p(3, 2)],
           },
           {
             id: 7,
@@ -2158,7 +2231,7 @@
             examples: ['Planners must take into account how people actually use the park.'],
             options: ['忽视；不理会', '考虑到', '提前完成', '轮流做'],
             correct: 1,
-            m: [p(0, null), p(7, null), p(2, 0.4)],
+            m: [p(6, 1440), p(7, null), p(2, 0.4)],
           },
           {
             id: 8,
@@ -2169,7 +2242,7 @@
             examples: ['Living abroad gave him a new perspective on his hometown.'],
             options: ['距离；间隔', '观点；视角', '工具；器具', '季节；时节'],
             correct: 1,
-            m: [p(0, null), p(7, null), p(7, null)],
+            m: [p(7, null), p(7, null), p(7, null)],
           },
           {
             id: 9,
@@ -2378,7 +2451,7 @@
             new: s.words.filter((w) => isNew(w.m[i])).length,
           };
         }
-        // Red and yellow counts add up only the modes that can be reviewed now (Speak is excluded).
+        // Red and yellow counts add up all three modes (Speak, Spell and Translate).
         function totalCounts() {
           return MODES.reduce(
             (sum, _m, i) => {
@@ -2867,9 +2940,35 @@
             example: 0,
             answer: '',
             option: null,
+            recording: false,
+            recordElapsed: 0,
+            recordedSeconds: null,
+            localError: null,
             feedback: null,
             result: null,
           };
+        }
+        function speakExamplePanel(r, w) {
+          const index = Math.min(r.example, w.examples.length - 1);
+          const data = 'data-example-context="review" data-example-layer="0"';
+          return `<section class="speak-example" ${data} role="group" aria-label="Example audio"><button class="speak-example-play" data-action="play-review-example" aria-label="Play the full example" ${r.recording ? 'disabled' : ''}>${icon('volume-2')}Play example</button><button class="icon flat example-arrow example-prev" data-action="example-prev" ${data} aria-label="Previous example" ${index === 0 || r.recording ? 'disabled' : ''}>${icon('chevron-left')}</button><span class="example-count" role="status" aria-live="polite">${index + 1} / ${w.examples.length}</span><button class="icon flat example-arrow example-next" data-action="example-next" ${data} aria-label="Next example" ${index === w.examples.length - 1 || r.recording ? 'disabled' : ''}>${icon('chevron-right')}</button></section>`;
+        }
+        function speakRecorder(r, locked) {
+          const secs = Math.max(0, Math.floor(r.recordElapsed || 0));
+          const timerText = `0:${String(secs).padStart(2, '0')}`;
+          const btnContent = r.recording
+            ? `<span class="record-dot" aria-hidden="true"></span>${icon('mic')}Recording… ${timerText}`
+            : r.recordedSeconds != null
+              ? `${icon('mic')}Hold to re-record`
+              : `${icon('mic')}Hold to speak`;
+          const recordedBar =
+            !r.recording && r.recordedSeconds != null
+              ? `<div class="recorded-bar"><span>Recorded · ${r.recordedSeconds.toFixed(1)}s</span><button class="flat" data-action="play-recording" aria-label="Play your recording" ${locked ? 'disabled' : ''}>${icon('play')}Play recording</button></div>`
+              : '';
+          const localError = r.localError
+            ? `<div class="inline-status error" role="alert">${icon('circle-alert')}<span>${esc(r.localError)}</span></div>`
+            : '';
+          return `<div class="speak-recorder"><button class="record-button${r.recording ? ' is-recording' : ''}" data-action="hold-record" ${locked ? 'disabled' : ''}>${btnContent}</button>${recordedBar}${localError}</div>`;
         }
         // After a wrong Translate answer the chosen option is marked wrong; the feedback names the right one.
         function reviewPage() {
@@ -2881,7 +2980,8 @@
             return `<section class="review">${top}<div class="review-empty" role="status"><p>No reviews due.</p>${r.nextDue != null ? `<p class="muted">Next review in ${duration(r.nextDue)}.</p>` : ''}</div></section>`;
           }
           const w = reviewWord();
-          const locked = r.feedback != null;
+          const locked = r.feedback != null && r.feedback !== 'invalid';
+          const speak = r.mode === 'Speak';
           const translate = r.mode === 'Translate';
           const target = translate
             ? `<div class="target" lang="en">${esc(w.word)}</div>`
@@ -2890,23 +2990,27 @@
             const wrong = r.feedback === 'incorrect' && r.option === i;
             return `<button data-option="${i}" aria-pressed="${r.option === i}" ${locked ? 'disabled' : ''}${wrong ? ' class="is-wrong"' : ''}><span>${esc(o)}<small>${esc(w.pos)}</small></span>${wrong ? icon('x', 'option-mark') : ''}</button>`;
           };
-          const input = translate
-            ? `<div class="option-list">${w.options.map(option).join('')}</div>`
-            : `<label class="small muted answer-label">Your answer<input class="answer" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-answer ${locked ? 'disabled' : ''} value="${esc(r.answer)}"></label>`;
+          const examples = speak ? speakExamplePanel(r, w) : examplePanel('review');
+          const input = speak
+            ? speakRecorder(r, locked)
+            : translate
+              ? `<div class="option-list">${w.options.map(option).join('')}</div>`
+              : `<label class="small muted answer-label">Your answer<input class="answer" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-answer ${locked ? 'disabled' : ''} value="${esc(r.answer)}"></label>`;
           const feedback = {
             correct: ['', r.result],
             incorrect: [
               '',
               `${esc(translate ? w.options[w.correct] : w.word)} · Try again in 10 mins`,
             ],
+            invalid: ['warn', "Couldn't hear a word. Try again."],
             offline: ['error', 'Not saved. Reconnect to check the result.'],
             changed: ['warn', 'This word changed on another device.'],
           }[r.feedback];
           const button =
             r.feedback === 'offline'
               ? `<button class="primary" data-action="retry-submit">${icon('refresh-cw')}Retry</button>`
-              : `<button class="primary" data-action="${locked ? 'next-question' : 'submit-answer'}">${locked ? 'Next' : 'Submit'}${icon('arrow-right')}</button>`;
-          return `<section class="review">${top}<div class="prompt">${target}<p class="pos">${esc(w.pos)}</p>${examplePanel('review')}${input}${feedback ? `<div class="feedback ${feedback[0]}" role="status">${feedback[1]}</div>` : ''}</div><div class="submit-row"><span class="review-counter">Round ${r.nextRound}</span>${button}</div></section>`;
+              : `<button class="primary" data-action="${locked ? 'next-question' : 'submit-answer'}" ${r.recording ? 'disabled' : ''}>${locked ? 'Next' : 'Submit'}${icon('arrow-right')}</button>`;
+          return `<section class="review">${top}<div class="prompt">${target}<p class="pos">${esc(w.pos)}</p>${examples}${input}${feedback ? `<div class="feedback ${feedback[0]}" role="status">${feedback[1]}</div>` : ''}</div><div class="submit-row"><span class="review-counter">Round ${r.nextRound}</span>${button}</div></section>`;
         }
 
         // ---------------------------------------------------------------- overlays and dialogs
@@ -3564,7 +3668,12 @@
           const r = s.review;
           const w = reviewWord();
           const i = modeIndex(r.mode);
-          if (r.mode === 'Spell') {
+          if (r.mode === 'Speak') {
+            if (r.recordedSeconds == null) {
+              notify('Hold the button to record your answer.');
+              return;
+            }
+          } else if (r.mode === 'Spell') {
             r.answer = app.querySelector('[data-answer]')?.value || '';
             if (!r.answer.trim()) {
               notify('Enter your answer.');
@@ -3580,7 +3689,11 @@
             return;
           }
           const correct =
-            r.mode === 'Spell' ? w.forms.includes(normalise(r.answer)) : r.option === w.correct;
+            r.mode === 'Speak'
+              ? true
+              : r.mode === 'Spell'
+                ? w.forms.includes(normalise(r.answer))
+                : r.option === w.correct;
           r.result = moveProgress(w.m[i], correct);
           r.feedback = correct ? 'correct' : 'incorrect';
           render();
@@ -4550,6 +4663,42 @@
               "Couldn't save your answer.",
               'submit-answer',
             ),
+          ],
+          ['review-speak', 'Speak: audio prompt', review('Speak')],
+          [
+            'review-speak-recording',
+            'Speak: recording in progress',
+            review('Speak', { recording: true, recordElapsed: 2 }),
+          ],
+          [
+            'review-speak-recorded',
+            'Speak: recording ready to submit',
+            review('Speak', { recordedSeconds: 1.8 }),
+          ],
+          [
+            'review-speak-correct',
+            'Speak: correct',
+            review('Speak', { recordedSeconds: 1.8, feedback: 'correct' }),
+          ],
+          [
+            'review-speak-wrong',
+            'Speak: wrong',
+            review('Speak', { recordedSeconds: 1.8, feedback: 'incorrect' }),
+          ],
+          [
+            'review-speak-invalid',
+            'Speak: invalid recording',
+            review('Speak', { recordedSeconds: 1.2, feedback: 'invalid' }),
+          ],
+          [
+            'review-speak-mic-denied',
+            'Speak: microphone access needed',
+            review('Speak', { localError: 'Microphone access is needed for Speak review.' }),
+          ],
+          [
+            'review-speak-offline',
+            'Speak: offline submit',
+            review('Speak', { recordedSeconds: 1.8, feedback: 'offline' }),
           ],
         ].map(([name, title, apply, after]) => ({ name, title, apply, after }));
 
