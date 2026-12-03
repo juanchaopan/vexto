@@ -14,11 +14,15 @@ export type TokenPrice = {
 /** Dollars per second of CPU time, as a decimal string. */
 export type CpuPrice = { unit: 'cpu-seconds'; usdPerCpuSecond: string };
 
-export type Price = TokenPrice | CpuPrice;
+/** Dollars per minute of audio, as a decimal string. */
+export type AudioMinutePrice = { unit: 'audio-minutes'; usdPerAudioMinute: string };
+
+export type Price = TokenPrice | CpuPrice | AudioMinutePrice;
 
 export type MeteredUsage = {
   inputTokens?: number | null;
   outputTokens?: number | null;
+  audioMs?: number | null;
   cpuMs?: number | null;
 };
 
@@ -26,6 +30,7 @@ const PRICE_PLACES = 12;
 const PRICE_SCALE = BigInt(10) ** BigInt(PRICE_PLACES);
 const MICRO = BigInt(1_000_000);
 const THOUSAND = BigInt(1000);
+const SECONDS_PER_MINUTE = BigInt(60);
 const TWO = BigInt(2);
 
 /** A decimal amount as an integer count of 10^-12 dollars. */
@@ -76,8 +81,31 @@ function cpuCost(price: CpuPrice, usage: MeteredUsage): bigint | undefined {
   return roundedDivision(cpuMs * scaledPrice(price.usdPerCpuSecond), THOUSAND * MICRO);
 }
 
+function audioMinuteCost(price: AudioMinutePrice, usage: MeteredUsage): bigint | undefined {
+  const audioMs = count(usage.audioMs);
+  if (audioMs === undefined) {
+    return undefined;
+  }
+  // Milliseconds × 10^-12 dollars per minute: divide by 60 × 10^3 for minutes and 10^6 for micro.
+  return roundedDivision(
+    audioMs * scaledPrice(price.usdPerAudioMinute),
+    SECONDS_PER_MINUTE * THOUSAND * MICRO,
+  );
+}
+
+function costInMicroDollars(price: Price, usage: MeteredUsage): bigint | undefined {
+  switch (price.unit) {
+    case 'tokens':
+      return tokenCost(price, usage);
+    case 'cpu-seconds':
+      return cpuCost(price, usage);
+    case 'audio-minutes':
+      return audioMinuteCost(price, usage);
+  }
+}
+
 /** The call's estimated cost in dollars, or undefined when the usage it needs is unknown. */
 export function estimateCost(price: Price, usage: MeteredUsage): string | undefined {
-  const micro = price.unit === 'tokens' ? tokenCost(price, usage) : cpuCost(price, usage);
+  const micro = costInMicroDollars(price, usage);
   return micro === undefined ? undefined : formatMicroDollars(micro);
 }

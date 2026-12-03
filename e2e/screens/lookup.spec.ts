@@ -163,7 +163,7 @@ test('58 and 28 saving a word failing, then saved', async () => {
   await adapt.getByRole('button', { name: 'Add word' }).click();
   await expect(page.getByText('Saved to Vocabulary.')).toBeVisible();
   await expect(adapt.getByRole('button', { name: 'Saved to Vocabulary' })).toBeVisible();
-  await expectShell(page, { due: 5, new: 6 });
+  await expectShell(page, { due: 7, new: 10 });
   await captureScreen(page, '28-save-saved');
 });
 

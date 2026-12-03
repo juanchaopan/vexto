@@ -2,9 +2,11 @@
 // hashes, audio cache keys and the request digests of operation receipts.
 import { createHash } from 'node:crypto';
 
-/** SHA-256 of the UTF-8 text, in lower-case hex. */
-export function sha256Hex(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex');
+/** SHA-256 of the UTF-8 text or raw bytes, in lower-case hex. */
+export function sha256Hex(data: string | Uint8Array): string {
+  return typeof data === 'string'
+    ? createHash('sha256').update(data, 'utf8').digest('hex')
+    : createHash('sha256').update(data).digest('hex');
 }
 
 function canonicalValue(value: unknown): unknown {

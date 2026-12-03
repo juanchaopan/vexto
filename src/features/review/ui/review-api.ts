@@ -1,14 +1,16 @@
 'use client';
 
 // The browser side of the review endpoints (.docs/design/interfaces.md, 复习): the next question of
-// a mode and submitting an answer. Each submit carries the operationId of the person's action:
-// Retry sends the same one with the same answer again, a changed answer is a new operation. A
+// a mode and submitting an answer (JSON for Spell and Translate, multipart/form-data for Speak).
+// Each submit carries the operationId of the person's action: Retry sends the same one with the
+// same answer or recording again, while a changed answer or re-recording is a new operation. A
 // submit is a write, so an access error is answered by the rule every write shares.
 import type { QueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import { writeRequest } from '../../../lib/api/access-handling.ts';
 import { apiRequest, dataBody, isoTime } from '../../../lib/api/client.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
+import { extensionForSpeakAudioMime, isAllowedSpeakAudioMime } from '../domain/speak.ts';
 
 const segmentSchema = z.union([
   z.object({ start: z.number().int(), text: z.string() }),
@@ -16,6 +18,13 @@ const segmentSchema = z.union([
 ]);
 
 const head = { cardId: z.string(), nextRound: z.number().int(), pos: z.string() };
+
+const speakSchema = z.object({
+  ...head,
+  mode: z.literal('speak'),
+  meaningZh: z.string(),
+  exampleIds: z.array(z.string()).min(1),
+});
 
 const spellSchema = z.object({
   ...head,
@@ -34,8 +43,9 @@ const translateSchema = z.object({
   options: z.array(optionSchema),
 });
 
-const questionSchema = z.discriminatedUnion('mode', [spellSchema, translateSchema]);
+const questionSchema = z.discriminatedUnion('mode', [speakSchema, spellSchema, translateSchema]);
 
+export type SpeakQuestion = z.infer<typeof speakSchema>;
 export type SpellQuestion = z.infer<typeof spellSchema>;
 export type TranslateQuestion = z.infer<typeof translateSchema>;
 export type Question = z.infer<typeof questionSchema>;
@@ -53,6 +63,10 @@ const resultSchema = z.object({
 });
 
 export type SubmitResult = z.infer<typeof resultSchema>;
+
+const speakOutcomeSchema = z.union([z.object({ result: z.literal('invalid') }), resultSchema]);
+
+export type SpeakOutcome = z.infer<typeof speakOutcomeSchema>;
 
 export type Answer = { text: string } | { optionId: string };
 
@@ -73,9 +87,18 @@ export async function requestNextQuestion(
 export type Submission = {
   operationId: string;
   cardId: string;
-  mode: ReviewableMode;
+  mode: 'spell' | 'translate';
   answer: Answer;
 };
+
+export type SpeakSubmission = {
+  operationId: string;
+  cardId: string;
+  audio: Blob;
+  mimeType: string;
+};
+
+export type SentSubmission = Submission | ({ mode: 'speak' } & SpeakSubmission);
 
 /** `POST /api/review/submit`. */
 export async function requestSubmit(
@@ -86,5 +109,31 @@ export async function requestSubmit(
     method: 'POST',
     body: submission,
   });
+  return data;
+}
+
+function speakFilename(mimeType: string): string {
+  const extension = isAllowedSpeakAudioMime(mimeType)
+    ? extensionForSpeakAudioMime(mimeType)
+    : 'webm';
+  return `answer.${extension}`;
+}
+
+/** `POST /api/review/speak`. */
+export async function submitSpeakAnswer(
+  queryClient: QueryClient,
+  submission: SpeakSubmission,
+): Promise<SpeakOutcome> {
+  const mimeType = submission.mimeType || submission.audio.type || 'audio/webm';
+  const form = new FormData();
+  form.append('operationId', submission.operationId);
+  form.append('cardId', submission.cardId);
+  form.append('audio', new File([submission.audio], speakFilename(mimeType), { type: mimeType }));
+  const { data } = await writeRequest(
+    queryClient,
+    '/api/review/speak',
+    dataBody(speakOutcomeSchema),
+    { method: 'POST', body: form },
+  );
   return data;
 }

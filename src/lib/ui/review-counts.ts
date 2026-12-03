@@ -1,7 +1,7 @@
 'use client';
 
-// The review counts (.docs/design/rules.md, 计数): for Spell and Translate, how many questions are
-// due and how many are new words. The top bar's Vocabulary button shows them added together and
+// The review counts (.docs/design/rules.md, 计数): for Speak, Spell and Translate, how many
+// questions are due and how many are new words. The top bar's Vocabulary button shows them added
 // the Vocabulary screen's mode buttons show each mode's; every change to the vocabulary (saving,
 // replacing, deleting) and every submitted answer asks for them again. A failure shows nothing
 // new and keeps the counts already on screen (.docs/design/screens.md, 错误的显示).
@@ -11,7 +11,7 @@ import { apiRequest, dataBody } from '../api/client.ts';
 
 const modeCounts = z.object({ due: z.number().int(), new: z.number().int() });
 
-const countsSchema = z.object({ spell: modeCounts, translate: modeCounts });
+const countsSchema = z.object({ speak: modeCounts, spell: modeCounts, translate: modeCounts });
 
 export type ModeCounts = z.infer<typeof modeCounts>;
 

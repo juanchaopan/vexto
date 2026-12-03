@@ -44,7 +44,7 @@ const card = (url: URL) => /^\/api\/vocabulary\/[0-9a-f-]{36}$/.test(url.pathnam
 /** The Vocabulary screen as a member opens it, with the top bar complete. */
 async function showVocabulary(
   seeds: readonly ReviewCardSeed[] = DEMO_WORDS,
-  counts = { due: 5, new: 4 },
+  counts = { due: 7, new: 7 },
 ) {
   await withDemoWords(page, account.email, seeds);
   await account.open('/vocabulary');
@@ -56,6 +56,7 @@ async function showVocabulary(
 async function showWords() {
   await showVocabulary();
   await expect(page.getByText('9 words', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Speak, 2 due, 3 new' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Spell, 3 due, 2 new' })).toBeVisible();
 }
 
@@ -105,11 +106,12 @@ test('31, 32 and 33 the New, Ongoing and Archived tabs', async () => {
   await captureScreen(page, '31-vocabulary-new');
 
   await tab('Ongoing').click();
-  await expect(page.getByText('7 words', { exact: true })).toBeVisible();
+  await expect(page.getByText('6 words', { exact: true })).toBeVisible();
   await captureScreen(page, '32-vocabulary-ongoing');
 
   await tab('Archived').click();
-  await expect(page.getByText('No words match.')).toBeVisible();
+  await expect(page.getByText('1 word', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'perspective', exact: true })).toBeVisible();
   await captureScreen(page, '33-vocabulary-archived');
 });
 

@@ -1,11 +1,12 @@
 // The questions of the reviews (.docs/design/interfaces.md, 下一题, and .docs/design/rules.md,
-// Spell and Translate). A Spell question holds the Chinese meaning, the part of speech and every
-// example with the target cut out: the lemma, the accepted forms and the whole examples never
-// leave the server, and the example audio is asked for by IDs only. Every form the card accepts
-// is hidden wherever it stands in an example, also where the stored target ranges missed it; a
-// lookup in the example refuses the same ranges. A Translate question holds the lemma, the part
-// of speech, the examples as they are and the four options in their fixed order, without saying
-// which one is right.
+// Speak, Spell and Translate). A Speak question holds only the Chinese meaning, the part of speech
+// and the ordered example IDs: the lemma, the accepted forms, the example text and the audio URLs
+// never leave the server, and example audio is requested by IDs only. A Spell question holds the
+// Chinese meaning, the part of speech and every example with the target cut out; every form the
+// card accepts is hidden wherever it stands in an example, also where the stored target ranges
+// missed it, and a lookup in the example refuses the same ranges. A Translate question holds the
+// lemma, the part of speech, the examples as they are and the four options in their fixed order,
+// without saying which one is right.
 import type { Executor } from '../../../lib/db/client.ts';
 import { spellHiddenRanges } from '../../lookup/index.ts';
 import { cardExamples, type CardExampleView } from '../../vocabulary/index.ts';
@@ -20,6 +21,12 @@ import {
 
 type QuestionHead = { cardId: string; nextRound: number; pos: string };
 
+export type SpeakQuestion = QuestionHead & {
+  mode: 'speak';
+  meaningZh: string;
+  exampleIds: string[];
+};
+
 export type SpellQuestion = QuestionHead & {
   mode: 'spell';
   meaningZh: string;
@@ -33,7 +40,22 @@ export type TranslateQuestion = QuestionHead & {
   options: { id: string; pos: string; meaningZh: string }[];
 };
 
-export type Question = SpellQuestion | TranslateQuestion;
+export type Question = SpeakQuestion | SpellQuestion | TranslateQuestion;
+
+function speakQuestion(
+  card: QuestionCard,
+  round: number,
+  examples: CardExampleView[],
+): SpeakQuestion {
+  return {
+    cardId: card.id,
+    mode: 'speak',
+    nextRound: round + 1,
+    pos: card.pos,
+    meaningZh: card.meaningZh,
+    exampleIds: examples.map((example) => example.id),
+  };
+}
 
 function hiddenExample(example: CardExampleView, acceptedForms: readonly string[]) {
   const hidden = spellHiddenRanges(example.text, example.targetRanges, acceptedForms);
@@ -93,6 +115,9 @@ export async function questionOf(
     return undefined;
   }
   const examples = await cardExamples(executor, cardId);
+  if (mode === 'speak') {
+    return speakQuestion(card, round, examples);
+  }
   return mode === 'spell'
     ? spellQuestion(card, round, examples)
     : translateQuestion(executor, card, round, examples);

@@ -1,9 +1,11 @@
 'use client';
 
 // Submitting an answer (.docs/design/screens.md, 复习 and 错误的显示). An empty answer is not sent:
-// `Enter your answer.` or `Select an option.` says what is missing. A sent answer gets a new
-// operationId; then:
+// `Hold the button to record your answer.`, `Enter your answer.` or `Select an option.` says what
+// is missing. A sent answer gets a new operationId; then:
 //   - judged: the result row, and the answer stays read-only;
+//   - invalid (Speak): yellow `Couldn't hear a word. Try again.`, progress and counts unchanged,
+//     controls unlocked for re-recording;
 //   - no response: the answer stays read-only with `Not saved. Reconnect to check the result.`,
 //     and Retry sends the same operation again, which tells whether the first one was saved;
 //   - CONFLICT: the question was answered on another device or its card changed, said in the
@@ -19,12 +21,20 @@
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { leavesPage } from '../../../lib/api/access-handling.ts';
 import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
+import { pauseAllAudio } from '../../../lib/ui/audio-focus.ts';
 import { refreshReviewCounts } from '../../../lib/ui/review-counts.ts';
-import { showToast } from '../../../lib/ui/toast.tsx';
+import { dismissToast, showToast } from '../../../lib/ui/toast.tsx';
 import type { ReviewableMode } from '../domain/schedule.ts';
-import { requestSubmit, type Answer, type Question, type Submission } from './review-api.ts';
-import { answerOf, askNext, isLocked, sessionOf } from './review-session.ts';
+import {
+  requestSubmit,
+  submitSpeakAnswer,
+  type Question,
+  type SentSubmission,
+  type SpeakOutcome,
+} from './review-api.ts';
+import { answerOf, askNext, isLocked, sessionOf, type ReviewSession } from './review-session.ts';
 
+export const RECORD_ANSWER = 'Hold the button to record your answer.';
 export const ENTER_ANSWER = 'Enter your answer.';
 export const SELECT_OPTION = 'Select an option.';
 export const SUBMIT_FAILED = "Couldn't save your answer.";
@@ -35,16 +45,63 @@ function progressChanged(queryClient: QueryClient) {
   queryClient.removeQueries({ queryKey: ['vocabulary'] });
 }
 
-function answerOfSession(mode: ReviewableMode, question: Question): Answer | null {
-  const { text, optionId } = sessionOf(mode).getState();
-  if (question.mode === 'spell') {
-    return text.trim() === '' ? null : { text };
+function buildSubmission(
+  state: ReviewSession,
+  question: Question,
+): { submission: SentSubmission } | { missing: string } {
+  if (question.mode === 'speak') {
+    if (!state.recorded) {
+      return { missing: RECORD_ANSWER };
+    }
+    const operationId =
+      state.sent?.mode === 'speak' && state.sent.audio === state.recorded.blob
+        ? state.sent.operationId
+        : crypto.randomUUID();
+    return {
+      submission: {
+        operationId,
+        cardId: question.cardId,
+        mode: 'speak',
+        audio: state.recorded.blob,
+        mimeType: state.recorded.mimeType,
+      },
+    };
   }
-  return optionId === null ? null : { optionId };
+  if (question.mode === 'spell') {
+    if (state.text.trim() === '') {
+      return { missing: ENTER_ANSWER };
+    }
+    return {
+      submission: {
+        operationId: crypto.randomUUID(),
+        cardId: question.cardId,
+        mode: 'spell',
+        answer: { text: state.text },
+      },
+    };
+  }
+  if (state.optionId === null) {
+    return { missing: SELECT_OPTION };
+  }
+  return {
+    submission: {
+      operationId: crypto.randomUUID(),
+      cardId: question.cardId,
+      mode: 'translate',
+      answer: { optionId: state.optionId },
+    },
+  };
+}
+
+function canRetrySubmission(state: ReviewSession, submission: SentSubmission): boolean {
+  if (state.sending || state.recording || isLocked(state)) {
+    return false;
+  }
+  return submission.mode !== 'speak' || state.recorded?.blob === submission.audio;
 }
 
 export type Answering = {
-  /** Sends the answer written or chosen, or says what is missing. */
+  /** Sends the answer written, chosen or recorded, or says what is missing. */
   submit(): void;
   /** Sends the last submit again, as it was. */
   retry(): void;
@@ -53,11 +110,14 @@ export type Answering = {
 export function useAnswering(mode: ReviewableMode, question: Question): Answering {
   const queryClient = useQueryClient();
   const { mutateAsync } = useMutation({
-    mutationFn: (submission: Submission) => requestSubmit(queryClient, submission),
+    mutationFn: (submission: SentSubmission): Promise<SpeakOutcome> =>
+      submission.mode === 'speak'
+        ? submitSpeakAnswer(queryClient, submission)
+        : requestSubmit(queryClient, submission),
   });
   const session = sessionOf(mode);
 
-  const failed = (error: unknown, submission: Submission, again: () => void) => {
+  const failed = (error: unknown, submission: SentSubmission, again: () => void) => {
     if (hasErrorCode(error, 'NO_RESPONSE')) {
       session.setState({ sending: false, outcome: { kind: 'offline' } });
     } else if (hasErrorCode(error, 'CONFLICT')) {
@@ -75,20 +135,42 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
     }
   };
 
-  const send = async (submission: Submission): Promise<void> => {
+  const send = async (submission: SentSubmission): Promise<void> => {
     const visit = session.getState().visit;
     const current = () => session.getState().visit === visit;
-    session.setState({ sending: true, sent: submission, outcome: null, ...answerOf(submission) });
+    dismissToast();
+    pauseAllAudio();
+    session.setState({
+      sending: true,
+      sent: submission,
+      outcome: null,
+      speakError: null,
+      ...answerOf(submission),
+    });
     try {
       const result = await mutateAsync(submission);
+      if (result.result === 'invalid') {
+        if (current()) {
+          session.setState({
+            sending: false,
+            outcome: { kind: 'invalid' },
+            sent: null,
+          });
+        }
+        return;
+      }
       progressChanged(queryClient);
       if (current()) {
-        session.setState({ sending: false, outcome: { kind: 'answered', result } });
+        session.setState({
+          sending: false,
+          outcome: { kind: 'answered', result },
+        });
       }
     } catch (error) {
       if (current()) {
         failed(error, submission, () => {
-          if (current() && !session.getState().sending) {
+          const state = session.getState();
+          if (current() && canRetrySubmission(state, submission)) {
             void send(submission);
           }
         });
@@ -98,19 +180,20 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
 
   return {
     submit() {
-      if (isLocked(session.getState())) {
+      const state = session.getState();
+      if (isLocked(state) || state.recording) {
         return;
       }
-      const answer = answerOfSession(mode, question);
-      if (!answer) {
-        showToast(question.mode === 'spell' ? ENTER_ANSWER : SELECT_OPTION);
+      const prepared = buildSubmission(state, question);
+      if ('missing' in prepared) {
+        showToast(prepared.missing);
         return;
       }
-      void send({ operationId: crypto.randomUUID(), cardId: question.cardId, mode, answer });
+      void send(prepared.submission);
     },
     retry() {
-      const { sent, sending } = session.getState();
-      if (sent && !sending) {
+      const { sent, sending, recording } = session.getState();
+      if (sent && !sending && !recording) {
         void send(sent);
       }
     },

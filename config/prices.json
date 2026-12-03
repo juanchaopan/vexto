@@ -1,5 +1,5 @@
 {
-  "version": "2026-11-23",
+  "version": "2026-12-02",
   "prices": [
     {
       "provider": "openai",
@@ -10,6 +10,15 @@
       "source": "https://developers.openai.com/api/docs/pricing",
       "checkedOn": "2026-11-23",
       "note": "Standard tier, short context. Cached input costs less; every input token is counted at the full input price, so the estimate is an upper bound."
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-transcribe",
+      "unit": "audio-minutes",
+      "usdPerAudioMinute": "0.0045",
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "checkedOn": "2026-12-02",
+      "note": "Audio transcription billed by audio duration reported by the API; unknown duration leaves cost unset."
     },
     {
       "provider": "supertonic",

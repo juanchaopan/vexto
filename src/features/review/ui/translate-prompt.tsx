@@ -22,7 +22,11 @@ import { SelectWordsButton } from './select-words-button.tsx';
 /** The option a wrong answer chose, or null. */
 function wrongChoice(session: ReviewSession): string | null {
   const { outcome, sent } = session;
-  if (outcome?.kind !== 'answered' || outcome.result.result !== 'incorrect' || !sent) {
+  if (
+    outcome?.kind !== 'answered' ||
+    outcome.result.result !== 'incorrect' ||
+    sent?.mode !== 'translate'
+  ) {
     return null;
   }
   return 'optionId' in sent.answer ? sent.answer.optionId : null;

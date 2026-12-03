@@ -27,9 +27,9 @@ Cache-Control: no-store
 
 ### 请求和响应
 
-- 路径都在 `/api/` 下；请求和响应都是 JSON，输入用 Zod 校验，多余的字段算无效输入。响应都带 `Cache-Control: no-store`。
+- 路径都在 `/api/` 下；响应都是 JSON，除 `POST /api/review/speak` 接收 `multipart/form-data` 外，请求正文都是 JSON；输入用 Zod 校验，多余的字段算无效输入。响应都带 `Cache-Control: no-store`。
 - 时间是 ISO 8601 的 UTC 时间。文字位置是 UTF-16 的左闭右开区间 `[start, end)`。
-- 资源 ID 都是 UUID。路径里的 ID 不是 UUID 时返回 404 `NOT_FOUND`，和资源不存在一样；请求正文里的 ID 不是 UUID 时返回 422。
+- 资源 ID 都是 UUID。路径里的 ID 不是 UUID 时返回 404 `NOT_FOUND`，和资源不存在一样；请求正文或表单里的 ID 不是 UUID 时返回 422。
 - 成功的状态：读取和更新 200，新建 201，删除 204（没有正文）。成功的正文是 `{ "data": ..., "meta": ... }`，`meta` 只在列表里出现：`{ "nextCursor": "...", "totalCount": 23 }`，`nextCursor` 为空表示已经到底。
 - 列表用不透明的游标分批，每批固定 20 条，不能改。
 
@@ -39,7 +39,7 @@ Cache-Control: no-store
 
 ### 写操作的 operationId
 
-这些写操作在请求正文里带客户端生成的 `operationId`（UUID），`DELETE` 也放在正文里：发起查词、两种刷新例句、保存、替换、删除、批量删除、提交答案。同一个 `operationId` 和同样的请求再来一次，返回第一次的状态和正文；请求不同返回 409 `OPERATION_MISMATCH`。回执保留 24 小时，规则见 `rules.md`。没有查询操作状态的接口。
+这些写操作在请求里带客户端生成的 `operationId`（UUID），`DELETE` 也放在正文里：发起查词、两种刷新例句、保存、替换、删除、批量删除、提交答案（含 Speak 语音提交）。同一个 `operationId` 和同样的请求再来一次，返回第一次的状态和正文；请求不同返回 409 `OPERATION_MISMATCH`。Speak 判为 `invalid` 时不写回执。回执保留 24 小时，规则见 `rules.md`。没有查询操作状态的接口。
 
 记录访问和确认条款本身可以重复，不带 `operationId`。
 
@@ -64,20 +64,20 @@ Cache-Control: no-store
 - `requestId` 和日志里的请求对应。
 - `details` 只在下表写了的代码里出现。
 
-| 状态 | 代码                 | 什么时候                                                                                                | `retryable` |
-| ---- | -------------------- | ------------------------------------------------------------------------------------------------------- | ----------- |
-| 401  | `UNAUTHENTICATED`    | 没登录或会话过期                                                                                        | 否          |
-| 403  | `NOT_A_MEMBER`       | 不在名单里或已被取消                                                                                    | 否          |
-| 403  | `TERMS_REQUIRED`     | 没确认当前版本的条款                                                                                    | 否          |
-| 404  | `NOT_FOUND`          | 资源不存在、不属于当前用户，或文章还没准备好、已被淘汰                                                  | 否          |
-| 409  | `CONFLICT`           | 资源在别处被改动或删除、复习题还没到期或已完成、确认的条款版本不是当前版本                              | 否          |
-| 409  | `OPERATION_MISMATCH` | 同一个 `operationId` 对应了不同的请求                                                                   | 否          |
-| 409  | `DUPLICATE_WORD`     | 保存时已有同一个意思的词卡；`details.savedCard` 是 `{ id, lemma, pos, meaningZh, examples, updatedAt }` | 否          |
-| 409  | `SELECTION_CHANGED`  | 批量删除时所选的词有的已经不存在；`details.missingIds` 列出它们                                         | 否          |
-| 422  | `INVALID_INPUT`      | 输入格式或含义无效，例如参数不在取值范围、选区为空或超过 8 个词或 80 个字符                             | 否          |
-| 422  | `HIDDEN_RANGE`       | 查词的选区和 Spell 题挖空的目标词重叠                                                                   | 否          |
-| 500  | `INTERNAL`           | 没有预料到的错误                                                                                        | 是          |
-| 503  | `UNAVAILABLE`        | AI、朗读服务或对象存储不可用、超时，或 AI 的输出重做后仍不合格                                          | 是          |
+| 状态 | 代码                 | 什么时候                                                                                                       | `retryable` |
+| ---- | -------------------- | -------------------------------------------------------------------------------------------------------------- | ----------- |
+| 401  | `UNAUTHENTICATED`    | 没登录或会话过期                                                                                               | 否          |
+| 403  | `NOT_A_MEMBER`       | 不在名单里或已被取消                                                                                           | 否          |
+| 403  | `TERMS_REQUIRED`     | 没确认当前版本的条款                                                                                           | 否          |
+| 404  | `NOT_FOUND`          | 资源不存在、不属于当前用户，或文章还没准备好、已被淘汰                                                         | 否          |
+| 409  | `CONFLICT`           | 资源在别处被改动或删除、复习题还没到期或已完成、确认的条款版本不是当前版本                                     | 否          |
+| 409  | `OPERATION_MISMATCH` | 同一个 `operationId` 对应了不同的请求                                                                          | 否          |
+| 409  | `DUPLICATE_WORD`     | 保存时已有同一个意思的词卡；`details.savedCard` 是 `{ id, lemma, pos, meaningZh, examples, updatedAt }`        | 否          |
+| 409  | `SELECTION_CHANGED`  | 批量删除时所选的词有的已经不存在；`details.missingIds` 列出它们                                                | 否          |
+| 422  | `INVALID_INPUT`      | 输入格式或含义无效，例如参数不在取值范围、选区为空或超过 8 个词或 80 个字符、录音为空/超 1 MB/不在 MIME 白名单 | 否          |
+| 422  | `HIDDEN_RANGE`       | 查词的选区和 Spell 题挖空的目标词重叠                                                                          | 否          |
+| 500  | `INTERNAL`           | 没有预料到的错误                                                                                               | 是          |
+| 503  | `UNAVAILABLE`        | AI、语音转写、朗读服务或对象存储不可用、超时，或 AI 的输出重做后仍不合格                                       | 是          |
 
 下面每个接口的“错误”一栏只列 401、403 以外的代码；500 每个接口都可能有。
 
@@ -161,13 +161,13 @@ Cache-Control: no-store
 | 响应 | 200 `{ url, expiresAt, durationMs }`；`url` 是 10 分钟有效的预签名地址，支持 Range 请求 |
 | 错误 | 404、422、503 `UNAVAILABLE`（朗读服务或存储不可用、超时，或者音频在合成期间被淘汰）     |
 
-| `kind`           | 其他字段                | 播放什么                     |
-| ---------------- | ----------------------- | ---------------------------- |
-| `article`        | `articleId`             | 整篇文章                     |
-| `lookup-word`    | `lookupId`              | 查词结果的词条               |
-| `lookup-example` | `lookupId`、`exampleId` | 查词结果的一条例句           |
-| `card-word`      | `cardId`                | 词卡的词条                   |
-| `card-example`   | `cardId`、`exampleId`   | 词卡的一条例句，Spell 题也用 |
+| `kind`           | 其他字段                | 播放什么                              |
+| ---------------- | ----------------------- | ------------------------------------- |
+| `article`        | `articleId`             | 整篇文章                              |
+| `lookup-word`    | `lookupId`              | 查词结果的词条                        |
+| `lookup-example` | `lookupId`、`exampleId` | 查词结果的一条例句                    |
+| `card-word`      | `cardId`                | 词卡的词条                            |
+| `card-example`   | `cardId`、`exampleId`   | 词卡的一条例句，Speak 和 Spell 题也用 |
 
 - 文章音频总是已经存在。
 - 单词和例句的音频没有 `ready` 的行时，服务端按 `rules.md` 的步骤建 `pending` 的行、同步调用 `vexto-tts`，记录音频和用量后再返回；客户端在读音按钮上显示转圈。
@@ -274,24 +274,25 @@ Cache-Control: no-store
 
 ### 计数
 
-| 项   | 内容                                                                  |
-| ---- | --------------------------------------------------------------------- |
-| 路径 | `GET /api/review/counts`                                              |
-| 响应 | 200 `{ spell: { due, new }, translate: { due, new } }`；#3 不含 Speak |
+| 项   | 内容                                                                        |
+| ---- | --------------------------------------------------------------------------- |
+| 路径 | `GET /api/review/counts`                                                    |
+| 响应 | 200 `{ speak: { due, new }, spell: { due, new }, translate: { due, new } }` |
 
 ### 下一题
 
 | 项   | 内容                                                                                                                                                                                                                                             |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 路径 | `GET /api/review/next?mode=spell` 或 `mode=translate`                                                                                                                                                                                            |
+| 路径 | `GET /api/review/next?mode=speak`、`mode=spell` 或 `mode=translate`                                                                                                                                                                              |
 | 响应 | 200 `{ question, nextDueAt }`；有题时 `question` 是题面，`nextDueAt` 为空；没有题时 `question` 为空，`nextDueAt` 是这种模式下一次到期的时间，没有以后到期的题时也为空                                                                            |
-| 题面 | Spell：`{ cardId, mode, nextRound, pos, meaningZh, examples }`，`examples` 每项 `{ id, segments }`，`segments` 是文字段 `{ start, text }`（`start` 是在完整例句里的位置）和挖空 `{ gap: true }` 的序列；不含词条、可接受词形、完整例句和音频地址 |
+| 题面 | Speak：`{ cardId, mode, nextRound, pos, meaningZh, exampleIds }`，`exampleIds` 是按位置排的例句 ID 数组；不含词条、可接受词形、例句正文和音频地址；例句音频按 `card-example` 通过 `POST /api/media/playback` 取得                                |
+|      | Spell：`{ cardId, mode, nextRound, pos, meaningZh, examples }`，`examples` 每项 `{ id, segments }`，`segments` 是文字段 `{ start, text }`（`start` 是在完整例句里的位置）和挖空 `{ gap: true }` 的序列；不含词条、可接受词形、完整例句和音频地址 |
 |      | Translate：`{ cardId, mode, nextRound, lemma, pos, examples, options }`，`examples` 每项 `{ id, text }`，`options` 每项 `{ id, pos, meaningZh }`；不含正确选项                                                                                   |
-| 错误 | 422（`mode` 不是 `spell` 或 `translate`，或者带了别的参数）                                                                                                                                                                                      |
+| 错误 | 422（`mode` 不是 `speak`、`spell` 或 `translate`，或者带了别的参数）                                                                                                                                                                             |
 
 只读，不改任何数据。
 
-### 提交答案
+### 提交答案（Spell 和 Translate）
 
 | 项   | 内容                                                                                                                                                                                                                   |
 | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -299,6 +300,17 @@ Cache-Control: no-store
 | 请求 | `{ operationId, cardId, mode, answer }`；Spell 的 `answer` 是 `{ text }`（1–80 字符，不能全是空白），Translate 的是 `{ optionId }`（UUID）                                                                             |
 | 响应 | 200 `{ result, answer, round, dueAt }`；`result` 是 `correct` 或 `incorrect`；`answer` 是可以公开的正确答案（Spell 是词条，Translate 是正确选项的中文）                                                                |
 | 错误 | 404（词卡不存在或不属于当前用户）、409 `CONFLICT`（还没到期、已完成、被另一台设备先答了，或者选项不在这张卡现有的选项里：出题后词卡被替换过）、422（正文无效：答案为空、太长，`optionId` 不是 UUID，模式和答案对不上） |
+
+### 提交 Speak 录音
+
+| 项   | 内容                                                                                                                                                                                                                                                                               |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 路径 | `POST /api/review/speak`                                                                                                                                                                                                                                                           |
+| 请求 | `multipart/form-data`，只能包含三个字段：`operationId`（UUID）、`cardId`（UUID）、`audio`（非空文件，大小不超过 1 MB，主 MIME 类型在 `audio/webm`、`audio/mp4`、`audio/m4a`、`audio/mpeg`、`audio/wav`、`audio/ogg` 白名单内，忽略 `;codecs=...` 参数）                            |
+| 响应 | 200：判为有效时 `{ result: 'correct' \| 'incorrect', answer, round, dueAt }`（`answer` 是词条，和 Spell 相同）；判为无效录音时 `{ result: 'invalid' }`（复习进度不变，不写去重回执）                                                                                               |
+| 错误 | 404（词卡不存在或不属于当前用户）、409 `CONFLICT`（还没到期、已完成或被另一台设备先答了）、409 `OPERATION_MISMATCH`、422 `INVALID_INPUT`（字段缺失/多余、ID 不是 UUID、音频为空、超过 1 MB 或 MIME 不在白名单）、503 `UNAVAILABLE`（转写或同音词判定不可用、超时或重做后仍不合格） |
+
+原始录音只在请求内存中流转，判定完成后立即丢弃，不落盘、不入库、不传对象存储。
 
 ## 朗读服务 vexto-tts
 
@@ -329,4 +341,4 @@ Cloud Run 任务（Job），一次只运行 1 个任务实例，并行度为 1�
 | 输出   | `articles`、`article_sentences`、`seen_items`、`feed_cursors`、`job_leases`、`synthesis_cpu_months`、`audio_assets`、`usage_records` 的行；存储桶里的 MP3；Cloud Logging 的日志（不含文章正文） |
 | 退出码 | 0：正常结束，包括没拿到租约、合成预算用完、单篇文章或单个订阅源失败；非 0：这次执行本身失败，例如配置校验不通过、连不上数据库或存储桶、没有预料到的异常                                         |
 
-Last changed: #3 (2026-11-23)
+Last changed: #5 (2026-12-02)

@@ -1,6 +1,6 @@
 // The frame of the application's screens (.docs/design/screens.md, 顶栏): the Vocabulary button
-// carries the due and new reviews of Spell and Translate added together, shows no dots for 0, and
-// shows the counts it had when they cannot be read again.
+// carries the due and new reviews of Speak, Spell and Translate added together, shows no dots for
+// 0, and shows the counts it had when they cannot be read again.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,10 +31,15 @@ afterEach(() => {
   cleanup();
 });
 
-const countsBody = (spell: [number, number], translate: [number, number]) =>
+const countsBody = (
+  speak: [number, number],
+  spell: [number, number],
+  translate: [number, number],
+) =>
   new Response(
     JSON.stringify({
       data: {
+        speak: { due: speak[0], new: speak[1] },
         spell: { due: spell[0], new: spell[1] },
         translate: { due: translate[0], new: translate[1] },
       },
@@ -55,22 +60,21 @@ function renderShell() {
 }
 
 describe('the frame', () => {
-  it('adds the counts of Spell and Translate on the Vocabulary button', async () => {
-    fetchMock.mockResolvedValueOnce(countsBody([3, 2], [2, 2]));
+  it('adds the counts of Speak, Spell and Translate on the Vocabulary button', async () => {
+    fetchMock.mockResolvedValueOnce(countsBody([2, 3], [3, 2], [2, 2]));
 
     renderShell();
 
     const vocabulary = await screen.findByRole('link', {
-      name: 'Vocabulary, 5 due reviews, 4 new reviews',
+      name: 'Vocabulary, 7 due reviews, 7 new reviews',
     });
     expect(vocabulary).toHaveAttribute('aria-current', 'page');
-    expect(screen.getByText('5')).toBeVisible();
-    expect(screen.getByText('4')).toBeVisible();
+    expect(screen.getAllByText('7')).toHaveLength(2);
     expect(screen.getByText('Screen')).toBeVisible();
   });
 
   it('draws no dot for a count of 0 and keeps the counts when reading them again fails', async () => {
-    fetchMock.mockResolvedValueOnce(countsBody([0, 1], [0, 0]));
+    fetchMock.mockResolvedValueOnce(countsBody([0, 0], [0, 1], [0, 0]));
     const queryClient = renderShell();
     await screen.findByRole('link', { name: 'Vocabulary, 0 due reviews, 1 new reviews' });
     expect(screen.queryByText('0')).toBeNull();

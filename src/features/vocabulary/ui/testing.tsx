@@ -85,12 +85,17 @@ export function standIn(
   const sent: SentRequest[] = [];
   fetchMock.mockImplementation(async (input, init) => {
     const url = new URL(String(input), window.location.href);
-    const text = typeof init?.body === 'string' ? init.body : undefined;
+    const body =
+      typeof init?.body === 'string'
+        ? (JSON.parse(init.body) as unknown)
+        : init?.body instanceof FormData
+          ? init.body
+          : undefined;
     const request: SentRequest = {
       method: init?.method ?? 'GET',
       path: url.pathname,
       params: url.searchParams,
-      body: text ? (JSON.parse(text) as unknown) : undefined,
+      body,
     };
     sent.push(request);
     for (const route of routes) {
@@ -100,7 +105,13 @@ export function standIn(
       }
     }
     if (request.path === '/api/review/counts') {
-      return json(200, { data: { spell: { due: 3, new: 2 }, translate: { due: 2, new: 2 } } });
+      return json(200, {
+        data: {
+          speak: { due: 2, new: 3 },
+          spell: { due: 3, new: 2 },
+          translate: { due: 2, new: 2 },
+        },
+      });
     }
     return json(500, errorBody('INTERNAL', true));
   });

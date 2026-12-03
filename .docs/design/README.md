@@ -48,10 +48,10 @@
 | `screens/27-lookup-nested.png`                | 查词浮窗       | 嵌套的两层浮窗                                                                    |
 | `screens/28-save-saved.png`                   | 保存           | 保存成功：加号变成对勾，Saved to Vocabulary.                                      |
 | `screens/29-save-replace.png`                 | 保存           | 替换对话框：Replace saved word?，左右对比                                         |
-| `screens/30-vocabulary.png`                   | Vocabulary     | All 标签：模式按钮和数字、Speak 写 Coming soon、默认按词 A–Z                      |
+| `screens/30-vocabulary.png`                   | Vocabulary     | All 标签：三个模式按钮（含 Speak）和数字、顶栏三模式合计数字、默认按词 A–Z        |
 | `screens/31-vocabulary-new.png`               | Vocabulary     | New 标签                                                                          |
 | `screens/32-vocabulary-ongoing.png`           | Vocabulary     | Ongoing 标签                                                                      |
-| `screens/33-vocabulary-archived.png`          | Vocabulary     | Archived 标签，为空：No words match.                                              |
+| `screens/33-vocabulary-archived.png`          | Vocabulary     | Archived 标签：三种模式都完成的归档词卡                                           |
 | `screens/34-vocabulary-search.png`            | Vocabulary     | 搜索 adjective（按词性）                                                          |
 | `screens/35-vocabulary-swipe-half.png`        | Vocabulary     | 左滑删除的中间帧：卡片左移 40 像素                                                |
 | `screens/36-vocabulary-swipe-open.png`        | Vocabulary     | 左滑打开：露出 80 像素的 Delete                                                   |
@@ -91,12 +91,20 @@
 | `screens/70-card-detail-load-failed.png`      | 词卡详情       | 词卡加载失败：保留关闭按钮，Couldn't load this word. 和 Retry                     |
 | `screens/71-review-load-failed.png`           | 复习           | 题面加载失败：保留模式名和关闭按钮，Couldn't load the next review. 和 Retry       |
 | `screens/72-review-submit-failed.png`         | Spell 复习     | 提交失败（不是断网）：答案保留可改，短提示 Couldn't save your answer. 和 Retry    |
+| `screens/73-review-speak.png`                 | Speak 复习     | 初始题面：中文、词性、Play example 与 1 / 2 切换、Hold to speak、Round 3、Submit  |
+| `screens/74-review-speak-recording.png`       | Speak 复习     | 按住录音中：红色边框与脉冲红点、Recording… 0:02，播放和 Submit 禁用               |
+| `screens/75-review-speak-recorded.png`        | Speak 复习     | 录完待提交：Hold to re-record、Recorded · 1.8s 与 Play recording                  |
+| `screens/76-review-speak-correct.png`         | Speak 复习     | 答对：Correct · Next review in 4 days，顶栏到期数减 1，底部 Next                  |
+| `screens/77-review-speak-wrong.png`           | Speak 复习     | 答错：resilient · Try again in 10 mins，顶栏到期数减 1，底部 Next                 |
+| `screens/78-review-speak-invalid.png`         | Speak 复习     | 无效录音：黄色结果行 Couldn't hear a word. Try again.，可重录，进度和数字不变     |
+| `screens/79-review-speak-mic-denied.png`      | Speak 复习     | 麦克风权限不足：内联提示 Microphone access is needed for Speak review.            |
+| `screens/80-review-speak-offline.png`         | Speak 复习     | 断网提交：红底结果行 Not saved. Reconnect to check the result.，底部 Retry        |
 
 ## 原型
 
-原型的源码在分支 `scratch/3-reading-and-review` 的 `prototype/` 目录里，这个分支不合并：
+原型的源码在分支 `scratch/5-speak-review` 的 `prototype/` 目录里（从 `scratch/3-reading-and-review` 演进），这个分支不合并：
 
-- `prototype/vexto-phone.html`：单文件原型，浏览器直接打开就能像在手机上一样点按（左滑、长按、横滑例句要用触摸输入，浏览器开发者工具的手机模拟即可）。地址后面加 `#状态名` 直接进入某个状态，例如 `vexto-phone.html#lookup-nested`；脚本里 `window.vexto.presets` 列出全部状态，`window.vexto.show('状态名')` 切换。
+- `prototype/vexto-phone.html`：单文件原型，浏览器直接打开就能像在手机上一样点按（左滑、长按、横滑例句要用触摸输入，浏览器开发者工具的手机模拟即可）。地址后面加 `#状态名` 直接进入某个状态，例如 `vexto-phone.html#review-speak`；脚本里 `window.vexto.presets` 列出全部状态，`window.vexto.show('状态名')` 切换。
 - `prototype/render.mjs`：把每个状态渲染成 `prototype/screens/` 里的 PNG。
 
 原型里的许可证全文取自 `supertone-oss-archive/supertonic-3@aafc6e32416a594460b32413efc49d7fe4ce6d46` 的 LICENSE。
@@ -110,4 +118,4 @@ node prototype/render.mjs --only reader,lookup    # 只渲染列出的状态
 
 当前目录没有装依赖时，用环境变量 `PLAYWRIGHT_DIR` 指向一个 `node_modules` 里有 `playwright` 的目录。脚本同时检查每个状态里可见的按钮、链接和输入框是否至少 44×44 CSS 像素，有不达标的或页面报错时退出码为 1。渲染好的截图复制到这里的 `screens/`。
 
-Last changed: #3 (2026-11-22)
+Last changed: #5 (2026-12-02)

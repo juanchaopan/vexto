@@ -37,6 +37,26 @@ export type DoubleAnswer =
   | { status: number }
   | { delayMs: number; then?: DoubleAnswer };
 
+export type TranscriptionRequest = {
+  model: string;
+  language: string | null;
+  responseFormat: string | null;
+  fileName: string;
+  fileType: string;
+  byteLength: number;
+};
+
+/** What the transcription double answers with: transcript, HTTP error, or a wait first. */
+export type TranscriptionAnswer =
+  | {
+      text: string;
+      languages?: readonly (string | { code: string })[];
+      /** Duration in seconds; omit for 1.5 s, pass null to omit usage (unknown duration). */
+      seconds?: number | null;
+    }
+  | { status: number }
+  | { delayMs: number; then?: TranscriptionAnswer };
+
 /** A default answer of a task, made from the data its request sent. */
 export type DefaultAnswer = (data: Record<string, unknown>) => unknown;
 
@@ -112,9 +132,61 @@ export type OpenAiDoubleOptions = {
   defaults?: Record<string, DefaultAnswer>;
 };
 
+const DEFAULT_TRANSCRIPTION: TranscriptionAnswer = {
+  text: 'resilient',
+  languages: [{ code: 'en' }],
+  seconds: 1.5,
+};
+
+function transcriptionBody(answer: Extract<TranscriptionAnswer, { text: string }>) {
+  const seconds = answer.seconds === undefined ? 1.5 : answer.seconds;
+  return {
+    text: answer.text,
+    ...(answer.languages !== undefined
+      ? {
+          languages: answer.languages.map((lang) =>
+            typeof lang === 'string' ? { code: lang } : lang,
+          ),
+        }
+      : {}),
+    ...(seconds !== null ? { usage: { type: 'duration', seconds } } : {}),
+  };
+}
+
+async function readTranscriptionRequest(request: Request): Promise<TranscriptionRequest> {
+  const form = await request.formData();
+  const file = form.get('file');
+  return {
+    model: String(form.get('model') ?? ''),
+    language: form.get('language') === null ? null : String(form.get('language')),
+    responseFormat:
+      form.get('response_format') === null ? null : String(form.get('response_format')),
+    fileName: file instanceof File ? file.name : '',
+    fileType: file instanceof File ? file.type : '',
+    byteLength: file instanceof File ? file.size : 0,
+  };
+}
+
+async function respondTranscription(answer: TranscriptionAnswer): Promise<Response> {
+  if ('delayMs' in answer) {
+    await delay(answer.delayMs);
+    return respondTranscription(answer.then ?? DEFAULT_TRANSCRIPTION);
+  }
+  const headers = { 'x-request-id': `req_${randomUUID()}` };
+  if ('status' in answer) {
+    return HttpResponse.json(
+      { error: { message: 'The test double refused.', type: 'test_error' } },
+      { status: answer.status, headers },
+    );
+  }
+  return HttpResponse.json(transcriptionBody(answer), { headers });
+}
+
 export function openAiDouble({ defaults = {} }: OpenAiDoubleOptions = {}) {
   const requests: ResponsesRequest[] = [];
   const queued: DoubleAnswer[] = [];
+  const transcriptionRequests: TranscriptionRequest[] = [];
+  const queuedTranscriptions: TranscriptionAnswer[] = [];
   const answers = { ...lookupAnswers, ...defaults };
 
   /** The answer the double makes from the request itself. */
@@ -144,18 +216,29 @@ export function openAiDouble({ defaults = {} }: OpenAiDoubleOptions = {}) {
       requests.push(body);
       return respond(body, queued.shift() ?? { output: defaultOutput(body) });
     }),
+    http.post(`${TEST_OPENAI_BASE_URL}/audio/transcriptions`, async ({ request }) => {
+      transcriptionRequests.push(await readTranscriptionRequest(request));
+      return respondTranscription(queuedTranscriptions.shift() ?? DEFAULT_TRANSCRIPTION);
+    }),
   );
   return {
     server,
     requests,
-    /** Answers the next calls with these, in order; later calls get the default answer. */
+    transcriptionRequests,
+    /** Answers the next Responses API calls with these, in order; later calls get the default. */
     answerNext(...answers: DoubleAnswer[]) {
       queued.push(...answers);
+    },
+    /** Answers the next transcription calls with these, in order; later calls get the default. */
+    answerNextTranscription(...answers: TranscriptionAnswer[]) {
+      queuedTranscriptions.push(...answers);
     },
     /** Forgets the requests and the queued answers. */
     reset() {
       requests.length = 0;
       queued.length = 0;
+      transcriptionRequests.length = 0;
+      queuedTranscriptions.length = 0;
     },
   };
 }

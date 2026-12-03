@@ -7,8 +7,8 @@
 // already, and a second answer is refused. A card is archived once all three modes are complete;
 // the vocabulary derives that from the progress, so answering writes nothing else.
 
-/** The modes that have reviews in this version; Speak keeps its progress but asks nothing. */
-export const REVIEWABLE_MODES = ['spell', 'translate'] as const;
+/** The three review modes, each with its own round and due time. */
+export const REVIEWABLE_MODES = ['speak', 'spell', 'translate'] as const;
 
 export type ReviewableMode = (typeof REVIEWABLE_MODES)[number];
 

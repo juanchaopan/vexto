@@ -79,7 +79,7 @@ export function listBody<T extends z.ZodType>(item: T) {
 
 export type ApiRequestInit = {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-  /** Sent as JSON. */
+  /** Sent as JSON, or directly as multipart/form-data when a FormData instance. */
   body?: unknown;
   signal?: AbortSignal;
 };
@@ -112,13 +112,25 @@ function parseJson(text: string): unknown {
   }
 }
 
+function requestPayload(body: unknown): {
+  headers: Record<string, string> | undefined;
+  body: BodyInit | undefined;
+} {
+  if (body === undefined) {
+    return { headers: undefined, body: undefined };
+  }
+  if (typeof FormData !== 'undefined' && body instanceof FormData) {
+    return { headers: undefined, body };
+  }
+  return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}
+
 async function send(path: string, init: ApiRequestInit) {
-  const hasBody = init.body !== undefined;
+  const payload = requestPayload(init.body);
   try {
     const response = await fetch(path, {
       method: init.method ?? 'GET',
-      headers: hasBody ? { 'Content-Type': 'application/json' } : undefined,
-      body: hasBody ? JSON.stringify(init.body) : undefined,
+      ...payload,
       signal: init.signal,
       cache: 'no-store',
       credentials: 'same-origin',

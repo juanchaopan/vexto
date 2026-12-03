@@ -1,17 +1,23 @@
 'use client';
 
 // The state of a review while it shows (.docs/design/screens.md, 复习): which question this visit
-// asks, the example shown, the answer being written or chosen, the submit on its way and how the
-// answer came out. Each mode has a session of its own. The screen may be kept while hidden and
-// shown again, so a session begins each time its screen shows and asks for a new question then;
-// pressing Next asks for the next one the same way. Changing the example keeps the answer.
+// asks, the example shown, the answer being written, chosen or recorded, the submit on its way
+// and how the answer came out. Each mode has a session of its own. The screen may be kept while
+// hidden and shown again, so a session begins each time its screen shows and asks for a new
+// question then; pressing Next asks for the next one the same way. Changing the example keeps the
+// answer or recording. Speak clips stay only in memory and have their object URLs revoked when
+// replaced or when the question or screen ends.
 import { createStore, useStore, type StoreApi } from 'zustand';
+import { dismissToast } from '../../../lib/ui/toast.tsx';
 import type { ReviewableMode } from '../domain/schedule.ts';
-import type { Submission, SubmitResult } from './review-api.ts';
+import type { SentSubmission, SubmitResult } from './review-api.ts';
+import { revokeClip, type RecordedClip } from './speak-recorder.ts';
 
 /** How a submitted answer came out, as the result row shows it. */
 export type Outcome =
   | { kind: 'answered'; result: SubmitResult }
+  /** Speak server judged the recording as containing no recognizable word. */
+  | { kind: 'invalid' }
   /** The question was answered on another device, or its card changed meanwhile. */
   | { kind: 'changed' }
   /** No response: whether the answer was saved is unknown until it is sent again. */
@@ -25,9 +31,12 @@ export type ReviewSession = {
   exampleIndex: number;
   text: string;
   optionId: string | null;
+  recording: boolean;
+  recorded: RecordedClip | null;
+  speakError: string | null;
   sending: boolean;
   /** The last submit sent, which Retry sends again as it is. */
-  sent: Submission | null;
+  sent: SentSubmission | null;
   outcome: Outcome | null;
 };
 
@@ -35,6 +44,9 @@ const unanswered = {
   exampleIndex: 0,
   text: '',
   optionId: null,
+  recording: false,
+  recorded: null,
+  speakError: null,
   sending: false,
   sent: null,
   outcome: null,
@@ -45,6 +57,7 @@ function newSession(): StoreApi<ReviewSession> {
 }
 
 const sessions: Record<ReviewableMode, StoreApi<ReviewSession>> = {
+  speak: newSession(),
   spell: newSession(),
   translate: newSession(),
 };
@@ -59,6 +72,7 @@ export function useSession<T>(mode: ReviewableMode, select: (session: ReviewSess
 
 /** The screen shows: a new question is asked. */
 export function beginReview(mode: ReviewableMode): void {
+  revokeClip(sessions[mode].getState().recorded);
   sessions[mode].setState((session) => ({
     active: true,
     visit: session.visit + 1,
@@ -68,11 +82,18 @@ export function beginReview(mode: ReviewableMode): void {
 
 /** The screen is hidden or gone. */
 export function leaveReview(mode: ReviewableMode): void {
-  sessions[mode].setState({ active: false });
+  revokeClip(sessions[mode].getState().recorded);
+  sessions[mode].setState({
+    active: false,
+    recording: false,
+    recorded: null,
+    speakError: null,
+  });
 }
 
 /** Asks for the next question. */
 export function askNext(mode: ReviewableMode): void {
+  revokeClip(sessions[mode].getState().recorded);
   sessions[mode].setState((session) => ({ visit: session.visit + 1, ...unanswered }));
 }
 
@@ -88,13 +109,55 @@ export function chooseOption(mode: ReviewableMode, optionId: string): void {
   sessions[mode].setState({ optionId });
 }
 
-/** Whether the answer can no longer be changed: on its way, or its outcome is known. */
+/** Clears a prior Speak error or invalid banner when the person presses Hold to record. */
+export function prepareSpeakRecording(): void {
+  const { outcome } = sessions.speak.getState();
+  sessions.speak.setState({
+    speakError: null,
+    ...(outcome?.kind === 'invalid' ? { outcome: null } : {}),
+  });
+}
+
+/** Marks Speak recording active. */
+export function enterSpeakRecording(): void {
+  sessions.speak.setState({ recording: true, speakError: null });
+}
+
+/** Stores a new validated Speak recording, revoking any previous clip and clearing prior submit state. */
+export function acceptSpeakClip(clip: RecordedClip): void {
+  const previous = sessions.speak.getState().recorded;
+  if (previous && previous.objectUrl !== clip.objectUrl) {
+    revokeClip(previous);
+  }
+  dismissToast();
+  sessions.speak.setState({
+    recording: false,
+    recorded: clip,
+    sent: null,
+    speakError: null,
+  });
+}
+
+/** Ends Speak recording with an inline error, keeping any prior clip. */
+export function failSpeakRecording(message: string): void {
+  sessions.speak.setState({ recording: false, speakError: message });
+}
+
+/** Ends Speak recording and clears any inline error without replacing any prior clip. */
+export function stopSpeakRecording(): void {
+  sessions.speak.setState({ recording: false, speakError: null });
+}
+
+/** Whether the answer can no longer be changed: on its way, or its final/offline outcome is set. */
 export function isLocked(session: Pick<ReviewSession, 'sending' | 'outcome'>): boolean {
-  return session.sending || session.outcome !== null;
+  return session.sending || (session.outcome !== null && session.outcome.kind !== 'invalid');
 }
 
 /** Puts back the answer a submit sent, so Retry shows what it sends again. */
-export function answerOf(submission: Submission): Partial<ReviewSession> {
+export function answerOf(submission: SentSubmission): Partial<ReviewSession> {
+  if (submission.mode === 'speak') {
+    return {};
+  }
   return 'text' in submission.answer
     ? { text: submission.answer.text }
     : { optionId: submission.answer.optionId };

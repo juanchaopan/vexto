@@ -3,7 +3,13 @@
 // as the vocabulary tests' standIn(). Only test files import this module.
 import { useReviewCounts } from '../../../lib/ui/review-counts.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
-import type { SpellQuestion, SubmitResult, TranslateQuestion } from './review-api.ts';
+import type {
+  Question,
+  SpeakQuestion,
+  SpellQuestion,
+  SubmitResult,
+  TranslateQuestion,
+} from './review-api.ts';
 import { ReviewScreen } from './review-screen.tsx';
 
 export const MEANING = '有适应力的；能迅速恢复的';
@@ -19,6 +25,19 @@ const answerJson = (status: number, body: unknown) =>
     status,
     headers: { 'Content-Type': 'application/json' },
   });
+
+/** The Speak question of the confirmed screens: `resilient` with two example audio IDs. */
+export function speakQuestion(change: Partial<SpeakQuestion> = {}): SpeakQuestion {
+  return {
+    cardId: 'card-1',
+    mode: 'speak',
+    nextRound: 3,
+    pos: 'adjective',
+    meaningZh: MEANING,
+    exampleIds: ['example-1', 'example-2'],
+    ...change,
+  };
+}
 
 /** The Spell question of the confirmed screens: `resilient` hidden in two examples. */
 export function spellQuestion(change: Partial<SpellQuestion> = {}): SpellQuestion {
@@ -72,7 +91,7 @@ export function translateQuestion(change: Partial<TranslateQuestion> = {}): Tran
   };
 }
 
-export const questionAnswer = (question: SpellQuestion | TranslateQuestion) =>
+export const questionAnswer = (question: Question) =>
   answerJson(200, { data: { question, nextDueAt: null } });
 
 export const noQuestionAnswer = (nextDueAt: string | null) =>
@@ -83,6 +102,9 @@ export const resultAnswer = (change: Partial<SubmitResult> = {}) =>
   answerJson(200, {
     data: { result: 'correct', answer: 'resilient', round: 3, dueAt: null, ...change },
   });
+
+/** A Speak answer judged invalid (no recognizable word). */
+export const speakInvalidAnswer = () => answerJson(200, { data: { result: 'invalid' } });
 
 /** Answers the next question requests in turn with these answers; the last one repeats. */
 export function nextRoute(...answers: (() => Response)[]): ReviewRoute {
@@ -102,8 +124,16 @@ export function submitRoute(answer: (request: Sent) => Response): ReviewRoute {
   return (request) => (request.path === '/api/review/submit' ? answer(request) : undefined);
 }
 
+/** Answers Speak audio submits with `answer`. */
+export function speakSubmitRoute(answer: (request: Sent) => Response): ReviewRoute {
+  return (request) => (request.path === '/api/review/speak' ? answer(request) : undefined);
+}
+
 export const submits = (sent: Sent[]) =>
   sent.filter((request) => request.path === '/api/review/submit');
+
+export const speakSubmits = (sent: Sent[]) =>
+  sent.filter((request) => request.path === '/api/review/speak');
 
 export const nextRequests = (sent: Sent[]) =>
   sent.filter((request) => request.path === '/api/review/next');

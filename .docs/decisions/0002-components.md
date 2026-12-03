@@ -18,7 +18,7 @@
 - PostgreSQL（Neon）。
 - 音频放在 Neon 对象存储；朗读模型放在 Google Cloud Storage。
 - 文章由定时任务提前收集，触发方式见 0018。
-- Speak 判定由 spike #4 决定。
+- Speak 判定运行在 Web 应用里，直接调用 OpenAI，不新增组件（见 0024）。
 
 ## 理由
 
@@ -35,6 +35,6 @@
 
 ## 何时重新考虑
 
-Speak 的 spike 有结论时；文章数超出 Google Cloud 的免费额度时；Vercel 能直接运行朗读模型时。
+文章数超出 Google Cloud 的免费额度时；Vercel 能直接运行朗读模型时；Speak 判定方案需要独立服务或更换服务商时。
 
-Last changed: #3 (2026-11-22)
+Last changed: #5 (2026-12-02)

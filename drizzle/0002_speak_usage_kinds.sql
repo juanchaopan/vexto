@@ -1,0 +1,2 @@
+ALTER TABLE "usage_records" DROP CONSTRAINT "usage_records_kind_check";--> statement-breakpoint
+ALTER TABLE "usage_records" ADD CONSTRAINT "usage_records_kind_check" CHECK ("usage_records"."kind" in ('lookup', 'meaning_match', 'example', 'translation', 'article_tts', 'word_tts', 'example_tts', 'speak_transcribe', 'speak_homophone'));

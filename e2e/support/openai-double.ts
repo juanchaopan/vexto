@@ -7,11 +7,15 @@
 //   - a new example request gets a new sentence each time;
 //   - the same-meaning check of a save names the saved meaning that is written like the new one
 //     or is one of the prototype's two meanings of `resilient`, or none;
-//   - the Translate options of a save get three fixed wrong meanings.
+//   - the Translate options of a save get three fixed wrong meanings;
+//   - a Speak homophone check matches known homophone pairs and rejects everything else.
+// It also answers `POST /v1/audio/transcriptions` from marker text carried inside the uploaded
+// audio bytes (`transcript:<text>`, `transcript-blank`, or a default `Resilient.`).
 // `GET /health` tells Playwright it is up.
 // Usage: node e2e/support/openai-double.ts <port>
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { normalizeSpokenText } from '../../src/features/review/domain/speak.ts';
 
 type Explanation = {
   lemma: string;
@@ -91,6 +95,30 @@ function sameMeaning(saved: string, explained: string | undefined): boolean {
 /** The wrong Translate options of every saved word. */
 const DISTRACTORS = ['迅速消失的', '令人厌烦的', '非常昂贵的'];
 
+/** Homophone groups the Speak homophone check accepts in end-to-end tests. */
+const HOMOPHONES = [
+  ['c', 'see', 'sea'],
+  ['current', 'currant'],
+  ['flower', 'flour'],
+  ['night', 'knight'],
+  ['4', 'four', 'for'],
+  ['2', 'to', 'too', 'two'],
+];
+
+function isKnownHomophone(heard: string, acceptable: readonly string[]): boolean {
+  const spoken = normalizeSpokenText(heard);
+  if (!spoken) {
+    return false;
+  }
+  return acceptable.some((form) => {
+    const target = normalizeSpokenText(form);
+    return (
+      target === spoken ||
+      HOMOPHONES.some((group) => group.includes(spoken) && group.includes(target))
+    );
+  });
+}
+
 function madeUp(selection: string): Explanation {
   const word = selection.toLowerCase();
   return {
@@ -131,6 +159,13 @@ const answers: Record<string, (data: Data) => unknown> = {
     };
   },
   translation_options: () => ({ distractors: DISTRACTORS }),
+  homophone_check(data) {
+    const heard = String(data.heard ?? '');
+    const acceptable = (data.acceptable as string[] | undefined) ?? [];
+    return isKnownHomophone(heard, acceptable)
+      ? { match: true, reason: 'Exact homophone.' }
+      : { match: false, reason: 'Different pronunciation.' };
+  },
 };
 
 function answerOf(request: Request): unknown {
@@ -171,12 +206,31 @@ function responseOf(request: Request) {
   };
 }
 
-async function bodyOf(request: IncomingMessage): Promise<string> {
+async function bodyBufferOf(request: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   for await (const chunk of request) {
     chunks.push(chunk as Buffer);
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
+}
+
+async function transcriptionOf(request: IncomingMessage) {
+  const buffer = await bodyBufferOf(request);
+  const contentType = request.headers['content-type'] ?? '';
+  const form = await new Response(new Uint8Array(buffer), {
+    headers: { 'content-type': contentType },
+  }).formData();
+  const file = form.get('file');
+  const raw = file instanceof Blob ? await file.text() : '';
+  if (raw.trim().length === 0 || raw.includes('transcript-blank')) {
+    return { text: '', languages: [] as string[], usage: { type: 'duration', seconds: 1.2 } };
+  }
+  const marked = /transcript:([^\r\n]+)/.exec(raw);
+  return {
+    text: marked ? marked[1].trim() : 'Resilient.',
+    languages: ['en'],
+    usage: { type: 'duration', seconds: 1.8 },
+  };
 }
 
 function send(response: ServerResponse, status: number, body: unknown) {
@@ -198,11 +252,19 @@ createServer((request, response) => {
     send(response, 200, { status: 'ok' });
     return;
   }
+  if (request.method === 'POST' && request.url === '/v1/audio/transcriptions') {
+    transcriptionOf(request)
+      .then((result) => send(response, 200, result))
+      .catch(() => send(response, 400, { error: { message: 'The request is not multipart.' } }));
+    return;
+  }
   if (request.method !== 'POST' || request.url !== '/v1/responses') {
     send(response, 404, { error: { message: 'Not found.' } });
     return;
   }
-  bodyOf(request)
-    .then((text) => send(response, 200, responseOf(JSON.parse(text) as Request)))
+  bodyBufferOf(request)
+    .then((buffer) =>
+      send(response, 200, responseOf(JSON.parse(buffer.toString('utf8')) as Request)),
+    )
     .catch(() => send(response, 400, { error: { message: 'The request is not JSON.' } }));
 }).listen(port, '127.0.0.1');
