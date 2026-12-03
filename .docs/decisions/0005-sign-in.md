@@ -13,7 +13,7 @@
 ## 决定
 
 - 用 Clerk，给 vexto 建自己的 Clerk 应用 `vexto`。它的开发实例给 staging 和本机开发用，Google 登录用 Clerk 共用的开发凭据；生产用 `vexto` 的生产实例还是 lingocurrent 的 `lingocurrent-production-auth`，在搭建生产环境时决定。
-- CI 的端到端测试单独使用专用的 Clerk 应用 `vexto-e2e` 的开发实例（同样只开 Google 登录），与 staging 和本机开发用的 `vexto` 彻底隔离，避免 Renovate 等同仓库 PR 在 `test-e2e` 中拿到可操作开发实例用户的密钥。
+- 端到端测试不连 Clerk 云端，而是在 Playwright 容器内运行本地 Clerk 替身（`e2e/support/clerk-double.ts`），避免 Renovate 等同仓库 PR 在 `test-e2e` 中拿到可操作开发实例用户的密钥；真实的 Clerk 登录由 staging 冒烟测试验证。
 - 只开 Google 登录，关掉密码和邮箱验证码登录。
 - Clerk 上的注册是开放的，谁能用以每个目标数据库的成员表为准：服务端每次请求都确认用户仍在允许名单里。
 

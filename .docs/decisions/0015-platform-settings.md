@@ -37,7 +37,7 @@
 - 本机开发的值放在 Vercel 项目 `vexto-staging` 的 Development 环境，用 `task env-pull` 生成 `.env.local`。
 - OpenAI 密钥每个环境一个。
 - `VERCEL_TOKEN` 由项目所有者在 Vercel 网页上新建，每个目标一个。
-- 仓库级的 `CLERK_SECRET_KEY` 和 `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` 只供 CI 的 `test-e2e` 使用，指向专用的 Clerk 测试应用 `vexto-e2e`，与 staging 和本机开发用的 `vexto` 隔离。
+- 仓库级别不保存任何密钥或变量：CI 的 `test-e2e` 在容器内使用本地 Clerk 替身，不接触 staging/开发实例密钥。
 - 登录 Google Cloud 不用长期密钥，见 0020。
 
 ## 理由

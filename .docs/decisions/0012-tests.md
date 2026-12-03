@@ -24,7 +24,7 @@
 - 单元：Vitest。
 - 组件：Vitest 浏览器模式加 Testing Library；本机用本机浏览器，CI 直接在和端到端测试同一个固定版本的 Playwright Linux 容器里运行（预装 Chromium、WebKit 和系统库，不再每次从 Ubuntu 软件源下载）。
 - 集成和安全用例：Vitest 加 Testcontainers 加 MSW，从接口或 Cloud Run 入口一直跑到真实的 PostgreSQL 和 S3Mock。
-- 端到端和冒烟：Playwright，在手机尺寸的 WebKit 和 Chromium 上各跑一遍；截图基线固定在 Playwright 的 Linux 容器里生成。
+- 端到端和冒烟：Playwright，在手机尺寸的 WebKit 和 Chromium 上各跑一遍；截图基线固定在 Playwright 的 Linux 容器里生成；容器内 OpenAI 和 Clerk 都用本地替身，离线运行，不依赖云端密钥。
 - 冒烟测试还用部署任务的 Google 身份请朗读服务合成一个单词，检查真实的合成。
 - 迁移测试：凡是改动已有表的脚本都写。
 - 不做的：合同测试、性能测试、自动安全扫描、覆盖率下限。
