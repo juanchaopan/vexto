@@ -263,6 +263,8 @@ worker.Dockerfile         Cloud Run 镜像
 - #10 执行过的操作：
   - 在 `vexto-deploy` 上把 `roles/iam.workloadIdentityUser` 授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，删掉主体 `repo:juanchaopan/vexto:environment:staging` 的绑定，因为仓库的 OIDC 设置 `use_immutable_subject` 是打开的，GitHub 给本仓库签发的令牌用不可变主体；这种主体带所有者和仓库的编号，改名或重建的同名仓库对不上它；
   - 在 `vexto-deploy` 自己身上把 `roles/iam.serviceAccountTokenCreator` 授给 `vexto-deploy`，删掉 `roles/iam.serviceAccountOpenIdTokenCreator` 的绑定，因为冒烟测试扮演 `vexto-deploy` 自己取 `vexto-tts` 的身份令牌，gcloud 要先为它自己取得访问令牌。
+- #12 执行过的操作：
+  - 经所有者确认，在 Neon 项目 `vexto-staging-db`（ID `bold-water-71503400`）上删掉 Neon 集成遗留的分支 `vercel-dev`（`br-blue-pine-bdh140tz`）和 `preview/HEAD`（`br-purple-mud-bd711vqw`），只保留默认分支 `production`（`br-cool-king-bdzirfp0`）。
 - Node 版本由 `package.json` 的 `engines`（26.x）决定，函数地区由 `vercel.json` 决定，都不在 Vercel 项目设置里改。
 
 ### Google Cloud 的费用
