@@ -222,8 +222,8 @@ worker.Dockerfile         Cloud Run 镜像
 | staging    | Google Cloud 项目 `vexto-staging`（编号 `290764849418`），地区 us-central1，关联项目所有者的结算账户（币种 CAD）                                                | 朗读服务 https://vexto-tts-290764849418.us-central1.run.app | Cloud Run 任务 `vexto-collect`；Cloud Run 服务 `vexto-tts` 和 `vexto-billing-guard`（https://vexto-billing-guard-290764849418.us-central1.run.app）；Cloud Scheduler 任务 `vexto-collect`；Artifact Registry 仓库 `vexto`；模型存储桶 `vexto-staging-models`；Secret Manager 密钥 `DATABASE_URL`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`；Pub/Sub 主题 `vexto-budget` 和推送订阅 `vexto-budget-push`；预算“vexto-staging zero spend”；Workload Identity 池 `github`（提供方 `vexto-repo`）和 `vercel`（提供方 `vexto-staging`）；服务账号 `vexto-deploy`、`vexto-collect`、`vexto-tts`、`vexto-billing-guard`、`vexto-scheduler`、`vexto-budget-push`、`vexto-tts-invoker`（都是 `@vexto-staging.iam.gserviceaccount.com`） |
 | production | Vercel 项目 `lingocurrent-production`                                                                                                                           | 待定                                                        | Neon 项目 `lingocurrent-production-db`（ID `misty-art-39773764`，aws-us-east-2），分支 `production`（`br-mute-sea-bdqamwb7`）；存储桶 `lingocurrent-production-audio`（私有）；Google Cloud 项目以后单独建                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
-- staging 在每次合并到 main 且 CI 通过后由 CD 自动部署，部署后跑全部冒烟测试。main 上每个提交各自跑一次 CI，互不取消；部署一次只跑一个，轮到某个提交部署时，如果它已经不是 main 的最新提交，就跳过部署，留给更新的提交。
-- 一次部署按这个顺序：安装冒烟测试用的浏览器 → 迁移数据库 → 构建并推送镜像 → 更新 Cloud Run 任务和服务 → 部署 Vercel → 冒烟测试。Web 应用和 Cloud Run 总是同一个提交，代码和数据库结构的版本一致。
+- staging 在每次合并到 main 且 CI 通过后由 CD 自动部署，部署后由独立的冒烟测试任务跑全部冒烟测试。main 上每个提交各自跑一次 CI，互不取消；部署和随后的冒烟测试合在一起按目标排队，一次只跑一个，轮到某个提交部署时，如果它已经不是 main 的最新提交，就跳过部署和冒烟测试，留给更新的提交。
+- 一次部署按这个顺序：同步 Web 应用运行时值 → 迁移数据库 → 构建 Web 应用 → 登录 Google Cloud → 同步 Cloud Run 密钥 → 构建并推送镜像 → 更新 Cloud Run 任务和服务 → 部署 Vercel → 取得朗读服务身份令牌并加密输出 → 独立的冒烟测试任务（没有 `id-token: write`，运行在固定版本的 Playwright Linux 容器里）解密令牌并跑冒烟测试。Web 应用和 Cloud Run 总是同一个提交，代码和数据库结构的版本一致。
 - 每个目标都有一个手动启动的部署任务；生产只部署 main 上通过 CI 的版本标签。手动部署不检查是不是最新提交，可以有意部署旧版本。
 - 生产的改名、地址、环境和密钥以后单独搭建，在那之前运行生产部署任务会在检查设置的一步失败。搭建时先建 GitHub 环境 `production` 并限定只允许 main 部署，再放密钥。
 - 资源用 `vercel`、`neon`、`gcloud` 和 `gh` 命令行直接创建和修改，不用基础设施即代码。#1 执行过的操作：
@@ -263,6 +263,8 @@ worker.Dockerfile         Cloud Run 镜像
 - #10 执行过的操作：
   - 在 `vexto-deploy` 上把 `roles/iam.workloadIdentityUser` 授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，删掉主体 `repo:juanchaopan/vexto:environment:staging` 的绑定，因为仓库的 OIDC 设置 `use_immutable_subject` 是打开的，GitHub 给本仓库签发的令牌用不可变主体；这种主体带所有者和仓库的编号，改名或重建的同名仓库对不上它；
   - 在 `vexto-deploy` 自己身上把 `roles/iam.serviceAccountTokenCreator` 授给 `vexto-deploy`，删掉 `roles/iam.serviceAccountOpenIdTokenCreator` 的绑定，因为冒烟测试扮演 `vexto-deploy` 自己取 `vexto-tts` 的身份令牌，gcloud 要先为它自己取得访问令牌。
+- #12 执行过的操作：
+  - 经所有者确认，在 Neon 项目 `vexto-staging-db`（ID `bold-water-71503400`）上删掉 Neon 集成遗留的分支 `vercel-dev`（`br-blue-pine-bdh140tz`）和 `preview/HEAD`（`br-purple-mud-bd711vqw`），只保留默认分支 `production`（`br-cool-king-bdzirfp0`）。
 - Node 版本由 `package.json` 的 `engines`（26.x）决定，函数地区由 `vercel.json` 决定，都不在 Vercel 项目设置里改。
 
 ### Google Cloud 的费用
@@ -347,10 +349,10 @@ git hook 由 lefthook 管理。hook 可以被跳过，所以 hook 里的每项�
 | 集成   | Vitest + Testcontainers + MSW                                                                                                                                                       | 从接口或 Cloud Run 入口到真实 PostgreSQL 和 S3Mock；数据库用迁移脚本从空库建起                                                                              | 前端、第三方服务、朗读合成 |
 | 安全   | 同集成测试                                                                                                                                                                          | 登录、权限、用户数据隔离、恶意输入的用例                                                                                                                    | 第三方服务、朗读合成       |
 | 端到端 | Playwright，手机尺寸的 WebKit 和 Chromium；本机和 CI 都在同一个固定版本的 Playwright Linux 容器里跑，截图基线也只在这个容器里生成；依赖按锁文件缓存，避免依赖未变时反复重新下载安装 | 整个 Web 应用、数据库和对象存储                                                                                                                             | OpenAI、Clerk、朗读服务    |
-| 冒烟   | 端到端测试里打了 `@smoke` 标签的几个；只改动不了任何东西的还打 `@production-safe`                                                                                                   | 部署好的目标                                                                                                                                                | 无                         |
+| 冒烟   | 端到端测试里打了 `@smoke` 标签的几个；只改动不了任何东西的还打 `@production-safe`；部署工作流的独立 `smoke` 任务在固定版本的 Playwright Linux 容器里运行                            | 部署好的目标                                                                                                                                                | 无                         |
 | 迁移   | Vitest + Testcontainers                                                                                                                                                             | 用上一版格式的数据（含空值、最大长度、特殊字符）跑新的迁移脚本；只新建表的脚本不写                                                                          | 无                         |
 
-不写合同测试（前后端在同一个仓库，一起部署），不做性能测试（没有性能指标），不加自动安全扫描，不设覆盖率下限。真实的朗读合成只在 staging 上由冒烟测试检查：部署任务用自己的 Google 身份请朗读服务把 `Hello` 合成到固定的对象键 `smoke/check.mp3`，再从存储桶读回，确认是带 AI 声音注释、能播放的 MP3。
+不写合同测试（前后端在同一个仓库，一起部署），不做性能测试（没有性能指标），不加自动安全扫描，不设覆盖率下限。真实的朗读合成只在 staging 上由冒烟测试检查：部署任务用自己的 Google 身份取得 `vexto-tts` 的身份令牌并加密交给没有 `id-token: write` 的独立 `smoke` 任务，朗读服务的冒烟测试只在一种浏览器项目里跑（每次部署只合成一次），请朗读服务把 `Hello` 合成到固定的对象键 `smoke/check.mp3`，再从存储桶读回，确认是带 AI 声音注释、能播放的 MP3。
 
 指标和测试的对应：
 
@@ -414,7 +416,7 @@ AI 评审只在本机做：开 PR 前做精简、正确性评审（级别 medium
   - npm 包发布满 3 天后才升级。
   - 每周维护锁文件，开启依赖看板。
   - 用正则规则同时更新脚本里固定摘要的容器镜像（Playwright、PostgreSQL、S3Mock、hadolint），以及工作流和 `Taskfile.yml` 里写死的工具版本（Task、gitleaks、actionlint、zizmor、Vercel CLI、Neon CLI）。
-  - Playwright 的容器镜像（`scripts/test-e2e.ts` 与 `.github/workflows/ci.yml` 的 `test-component`）和 npm 包放在同一组，任何级别的更新都一起升，保持版本一致。
+  - Playwright 的容器镜像（`scripts/test-e2e.ts`、`.github/workflows/ci.yml` 的 `test-component` 与 `.github/workflows/deploy-target.yml` 的 `smoke`）和 npm 包放在同一组，任何级别的更新都一起升，保持版本一致。
   - `worker.Dockerfile` 的基础镜像固定到摘要，由 Renovate 更新。
 - 每周一开 PR：所有非大版本的升级合并成一个 PR，每个大版本单独一个 PR；安全更新随时开。
 - PR 标题：产品运行时用的依赖用 `fix(deps): ...`，开发依赖和 CI action 用 `chore(deps): ...`，不带 issue 号，也不带 `Step:` 尾行。合并成组的 PR 可能是两种类型中的任意一种，都能通过检查。
@@ -443,7 +445,7 @@ AI 评审只在本机做：开 PR 前做精简、正确性评审（级别 medium
 
 Google Cloud 的身份：不用任何长期的服务账号密钥。
 
-- GitHub 的部署任务通过 Workload Identity Federation 登录，提供方只接受本仓库、GitHub 环境 `staging` 的令牌，换成部署用的服务账号 `vexto-deploy`，有权推送镜像、更新 Cloud Run 和写 Secret Manager。仓库的 OIDC 设置 `use_immutable_subject` 是打开的，GitHub 签发的令牌用带所有者和仓库编号的不可变主体，所以 `vexto-deploy` 上的 `iam.workloadIdentityUser` 只授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，改名或重建的同名仓库对不上它。`vexto-deploy` 在它自己身上有 `iam.serviceAccountTokenCreator`：冒烟测试扮演它自己取 `vexto-tts` 的身份令牌，gcloud 要先为它自己取得访问令牌；取到身份令牌后，冒烟测试的步骤删掉现成的 Google 凭据再跑测试，这是纵深防御，不是隔离（见下文的冒烟测试和 0020）。
+- GitHub 的部署任务通过 Workload Identity Federation 登录，提供方只接受本仓库、GitHub 环境 `staging` 的令牌，换成部署用的服务账号 `vexto-deploy`，有权推送镜像、更新 Cloud Run 和写 Secret Manager。仓库的 OIDC 设置 `use_immutable_subject` 是打开的，GitHub 签发的令牌用带所有者和仓库编号的不可变主体，所以 `vexto-deploy` 上的 `iam.workloadIdentityUser` 只授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，改名或重建的同名仓库对不上它。`vexto-deploy` 在它自己身上有 `iam.serviceAccountTokenCreator`：部署任务在部署完成后扮演它自己取 `vexto-tts` 的身份令牌，用 `S3_SECRET_ACCESS_KEY` 经 HKDF-SHA256 派生的一次性密钥做 AES-256-GCM 认证加密（AAD 绑定仓库、运行 ID 和目标名），以 Base64 密文经 job outputs 交给没有 `id-token: write` 的独立 `smoke` 任务（见下文的冒烟测试和 0020）。
 - Web 应用用 Vercel 的 OIDC 令牌（Vercel 项目要开启 OIDC 联合），提供方只接受团队 `juanchaopan1` 的项目 `vexto-staging` 的 Production 环境，换成只有 `vexto-tts` 调用权限（Run Invoker）的服务账号。
 - 朗读服务和结算保护设成需要认证，只有 Run Invoker 能调用；Cloud Scheduler 和预算通知用各自的服务账号调用。
 - 收集任务和朗读服务的运行身份只能读模型存储桶和它们自己的 Secret Manager 密钥；结算保护的运行身份只能停用本项目的结算。
@@ -479,10 +481,10 @@ Vercel 项目 `vexto-staging` 的 Production 环境里只有部署写进去的�
 
 成员名单：`task member -- add|revoke|list <邮箱> --target <环境>` 修改目标环境数据库里的成员表。数据库连接地址由 Neon CLI（`neonctl`，用 `pnpm dlx` 临时运行，版本写死在 `Taskfile.yml` 里）按配置里写的该目标的 Neon 项目和分支取得，项目所有者事先在本机用它登录一次；地址只在内存里交给脚本，不显示，也不写进文件。不用 GitHub 工作流做这件事，因为公开仓库的运行日志和输入谁都能看，会暴露成员的邮箱。
 
-冒烟测试不需要外部账号：访问健康检查接口；确认没登录时 `/` 和 `/review/speak` 转到 Clerk 的登录页、`/api/me` 与 Speak 提交接口返回 401；用部署任务的 Google 身份取得朗读服务的身份令牌（在日志里遮住），检查它的 `GET /health`，请它把 `Hello` 合成到 `smoke/check.mp3`，再用该目标的 `S3_*` 值从存储桶读回检查。所以冒烟测试的步骤从 GitHub 环境拿到 `S3_*` 的值，只放在测试的环境变量里。这一步取到身份令牌后，先删掉 Google Cloud 登录写下的凭据文件和 gcloud 的配置目录（gcloud 登录时在那里存了一份），清掉指向它们的环境变量和向 GitHub 换取 OIDC 令牌用的两个变量，再跑测试；测试开始时手里没有现成的 Google 凭据，读存储桶只用 `S3_*` 的值。这是纵深防御，不是隔离：`unset` 只改这一步的 shell，同一台运行器上的进程仍能从父进程的环境（`/proc/$PPID/environ`）读到那两个变量，运行器上还能免密码使用 sudo，专门去找的进程拿到它们就能向 GitHub 要这个环境的 OIDC 令牌，换成 `vexto-deploy`（见 0020 的代价）。生产只跑同时打了 `@production-safe` 的测试，这几个都是。
+冒烟测试不需要外部账号，运行在部署工作流里独立的 `smoke` 任务中（没有 `id-token: write`，运行在固定版本的 Playwright Linux 容器里），和持有 Google 部署身份的 `deploy` 任务隔离在两台运行器上：`deploy` 取得 `vexto-tts` 的身份令牌后，用目标 GitHub 环境里已有的 `S3_SECRET_ACCESS_KEY` 经 HKDF-SHA256 派生一次性密钥，以 AES-256-GCM 认证加密（AAD 绑定仓库、运行 ID 和目标名），将 Base64 密文通过 job outputs 交给 `smoke`；`smoke` 解密后立刻用 `::add-mask::` 遮罩，只通过环境变量交给测试。测试访问健康检查接口；确认没登录时 `/` 和 `/review/speak` 转到 Clerk 的登录页、`/api/me` 与 Speak 提交接口返回 401；朗读服务的冒烟测试只在一种浏览器项目里跑（每次部署只合成一次），用该身份令牌检查 `vexto-tts` 的 `GET /health`，请它把 `Hello` 合成到 `smoke/check.mp3`，再用目标的 `S3_*` 值从存储桶读回检查。`smoke` 任务没有 `id-token: write`、也没有 Google 凭据或部署密钥，测试代码及其依赖拿不到能换成 `vexto-deploy` 的令牌（见 0020）。生产只跑同时打了 `@production-safe` 的测试，这几个都是。
 
 ## 待定事项
 
 - 生产环境的搭建：包括改名、地址、GitHub 环境 `production` 和它的密钥、生产的 Google Cloud 项目、生产用的 Clerk 应用（沿用 lingocurrent 现有的 `lingocurrent-production-auth`，还是在 Clerk 应用 `vexto` 里建生产实例），以及 Clerk 生产实例的邮件问题。
 
-Last changed: #6 (2026-12-02)
+Last changed: #12 (2026-12-03)

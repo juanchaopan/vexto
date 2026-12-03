@@ -4,12 +4,14 @@ import { readMp3 } from '../src/features/speech/domain/mp3-format.ts';
 import { speechConfig } from '../src/lib/config/speech-config.ts';
 import { testBucket } from '../src/lib/storage/testing.ts';
 
-// The deployment job runs these against the deployed vexto-tts service, which accepts only
-// callers with Run Invoker: it sets TTS_SERVICE_URL and TTS_ID_TOKEN, a Google identity token of
-// its service account for that address, and the S3_* values of the target's bucket. Elsewhere,
-// such as the end-to-end run against a local build, there is no service to call and the tests are
-// skipped. Requests go through fetch rather than Playwright's request context, so the token never
-// lands in a trace.
+// The independent smoke job runs these against the deployed vexto-tts service, which accepts only
+// callers with Run Invoker: the deploy job obtains a Google identity token of its service account
+// for TTS_SERVICE_URL and seals it, and the smoke job unseals it into TTS_ID_TOKEN alongside
+// TTS_SERVICE_URL and the S3_* values of the target's bucket. Elsewhere, such as the end-to-end
+// run against a local build, there is no service to call and the tests are skipped. Requests go
+// through fetch rather than Playwright's request context, so the token never lands in a trace.
+// Because the tests do not use a browser, playwright.config.ts runs this file in only one browser
+// project so each deployment synthesizes once.
 //
 // The synthesis writes only the fixed smoke object smoke/check.mp3, replacing the one the last
 // deployment wrote. The object has no audio row: nobody can play it, it is not counted against

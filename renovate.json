@@ -49,7 +49,7 @@
     },
     {
       "description": [
-        "The Playwright packages and container images (scripts/test-e2e.ts and test-component in .github/workflows/ci.yml) move together in one pull request for every update type, because scripts/test-e2e.ts and unit tests fail when their versions differ. This rule comes after the non-major group, so it wins over it.",
+        "The Playwright packages and container images (scripts/test-e2e.ts, test-component in .github/workflows/ci.yml and smoke in .github/workflows/deploy-target.yml) move together in one pull request for every update type, because scripts/test-e2e.ts and unit tests fail when their versions differ. This rule comes after the non-major group, so it wins over it.",
         "The group waits as long as other npm packages do. The image's registry publishes no release dates, so the image is not aged itself (timestamp-optional) and the packages' age holds the whole group: no update is dropped from the group while it waits (internalChecksFilter none), and the branch is created only once every aged update has passed (prCreation not-pending)."
       ],
       "matchPackageNames": ["@playwright/test", "playwright", "mcr.microsoft.com/playwright"],

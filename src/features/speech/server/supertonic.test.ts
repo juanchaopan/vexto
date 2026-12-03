@@ -87,6 +87,41 @@ describe('chunkText', () => {
     ]);
   });
 
+  it('falls back to a word boundary when a clause break is before half the limit', () => {
+    // 14-char head is strictly below half of 30 (15) and half of 29 (ceil = 15).
+    expect(chunkText('In that place, the crew packed everything.', 30)).toEqual([
+      'In that place, the crew packed',
+      'everything.',
+    ]);
+    expect(chunkText('In that place, the crew moved everything.', 29)).toEqual([
+      'In that place, the crew moved',
+      'everything.',
+    ]);
+    // 15-char head meets Math.ceil(maxLen / 2) for both 30 and 29.
+    expect(chunkText('In those hills, the crew packed everything.', 30)).toEqual([
+      'In those hills,',
+      'the crew packed everything.',
+    ]);
+    expect(chunkText('In those hills, the crew moved everything.', 29)).toEqual([
+      'In those hills,',
+      'the crew moved everything.',
+    ]);
+  });
+
+  it('does not split off a short opening clause on a long unpunctuated sentence', () => {
+    const body = Array.from({ length: 81 }, () => 'word').join(' ');
+    expect(body.length).toBeGreaterThanOrEqual(400);
+    const sentence = `So, ${body}`;
+
+    const chunks = chunkText(sentence);
+
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0]).not.toBe('So,');
+    expect(chunks[0].length).toBeGreaterThanOrEqual(150);
+    expect(chunks.every((chunk) => chunk.length <= 300)).toBe(true);
+    expect(chunks.join(' ')).toBe(sentence);
+  });
+
   it('packs the pieces of a split sentence with the sentences around it', () => {
     expect(chunkText('One. Short words go there. Two.', 20)).toEqual([
       'One. Short words go',

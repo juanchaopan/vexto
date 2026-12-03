@@ -11,9 +11,10 @@
 //   GPU, batch, WAV-writing, timer and file-name helpers are left out;
 // - text is indexed by UTF-16 code unit throughout, and characters the model has no index for
 //   are left out instead of being passed to the model as -1;
-// - a sentence longer than a chunk is split at the last clause break that fits, else at the last
-//   word boundary, else inside a word that is longer than a chunk, so no single inference reads
-//   more than a chunk of text and the memory one inference takes stays bounded;
+// - a sentence longer than a chunk is split at the last clause break that leaves at least half a
+//   chunk, else at the last word boundary, else inside a word that is longer than a chunk, so no
+//   single inference reads more than a chunk of text and the memory one inference takes stays
+//   bounded;
 // - the samples of a synthesis are cut to the duration the model predicts, as the example
 //   program of the repository does before writing its WAV file;
 // - the sessions use as many threads as the CPUs the process may use, which on Cloud Run is the
@@ -169,9 +170,16 @@ function isHighSurrogate(code: number) {
   return code >= 0xd800 && code <= 0xdbff;
 }
 
-/** The last whitespace at or before maxLen that `accepts`, or undefined when there is none. */
-function lastWhitespace(text: string, maxLen: number, accepts: (index: number) => boolean) {
-  for (let index = maxLen; index > 0; index -= 1) {
+/**
+ * The last whitespace in `[minIndex, maxLen]` that `accepts`, or undefined when there is none.
+ */
+function lastWhitespace(
+  text: string,
+  minIndex: number,
+  maxLen: number,
+  accepts: (index: number) => boolean = () => true,
+) {
+  for (let index = maxLen; index >= minIndex; index -= 1) {
     if (WHITESPACE.test(text[index]) && accepts(index)) {
       return index;
     }
@@ -182,13 +190,16 @@ function lastWhitespace(text: string, maxLen: number, accepts: (index: number) =
 /**
  * Where to cut text longer than maxLen so the head keeps at most maxLen characters. Every piece is
  * read with the intonation of a sentence's end, so the cut goes after the last clause break (a
- * comma, semicolon or colon followed by whitespace) that leaves the head within the limit; else
- * at the last whitespace; and when the head holds no whitespace, at maxLen itself, moved back one
- * code unit so a surrogate pair is not cut in two.
+ * comma, semicolon or colon followed by whitespace) that keeps at least half the limit
+ * (`Math.ceil(maxLen / 2)`) in the head and stays within maxLen; else at the last whitespace; and
+ * when the head holds no whitespace, at maxLen itself, moved back one code unit so a surrogate
+ * pair is not cut in two.
  */
 function cutPosition(text: string, maxLen: number): number {
-  const clauseBreak = lastWhitespace(text, maxLen, (index) => CLAUSE_END.test(text[index - 1]));
-  const wordBreak = clauseBreak ?? lastWhitespace(text, maxLen, () => true);
+  const clauseBreak = lastWhitespace(text, Math.ceil(maxLen / 2), maxLen, (index) =>
+    CLAUSE_END.test(text[index - 1]),
+  );
+  const wordBreak = clauseBreak ?? lastWhitespace(text, 1, maxLen);
   if (wordBreak !== undefined) {
     return wordBreak;
   }

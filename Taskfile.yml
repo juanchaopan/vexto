@@ -20,7 +20,7 @@ tasks:
       - pnpm exec lefthook install
 
   browsers:
-    desc: Install the browsers the component and smoke tests use (CI adds --with-deps for their system libraries)
+    desc: Install the browsers for local component and smoke tests (pass -- --with-deps on Linux for system libraries; CI uses the pinned Playwright container)
     cmds:
       - pnpm exec playwright install {{.CLI_ARGS}} chromium webkit
 
