@@ -33,7 +33,7 @@ vexto 是一个手机网页应用，用来听读英文文章、AI 查词和间�
 | 命令                                                        | 做什么                                                                                                                   |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `task setup`                                                | 安装依赖、组件测试用的 Chromium 和 WebKit，以及 git hook                                                                 |
-| `task browsers`                                             | 只安装 Chromium 和 WebKit；CI 加 `--with-deps` 同时装它们的系统库                                                        |
+| `task browsers`                                             | 只安装 Chromium 和 WebKit；本机 Linux 可加 `-- --with-deps` 同时装系统库（CI 用固定版本的 Playwright 容器）              |
 | `task env-pull`                                             | 链接 `scripts/env-pull.json` 里写的 Vercel 项目，把它 Development 环境的值拉到 `.env.local`                              |
 | `task model-download`                                       | 按 `config/speech-model.json` 从 Hugging Face 下载固定版本的朗读模型到 `.models/<模型>/<版本>/`，逐个核对大小和校验和    |
 | `task model-upload -- <项目 ID>`                            | 再核对一次下载好的模型，用 gcloud 复制到该 Google Cloud 项目的模型存储桶 `<项目 ID>-models` 的 `<模型>/<版本>/` 下       |

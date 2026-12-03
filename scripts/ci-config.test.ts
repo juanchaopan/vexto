@@ -127,6 +127,10 @@ describe('.github/workflows/deploy-target.yml', () => {
     expect(readNeedsList(smokeJob)).toContain('deploy');
     expect(readMapping(smokeJob, 'permissions')).toEqual({ contents: 'read' });
     expect(smokeJob).not.toMatch(/^\s+id-token\s*:/m);
+    expect(readMapping(smokeJob, 'environment')).toEqual({
+      name: '${{ inputs.target }}',
+      url: '${{ vars.APP_URL }}',
+    });
 
     const smokeImage = expectPinnedPlaywrightImage(smokeJob);
     expect(smokeImage).toBe(containerImage(jobBlock(ciWorkflow, 'test-component')));
@@ -140,7 +144,7 @@ describe('.github/workflows/deploy-target.yml', () => {
     expect(deployJob).not.toContain('task browsers');
     expect(deployJob).not.toContain('GOOGLE_GHA_CREDS_PATH');
     expect(deployJob).not.toContain('ACTIONS_ID_TOKEN_REQUEST_TOKEN');
-    expect(readMapping(deployJob, 'concurrency')).toBeUndefined();
+    expect(deployJob).not.toMatch(/^\s+concurrency\s*:/m);
   });
 
   it('serializes deploy and smoke together via concurrency on the caller jobs', () => {
