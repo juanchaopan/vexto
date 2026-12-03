@@ -99,6 +99,11 @@ jobs:
   deploy:
     name: deploy
     needs: resolve
+    # One deployment (including its smoke tests) per target at a time; a deployment in progress is
+    # never cancelled.
+    concurrency:
+      group: deploy-${{ inputs.target }}
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write

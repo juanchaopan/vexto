@@ -112,9 +112,9 @@ CI 总是跑全部检查。PR 上的每一项都是必过检查：
 
 ## 部署
 
-合并到 main 后，`ci` 再完整跑一遍，全部通过后自动部署 staging，并跑冒烟测试。main 上每个提交的 `ci` 各自运行，后来的推送不会取消前面的，所以先推送的提交可能后跑完。部署 staging 时排队，一次只部署一个；轮到某个提交部署时，如果它已经不是 main 的最新提交，就跳过部署，任务照样算成功，日志里写明跳过的原因，这样晚跑完的旧提交不会把 staging 上的新代码盖掉。手动部署用工作流 `deploy`：选目标 staging 或 production，填版本标签（如 `v1.2.3`），staging 也可以填 main 上的提交 SHA；这个提交必须在 main 上，并且它在 main 上的 `ci` 已经跑完、全部检查通过。手动部署不检查是不是 main 的最新提交，可以有意部署旧版本。
+合并到 main 后，`ci` 再完整跑一遍，全部通过后自动部署 staging，并由独立的 `smoke` 任务跑冒烟测试。main 上每个提交的 `ci` 各自运行，后来的推送不会取消前面的，所以先推送的提交可能后跑完。部署和随后的冒烟测试合在一起按目标排队（由调用方任务持有 `deploy-<目标>` 并发组），一次只跑一个；轮到某个提交部署时，如果它已经不是 main 的最新提交，就跳过部署和冒烟测试，任务照样算成功，日志里写明跳过的原因，这样晚跑完的旧提交不会把 staging 上的新代码盖掉。手动部署用工作流 `deploy`：选目标 staging 或 production，填版本标签（如 `v1.2.3`），staging 也可以填 main 上的提交 SHA；这个提交必须在 main 上，并且它在 main 上的 `ci` 已经跑完、全部检查通过。手动部署不检查是不是 main 的最新提交，可以有意部署旧版本。
 
-一次部署（`.github/workflows/deploy-target.yml`）按这个顺序：安装冒烟测试用的浏览器 → 把 Web 应用的运行时值写进 Vercel → 迁移数据库 → 构建 Web 应用 → 用 Workload Identity Federation 登录 Google Cloud → 把 Cloud Run 的密钥写进 Secret Manager → 构建并推送镜像 → 更新 Cloud Run 任务和服务 → 部署 Web 应用 → 冒烟测试。Web 应用和 Cloud Run 总是同一个提交。Google Cloud 的登录会在工作区写一个短期的凭据文件，gcloud 登录时在它的配置目录里也存一份，所以安装软件包或运行项目构建代码的三步（浏览器的安装、迁移和 Web 应用的构建）放在登录之前，镜像的构建上下文只收 `.dockerignore` 里列出的文件。冒烟测试的步骤先取朗读服务的身份令牌，再删掉凭据文件和 gcloud 的配置目录，清掉指向它们的环境变量和向 GitHub 换取 OIDC 令牌用的两个变量，确认 gcloud 已经没有凭据后才跑测试，所以冒烟测试开始时手里没有现成的 Google 凭据。这是纵深防御，不是隔离：`unset` 只改这一步的 shell，同一台运行器上的进程仍能从父进程的环境（`/proc/$PPID/environ`）读到那两个变量，运行器上还能免密码使用 sudo，专门去找的进程拿到它们就能向 GitHub 要这个环境的 OIDC 令牌，换成 `vexto-deploy`（见 `.docs/decisions/0020-google-cloud-authentication.md` 的代价）。
+一次部署（`.github/workflows/deploy-target.yml`）拆成 `deploy` 和 `smoke` 两个任务，按这个顺序执行：`deploy` 把 Web 应用的运行时值写进 Vercel → 迁移数据库 → 构建 Web 应用 → 用 Workload Identity Federation 登录 Google Cloud → 把 Cloud Run 的密钥写进 Secret Manager → 构建并推送镜像 → 更新 Cloud Run 任务和服务 → 部署 Web 应用 → 取得朗读服务的身份令牌并加密输出；随后 `smoke` 在单独的运行器和固定版本的 Playwright Linux 容器里解密令牌并跑冒烟测试。Web 应用和 Cloud Run 总是同一个提交。Google Cloud 的登录会在工作区写一个短期的凭据文件，gcloud 登录时在它的配置目录里也存一份，所以运行项目迁移和构建代码的两步（迁移和 Web 应用的构建）放在登录之前，镜像的构建上下文只收 `.dockerignore` 里列出的文件。`smoke` 任务不授予 `id-token: write`，运行器上没有任何 Google 凭据或向 GitHub 换取 OIDC 令牌的变量，实现冒烟测试与部署身份的真正隔离；身份令牌用目标环境已有的 `S3_SECRET_ACCESS_KEY` 经 HKDF-SHA256 派生一次性密钥，以 AES-256-GCM 认证加密（AAD 绑定仓库、运行 ID 和目标名，不含尝试次数，重跑失败的 `smoke` 任务在令牌 1 小时有效期内仍可解密），经 job outputs 传给 `smoke`，由 `smoke` 解密并用 `::add-mask::` 遮罩后交给测试（见 `.docs/decisions/0020-google-cloud-authentication.md`）。
 
 ### Google Cloud 的资源名字
 
@@ -134,7 +134,7 @@ CI 总是跑全部检查。PR 上的每一项都是必过检查：
 
 部署不创建以上的基础设施（存储桶、Artifact Registry 仓库、服务账号和它们的权限、密钥本身、Cloud Scheduler、预算、Pub/Sub、两个身份联合提供方），它们在搭建时用 gcloud 建一次。Cloud Run 的任务和服务由部署创建和更新，每次部署都把它们的设置重新写一遍：收集任务 2 vCPU、2 GiB、最长 3600 秒、不重试、一次一个；朗读服务 1 vCPU、2 GiB、0 到 1 个实例；结算保护 1 vCPU、256 MiB、0 到 1 个实例；两个服务都只允许有 Run Invoker 的身份调用。
 
-冒烟测试里，部署任务用 `gcloud auth print-identity-token` 以部署的服务账号为 `TTS_SERVICE_URL` 取一个身份令牌，在日志里遮住，只通过环境变量交给测试。测试带着它请求 `vexto-tts` 的 `GET /health`，再请它合成一个单词，写到存储桶里固定的 `smoke/check.mp3`（每次部署覆盖上一次的，没有音频记录，谁也播放不到）；然后用部署步骤交给它的 `S3_*` 值从存储桶读回这个文件，确认它是带 AI 声音注释、能播放的 MP3。
+冒烟测试里，`deploy` 任务用 `gcloud auth print-identity-token` 以部署的服务账号为 `TTS_SERVICE_URL` 取一个身份令牌，在日志里遮住并用 `scripts/smoke-token.ts` 加密后经 job outputs 传给独立的 `smoke` 任务；`smoke` 任务解密、遮罩并只通过环境变量交给测试。`vexto-tts` 的冒烟测试（`e2e/tts.spec.ts`）只在单个浏览器项目里运行，每次部署只合成一次：先带着令牌请求 `vexto-tts` 的 `GET /health`，再请它合成一个单词，写到存储桶里固定的 `smoke/check.mp3`（每次部署覆盖上一次的，没有音频记录，谁也播放不到）；然后用 `S3_*` 值从存储桶读回这个文件，确认它是带 AI 声音注释、能播放的 MP3。
 
 ### 环境变量和密钥
 

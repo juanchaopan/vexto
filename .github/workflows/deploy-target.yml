@@ -1,17 +1,21 @@
-# Deploys one commit to one target. In order: installs the browsers the smoke tests use, copies
-# the web application's runtime values into the target's Vercel project, applies the database
+# Deploys one commit to one target and verifies it with smoke tests. The deploy job copies the
+# web application's runtime values into the target's Vercel project, applies the database
 # migrations, builds the web application, logs in to Google Cloud, copies the Cloud Run secrets
 # into Secret Manager, builds and pushes the worker image, points the Cloud Run job and services at
-# it, deploys the web application, and runs the smoke tests against the target. The web
-# application and Cloud Run always run the same commit. Called by ci for staging after every
-# passing push to main, and by the manual deploy workflow.
+# it, deploys the web application, and seals an identity token for vexto-tts. The smoke job then
+# runs on a separate runner in the pinned Playwright Linux container without id-token: write,
+# unseals the token, masks it, and runs the smoke tests against the target. The web application
+# and Cloud Run always run the same commit. Called by ci for staging after every passing push to
+# main, and by the manual deploy workflow.
 #
 # ci's runs on main do not cancel each other, so an older commit's run can reach its staging
-# deployment after a newer commit's. ci therefore sets only-if-main-head: the job then checks,
-# while it holds the target's concurrency group and before it changes anything, that the commit is
-# still the head of main, and otherwise ends successfully without deploying. A commit that becomes
-# the head after the check queues its own deployment behind this one. The manual deploy workflow
-# leaves the input off, because it may deploy an older version on purpose.
+# deployment after a newer commit's. Callers hold the deploy-<target> concurrency group across both
+# deploy and smoke, so one deployment and its verification run per target at a time. ci sets
+# only-if-main-head: deploy then checks, while the caller holds that concurrency group and before
+# anything changes, that the commit is still the head of main, and otherwise ends successfully
+# without deploying or running smoke tests. A commit that becomes the head after the check queues
+# its own deployment behind this one. The manual deploy workflow leaves the input off, because it
+# may deploy an older version on purpose.
 #
 # The job runs in the GitHub environment named after the target, which is the only place the
 # target's values are kept. It reads from it:
@@ -46,18 +50,14 @@
 #
 # The Google Cloud login writes a short-lived credentials file into the workspace, and
 # setup-gcloud logs gcloud in with it, keeping a copy in gcloud's configuration directory. The
-# steps that install packages or run the project's build code (the browser install, the
-# migrations and the web application's build) come before the login, and the worker image's build
-# context leaves out everything but the files it names (.dockerignore). The smoke tests come last,
-# after the deployment they check, and need the login only for the speech service's identity
-# token: their step takes the token, then deletes the credentials file and gcloud's configuration
-# and unsets the variables that point at them and the ones that let a process ask GitHub for a new
-# OIDC token, so the tests and their packages start with no ready-made credentials. This is
-# defence in depth, not isolation: unset changes only the step's shell, so a process on the runner
-# that goes looking can still read the two OIDC request variables from a parent process's
-# environment (/proc/$PPID/environ, or any process's through the runner's passwordless sudo), ask
-# GitHub for an OIDC token for this environment and exchange it for the deployment's service
-# account. Running the smoke tests in a separate job without id-token: write would close that gap.
+# steps that install packages or run the project's build code (the migrations and the web
+# application's build) come before the login, and the worker image's build context leaves out
+# everything but the files it names (.dockerignore). The smoke tests run in the separate smoke job
+# without id-token: write on its own runner, so the tests and their packages have neither Google
+# credentials nor OIDC request variables. deploy transfers the vexto-tts identity token to smoke as
+# a job output sealed with AES-256-GCM using a one-time HKDF-SHA256 key derived from
+# S3_SECRET_ACCESS_KEY and AAD bound to the repository, run ID and target (omitting run attempt so
+# re-running a failed smoke job within the token's 1-hour lifetime still decrypts).
 #
 # The local setup action is referenced as ./...: actionlint cannot parse GitHub's
 # self-repository form $/... yet, so zizmor's self-repository finding is ignored on that line.
@@ -93,12 +93,9 @@ jobs:
     environment:
       name: ${{ inputs.target }}
       url: ${{ vars.APP_URL }}
-    # One deployment per target at a time; a deployment in progress is never cancelled. The head
-    # check below relies on this: no other deployment of the target runs between it and the end
-    # of the job.
-    concurrency:
-      group: deploy-${{ inputs.target }}
-      cancel-in-progress: false
+    outputs:
+      deployed: ${{ steps.head.outputs.deploy }}
+      tts-id-token-sealed: ${{ steps.seal.outputs.token }}
     env:
       # The CLI runs through pnpm dlx instead of being a project dependency, because its own
       # dependencies would fail the project's dependency audit.
@@ -116,6 +113,7 @@ jobs:
           TARGET: ${{ inputs.target }}
           REF: ${{ inputs.ref }}
           HAS_VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN != '' }}
+          HAS_S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY != '' }}
           APP_URL: ${{ vars.APP_URL }}
           GCP_DEPLOY_PROVIDER: ${{ vars.GCP_DEPLOY_PROVIDER }}
           GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
@@ -134,6 +132,7 @@ jobs:
           fi
           missing=()
           [ "$HAS_VERCEL_TOKEN" = true ] || missing+=("secret VERCEL_TOKEN")
+          [ "$HAS_S3_SECRET_ACCESS_KEY" = true ] || missing+=("secret S3_SECRET_ACCESS_KEY")
           [ -n "$VERCEL_ORG_ID" ] || missing+=("variable VERCEL_ORG_ID")
           [ -n "$VERCEL_PROJECT_ID" ] || missing+=("variable VERCEL_PROJECT_ID")
           [ -n "$APP_URL" ] || missing+=("variable APP_URL")
@@ -199,12 +198,6 @@ jobs:
         env:
           COMMIT: ${{ inputs.ref }}
         run: node scripts/google-cloud-names.ts >> "$GITHUB_OUTPUT"
-
-      # The smoke tests at the end drive Chromium and WebKit. Installing them before anything
-      # changes means a failed install leaves the target as it was.
-      - name: Install the browsers and their system libraries
-        if: steps.head.outputs.deploy == 'true'
-        run: task browsers -- --with-deps
 
       # Runs before the migrations, so a value stored under the wrong kind stops the deployment
       # before the database changes. Every value the Cloud Run resources read is also one the web
@@ -318,31 +311,17 @@ jobs:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: pnpm dlx "vercel@$VERCEL_CLI_VERSION" deploy --prebuilt --prod
 
-      # Production runs only the smoke tests that are safe against real user data. The speech
-      # service's smoke test calls vexto-tts with an identity token of the deployment's service
-      # account for TTS_SERVICE_URL, then reads the fixed smoke object it wrote from the bucket,
-      # with the S3_* values, to check it is a playable MP3. The token is masked in the log; it
-      # and the bucket credentials reach the tests in their environment only.
-      #
-      # The token is all the tests need from Google Cloud. Once it is taken, the step deletes the
-      # login's credentials file and gcloud's configuration directory, where setup-gcloud's login
-      # keeps its own copy, and unsets the variables that name them and the two a process uses to
-      # ask GitHub for an OIDC token the provider would exchange for the same account. gcloud must
-      # then find no credentials, or the tests do not start. The tests therefore start with no
-      # ready-made credentials, but a process that goes looking can still read the two OIDC
-      # variables from a parent process's environment (see the header). This is the job's last
-      # step, and the auth action's post step accepts a credentials file that is already gone.
-      - name: Run the smoke tests
+      # The speech service's smoke test calls vexto-tts with an identity token of the deployment's
+      # service account for TTS_SERVICE_URL. This step seals the token with a one-time AES-256-GCM
+      # key derived via HKDF-SHA256 from S3_SECRET_ACCESS_KEY (AAD bound to repository, run ID and
+      # target) so the isolated smoke job can unseal it without holding id-token: write.
+      - name: Seal the speech service identity token for smoke tests
+        id: seal
         if: steps.head.outputs.deploy == 'true'
         env:
           TARGET: ${{ inputs.target }}
-          APP_URL: ${{ vars.APP_URL }}
           TTS_SERVICE_URL: ${{ vars.TTS_SERVICE_URL }}
           GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
-          S3_ENDPOINT: ${{ vars.S3_ENDPOINT }}
-          S3_REGION: ${{ vars.S3_REGION }}
-          S3_BUCKET: ${{ vars.S3_BUCKET }}
-          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
           S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
         run: |
           TTS_ID_TOKEN="$(gcloud auth print-identity-token \
@@ -353,20 +332,61 @@ jobs:
             exit 1
           fi
           echo "::add-mask::$TTS_ID_TOKEN"
+          SEALED_TTS_ID_TOKEN="$(printf '%s' "$TTS_ID_TOKEN" | node scripts/smoke-token.ts seal)"
+          if [ -z "$SEALED_TTS_ID_TOKEN" ]; then
+            echo "::error::Failed to seal the identity token for $TTS_SERVICE_URL."
+            exit 1
+          fi
+          echo "token=$SEALED_TTS_ID_TOKEN" >> "$GITHUB_OUTPUT"
+
+  # Runs the smoke tests on a separate runner in the pinned Playwright Linux container without
+  # id-token: write, so the tests and their packages cannot request OIDC tokens or access Google
+  # Cloud credentials. Production runs only the smoke tests that are safe against real user data.
+  # The container image tag and digest must stay in sync with scripts/test-e2e.ts, test-component
+  # in ci.yml and @playwright/test in package.json.
+  smoke:
+    name: smoke (${{ inputs.target }})
+    needs: deploy
+    if: needs.deploy.outputs.deployed == 'true'
+    runs-on: ubuntu-24.04
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+      options: --init --ipc=host
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    environment:
+      name: ${{ inputs.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup # zizmor: ignore[self-repository]
+        with:
+          cache: 'false'
+
+      - name: Run the smoke tests
+        env:
+          TARGET: ${{ inputs.target }}
+          APP_URL: ${{ vars.APP_URL }}
+          TTS_SERVICE_URL: ${{ vars.TTS_SERVICE_URL }}
+          SEALED_TTS_ID_TOKEN: ${{ needs.deploy.outputs.tts-id-token-sealed }}
+          S3_ENDPOINT: ${{ vars.S3_ENDPOINT }}
+          S3_REGION: ${{ vars.S3_REGION }}
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+        run: |
+          TTS_ID_TOKEN="$(node scripts/smoke-token.ts unseal)"
+          if [ -z "$TTS_ID_TOKEN" ]; then
+            echo "::error::Failed to unseal the identity token for $TTS_SERVICE_URL."
+            exit 1
+          fi
+          echo "::add-mask::$TTS_ID_TOKEN"
+          unset SEALED_TTS_ID_TOKEN
           export TTS_ID_TOKEN
-          if [ -z "$GOOGLE_GHA_CREDS_PATH" ]; then
-            echo "::error::The Google Cloud login named no credentials file to delete."
-            exit 1
-          fi
-          rm -f -- "$GOOGLE_GHA_CREDS_PATH"
-          rm -rf -- "${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}"
-          unset GOOGLE_APPLICATION_CREDENTIALS CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE \
-            GOOGLE_GHA_CREDS_PATH CLOUDSDK_CONFIG \
-            ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          if gcloud auth print-access-token > /dev/null 2>&1; then
-            echo "::error::gcloud still has credentials, so the smoke tests do not run."
-            exit 1
-          fi
           if [ "$TARGET" = production ]; then
             task test-smoke -- "$APP_URL" --production-safe
           else
