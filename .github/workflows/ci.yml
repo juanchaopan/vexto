@@ -218,6 +218,23 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
       - run: task workflows-lint
 
+  # Runs hadolint inside its pinned container image through Docker on the runner; the wrapper
+  # script uses only Node.js built-ins, so no dependencies are installed.
+  dockerfile-lint:
+    name: dockerfile-lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup # zizmor: ignore[self-repository]
+        with:
+          install: 'false'
+      - run: task dockerfile-lint
+
   test-unit:
     name: test-unit
     runs-on: ubuntu-24.04
@@ -231,9 +248,15 @@ jobs:
       - uses: ./.github/actions/setup # zizmor: ignore[self-repository]
       - run: task test-unit
 
+  # Runs inside the pinned Playwright Linux container, which already carries Chromium, WebKit and
+  # their system libraries. Its tag and digest must stay in sync with scripts/test-e2e.ts and
+  # @playwright/test in package.json.
   test-component:
     name: test-component
     runs-on: ubuntu-24.04
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+      options: --init --ipc=host
     timeout-minutes: 20
     permissions:
       contents: read
@@ -242,8 +265,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup # zizmor: ignore[self-repository]
-      - name: Install the browsers and their system libraries
-        run: task browsers -- --with-deps
       - run: task test-component
 
   # lame is the MP3 encoder the Cloud Run image installs from its distribution's packages; with
@@ -419,6 +440,7 @@ jobs:
       - audit
       - secrets-scan
       - workflows-lint
+      - dockerfile-lint
       - test-unit
       - test-component
       - test-integration

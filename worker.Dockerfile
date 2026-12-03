@@ -20,6 +20,8 @@ WORKDIR /build
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY scripts/worker-dependencies.ts scripts/worker-image.json ./scripts/
 COPY scripts/lib/worker-dependencies.ts ./scripts/lib/
+# package.json's packageManager pins the exact pnpm version installed here.
+# hadolint ignore=DL3016
 RUN npm install --global --no-fund --no-audit "$(node -p "require('./package.json').packageManager")" \
   && node scripts/worker-dependencies.ts . \
   && pnpm install --frozen-lockfile --prod --config.confirm-modules-purge=false \
@@ -30,7 +32,9 @@ RUN npm install --global --no-fund --no-audit "$(node -p "require('./package.jso
   done
 
 FROM base
-# lame encodes the speech as MP3; it comes from the distribution's packages.
+# lame encodes the speech as MP3; it comes from Debian's packages. Debian apt drops superseded
+# security versions, and the build-time check below verifies lame's encoding behavior.
+# hadolint ignore=DL3008
 RUN apt-get update \
   && apt-get install --yes --no-install-recommends lame \
   && rm -rf /var/lib/apt/lists/*
@@ -43,8 +47,8 @@ COPY --from=dependencies /build/package.json ./
 COPY VERSION ./
 COPY config ./config
 COPY src ./src
-# The node user of the base image; the files stay owned by root, so the process cannot change them.
-USER node
+# Numeric UID:GID of the base image's node user; files stay owned by root, so the process cannot change them.
+USER 1000:1000
 # The image's lame must take the arguments the speech code gives it: a second of silence is
 # encoded with the configured settings and has to read back as a constant-bitrate mono MP3 at
 # the configured rate, with the AI voice comment. A build whose lame does not fails here.
