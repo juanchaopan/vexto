@@ -18,7 +18,7 @@ GitHub 的部署任务要推送镜像、更新 Cloud Run 和写 Secret Manager�
 - Web 应用用 Vercel 的 OIDC 令牌，经身份联合换成只有 `vexto-tts` 调用权限的服务账号；提供方只接受团队 `juanchaopan1` 的项目 `vexto-staging` 的 Production 环境。
 - 部署任务用 Workload Identity Federation，提供方只接受本仓库、GitHub 环境 `staging` 的令牌。仓库的 OIDC 设置 `use_immutable_subject` 是打开的，GitHub 给本仓库签发的令牌用带所有者和仓库编号的不可变主体；提供方接受这种主体，只有主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging` 能扮演部署用的服务账号 `vexto-deploy`。
 - `vexto-deploy` 在它自己身上有 `iam.serviceAccountTokenCreator`：部署任务以 `vexto-deploy` 登录后，用 gcloud 扮演它自己取 `vexto-tts` 的身份令牌（gcloud 扮演之前要先为它取得访问令牌，只能取身份令牌的 `iam.serviceAccountOpenIdTokenCreator` 不够）。
-- 冒烟测试独立成部署工作流里的 `smoke` 任务，不授予 `id-token: write`，在单独的运行器上运行。`deploy` 任务取得 `vexto-tts` 的身份令牌后，用目标 GitHub 环境里已有的 `S3_SECRET_ACCESS_KEY` 经 HKDF-SHA256 派生一次性密钥，以 AES-256-GCM 认证加密（AAD 绑定仓库、运行 ID、尝试次数和目标名），将 Base64 密文经 job outputs 交给 `smoke`；`smoke` 解密并经 `::add-mask::` 遮罩后再交给测试。
+- 冒烟测试独立成部署工作流里的 `smoke` 任务，不授予 `id-token: write`，在单独的运行器上运行。`deploy` 任务取得 `vexto-tts` 的身份令牌后，用目标 GitHub 环境里已有的 `S3_SECRET_ACCESS_KEY` 经 HKDF-SHA256 派生一次性密钥，以 AES-256-GCM 认证加密（AAD 绑定仓库、运行 ID 和目标名），将 Base64 密文经 job outputs 交给 `smoke`；`smoke` 解密并经 `::add-mask::` 遮罩后再交给测试。
 - 每个服务账号只拿到它要用的权限。
 
 ## 理由

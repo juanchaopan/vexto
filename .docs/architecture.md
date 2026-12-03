@@ -445,7 +445,7 @@ AI 评审只在本机做：开 PR 前做精简、正确性评审（级别 medium
 
 Google Cloud 的身份：不用任何长期的服务账号密钥。
 
-- GitHub 的部署任务通过 Workload Identity Federation 登录，提供方只接受本仓库、GitHub 环境 `staging` 的令牌，换成部署用的服务账号 `vexto-deploy`，有权推送镜像、更新 Cloud Run 和写 Secret Manager。仓库的 OIDC 设置 `use_immutable_subject` 是打开的，GitHub 签发的令牌用带所有者和仓库编号的不可变主体，所以 `vexto-deploy` 上的 `iam.workloadIdentityUser` 只授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，改名或重建的同名仓库对不上它。`vexto-deploy` 在它自己身上有 `iam.serviceAccountTokenCreator`：部署任务在部署完成后扮演它自己取 `vexto-tts` 的身份令牌，用 `S3_SECRET_ACCESS_KEY` 经 HKDF-SHA256 派生的一次性密钥做 AES-256-GCM 认证加密（AAD 绑定仓库、运行 ID、尝试次数和目标名），以 Base64 密文经 job outputs 交给没有 `id-token: write` 的独立 `smoke` 任务（见下文的冒烟测试和 0020）。
+- GitHub 的部署任务通过 Workload Identity Federation 登录，提供方只接受本仓库、GitHub 环境 `staging` 的令牌，换成部署用的服务账号 `vexto-deploy`，有权推送镜像、更新 Cloud Run 和写 Secret Manager。仓库的 OIDC 设置 `use_immutable_subject` 是打开的，GitHub 签发的令牌用带所有者和仓库编号的不可变主体，所以 `vexto-deploy` 上的 `iam.workloadIdentityUser` 只授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，改名或重建的同名仓库对不上它。`vexto-deploy` 在它自己身上有 `iam.serviceAccountTokenCreator`：部署任务在部署完成后扮演它自己取 `vexto-tts` 的身份令牌，用 `S3_SECRET_ACCESS_KEY` 经 HKDF-SHA256 派生的一次性密钥做 AES-256-GCM 认证加密（AAD 绑定仓库、运行 ID 和目标名），以 Base64 密文经 job outputs 交给没有 `id-token: write` 的独立 `smoke` 任务（见下文的冒烟测试和 0020）。
 - Web 应用用 Vercel 的 OIDC 令牌（Vercel 项目要开启 OIDC 联合），提供方只接受团队 `juanchaopan1` 的项目 `vexto-staging` 的 Production 环境，换成只有 `vexto-tts` 调用权限（Run Invoker）的服务账号。
 - 朗读服务和结算保护设成需要认证，只有 Run Invoker 能调用；Cloud Scheduler 和预算通知用各自的服务账号调用。
 - 收集任务和朗读服务的运行身份只能读模型存储桶和它们自己的 Secret Manager 密钥；结算保护的运行身份只能停用本项目的结算。
@@ -481,7 +481,7 @@ Vercel 项目 `vexto-staging` 的 Production 环境里只有部署写进去的�
 
 成员名单：`task member -- add|revoke|list <邮箱> --target <环境>` 修改目标环境数据库里的成员表。数据库连接地址由 Neon CLI（`neonctl`，用 `pnpm dlx` 临时运行，版本写死在 `Taskfile.yml` 里）按配置里写的该目标的 Neon 项目和分支取得，项目所有者事先在本机用它登录一次；地址只在内存里交给脚本，不显示，也不写进文件。不用 GitHub 工作流做这件事，因为公开仓库的运行日志和输入谁都能看，会暴露成员的邮箱。
 
-冒烟测试不需要外部账号，运行在部署工作流里独立的 `smoke` 任务中（没有 `id-token: write`，运行在固定版本的 Playwright Linux 容器里），和持有 Google 部署身份的 `deploy` 任务隔离在两台运行器上：`deploy` 取得 `vexto-tts` 的身份令牌后，用目标 GitHub 环境里已有的 `S3_SECRET_ACCESS_KEY` 经 HKDF-SHA256 派生一次性密钥，以 AES-256-GCM 认证加密（AAD 绑定仓库、运行 ID、尝试次数和目标名），将 Base64 密文通过 job outputs 交给 `smoke`；`smoke` 解密后立刻用 `::add-mask::` 遮罩，只通过环境变量交给测试。测试访问健康检查接口；确认没登录时 `/` 和 `/review/speak` 转到 Clerk 的登录页、`/api/me` 与 Speak 提交接口返回 401；朗读服务的冒烟测试只在一种浏览器项目里跑（每次部署只合成一次），用该身份令牌检查 `vexto-tts` 的 `GET /health`，请它把 `Hello` 合成到 `smoke/check.mp3`，再用目标的 `S3_*` 值从存储桶读回检查。`smoke` 任务没有 `id-token: write`、也没有 Google 凭据或部署密钥，测试代码及其依赖拿不到能换成 `vexto-deploy` 的令牌（见 0020）。生产只跑同时打了 `@production-safe` 的测试，这几个都是。
+冒烟测试不需要外部账号，运行在部署工作流里独立的 `smoke` 任务中（没有 `id-token: write`，运行在固定版本的 Playwright Linux 容器里），和持有 Google 部署身份的 `deploy` 任务隔离在两台运行器上：`deploy` 取得 `vexto-tts` 的身份令牌后，用目标 GitHub 环境里已有的 `S3_SECRET_ACCESS_KEY` 经 HKDF-SHA256 派生一次性密钥，以 AES-256-GCM 认证加密（AAD 绑定仓库、运行 ID 和目标名），将 Base64 密文通过 job outputs 交给 `smoke`；`smoke` 解密后立刻用 `::add-mask::` 遮罩，只通过环境变量交给测试。测试访问健康检查接口；确认没登录时 `/` 和 `/review/speak` 转到 Clerk 的登录页、`/api/me` 与 Speak 提交接口返回 401；朗读服务的冒烟测试只在一种浏览器项目里跑（每次部署只合成一次），用该身份令牌检查 `vexto-tts` 的 `GET /health`，请它把 `Hello` 合成到 `smoke/check.mp3`，再用目标的 `S3_*` 值从存储桶读回检查。`smoke` 任务没有 `id-token: write`、也没有 Google 凭据或部署密钥，测试代码及其依赖拿不到能换成 `vexto-deploy` 的令牌（见 0020）。生产只跑同时打了 `@production-safe` 的测试，这几个都是。
 
 ## 待定事项
 
