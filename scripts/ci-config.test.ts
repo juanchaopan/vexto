@@ -75,19 +75,27 @@ function readMapping(block: string, key: string) {
   return entries;
 }
 
+function containerImage(block: string) {
+  return /^\s+image:\s+(\S+)$/m.exec(block)?.[1];
+}
+
+function expectPinnedPlaywrightImage(block: string) {
+  const e2eImage = /'(mcr\.microsoft\.com\/playwright:v[^@'\s]+@sha256:[0-9a-f]{64})'/.exec(
+    testE2eScript,
+  )?.[1];
+  expect(e2eImage).toBeDefined();
+
+  const image = containerImage(block);
+  expect(image).toBe(e2eImage);
+
+  const imageVersion = /:v([^-@]+)-/.exec(image ?? '')?.[1];
+  expect(imageVersion).toBe(packageJson.devDependencies['@playwright/test']);
+  return image;
+}
+
 describe('.github/workflows/ci.yml', () => {
   it('runs test-component in the same pinned Playwright image as scripts/test-e2e.ts and package.json', () => {
-    const e2eImage = /'(mcr\.microsoft\.com\/playwright:v[^@'\s]+@sha256:[0-9a-f]{64})'/.exec(
-      testE2eScript,
-    )?.[1];
-    expect(e2eImage).toBeDefined();
-
-    const componentJob = jobBlock(ciWorkflow, 'test-component');
-    const ciImage = /^\s+image:\s+(\S+)$/m.exec(componentJob)?.[1];
-    expect(ciImage).toBe(e2eImage);
-
-    const imageVersion = /:v([^-@]+)-/.exec(ciImage ?? '')?.[1];
-    expect(imageVersion).toBe(packageJson.devDependencies['@playwright/test']);
+    expectPinnedPlaywrightImage(jobBlock(ciWorkflow, 'test-component'));
 
     const playwrightRule = renovateConfig.packageRules.find(
       (rule) => rule.groupName === 'Playwright',
@@ -114,24 +122,14 @@ describe('.github/workflows/ci.yml', () => {
 
 describe('.github/workflows/deploy-target.yml', () => {
   it('runs smoke tests in a separate smoke job without id-token in the pinned Playwright container', () => {
-    const e2eImage = /'(mcr\.microsoft\.com\/playwright:v[^@'\s]+@sha256:[0-9a-f]{64})'/.exec(
-      testE2eScript,
-    )?.[1];
-    expect(e2eImage).toBeDefined();
-
-    const componentImage = /^\s+image:\s+(\S+)$/m.exec(jobBlock(ciWorkflow, 'test-component'))?.[1];
     const smokeJob = jobBlock(deployTargetWorkflow, 'smoke');
 
     expect(readNeedsList(smokeJob)).toContain('deploy');
     expect(readMapping(smokeJob, 'permissions')).toEqual({ contents: 'read' });
     expect(smokeJob).not.toMatch(/^\s+id-token\s*:/m);
 
-    const smokeImage = /^\s+image:\s+(\S+)$/m.exec(smokeJob)?.[1];
-    expect(smokeImage).toBe(e2eImage);
-    expect(smokeImage).toBe(componentImage);
-
-    const imageVersion = /:v([^-@]+)-/.exec(smokeImage ?? '')?.[1];
-    expect(imageVersion).toBe(packageJson.devDependencies['@playwright/test']);
+    const smokeImage = expectPinnedPlaywrightImage(smokeJob);
+    expect(smokeImage).toBe(containerImage(jobBlock(ciWorkflow, 'test-component')));
     expect(smokeJob).toContain('task test-smoke');
   });
 
@@ -195,18 +193,13 @@ function projectRunsSpec(
 
 describe('playwright.config.ts', () => {
   it('runs e2e/tts.spec.ts in only one browser project while browser specs run in all projects', async () => {
-    const previousBaseUrl = process.env.E2E_BASE_URL;
-    process.env.E2E_BASE_URL = 'https://example.com';
+    vi.stubEnv('E2E_BASE_URL', 'https://example.com');
     let config: PlaywrightTestConfig;
     try {
       vi.resetModules();
       ({ default: config } = await import('../playwright.config.ts'));
     } finally {
-      if (previousBaseUrl === undefined) {
-        delete process.env.E2E_BASE_URL;
-      } else {
-        process.env.E2E_BASE_URL = previousBaseUrl;
-      }
+      vi.unstubAllEnvs();
     }
 
     const projects = config.projects ?? [];

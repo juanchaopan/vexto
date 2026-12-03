@@ -12,7 +12,6 @@ const KEY_BYTES = 32;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const HEADER_BYTES = 1 + SALT_BYTES + IV_BYTES + TAG_BYTES;
-const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 export interface SmokeTokenContext {
   repository: string;
@@ -68,9 +67,6 @@ export function unsealSmokeToken(sealed: string, keyMaterial: string, context: S
   assertKeyMaterial(keyMaterial);
   const aad = buildAad(context);
 
-  if (!BASE64URL_PATTERN.test(sealed)) {
-    throw new Error('Sealed smoke token is malformed.');
-  }
   const payload = Buffer.from(sealed, 'base64url');
   if (payload.toString('base64url') !== sealed || payload.length <= HEADER_BYTES) {
     throw new Error('Sealed smoke token is malformed.');

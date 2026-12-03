@@ -3,6 +3,7 @@
 //   node scripts/smoke-token.ts seal    reads plaintext token from stdin, writes sealed base64url
 //   node scripts/smoke-token.ts unseal  reads SEALED_TTS_ID_TOKEN from env, writes plaintext token
 // Both modes read S3_SECRET_ACCESS_KEY, GITHUB_REPOSITORY, GITHUB_RUN_ID and TARGET from env.
+import { text } from 'node:stream/consumers';
 import { sealSmokeToken, unsealSmokeToken, type SmokeTokenContext } from './lib/smoke-token.ts';
 
 function readRequiredEnv(name: string) {
@@ -21,16 +22,6 @@ function readContext(): SmokeTokenContext {
   };
 }
 
-async function readStdin() {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk);
-  }
-  return Buffer.concat(chunks)
-    .toString('utf8')
-    .replace(/\r?\n$/, '');
-}
-
 const args = process.argv.slice(2);
 const mode = args.length === 1 ? args[0] : undefined;
 
@@ -44,7 +35,7 @@ try {
   const context = readContext();
 
   if (mode === 'seal') {
-    const token = await readStdin();
+    const token = (await text(process.stdin)).replace(/\r?\n$/, '');
     const sealed = sealSmokeToken(token, keyMaterial, context);
     process.stdout.write(sealed);
   } else {
