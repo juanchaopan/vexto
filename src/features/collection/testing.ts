@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { setupServer } from 'msw/node';
 import postgres from 'postgres';
-import { migrateTestDatabase } from '../../../scripts/lib/test-services.ts';
+import { migrateTestDatabase, TEMPLATE_DATABASE } from '../../../scripts/lib/test-services.ts';
 import {
   collectionConfig,
   type CollectionConfig,
@@ -25,6 +25,7 @@ import { createObjectStorage, storageSettingsFromEnv } from '../../lib/storage/o
 import { COLLECT_LEASE_NAME } from './domain/collection-state.ts';
 import { occurrencesBetween } from './domain/schedule.ts';
 import type { HostResolver, ResolvedAddress } from './server/address-policy.ts';
+import { paragraphsOfHtml } from './server/article-extraction.ts';
 import {
   ArticleSynthesisError,
   type ArticleSynthesisRequest,
@@ -47,7 +48,14 @@ export type IsolatedDatabase = {
   close(): Promise<void>;
 };
 
-/** A new database in the test PostgreSQL, migrated from empty; close() drops it. */
+/** Advisory lock key serializing template-database clones across parallel test workers. */
+const TEMPLATE_CLONE_LOCK = 748_291_001;
+
+/**
+ * A new database in the test PostgreSQL with the migrated schema; close() drops it. Clones the
+ * template database created by startTestServices() when present, falling back to running the
+ * migration scripts directly.
+ */
 export async function isolatedDatabase(): Promise<IsolatedDatabase> {
   const serverUrl = process.env.DATABASE_URL;
   if (!serverUrl) {
@@ -55,10 +63,27 @@ export async function isolatedDatabase(): Promise<IsolatedDatabase> {
   }
   const name = `collect_${randomUUID().replaceAll('-', '')}`;
   const admin = postgres(serverUrl, { max: 1, onnotice: () => {} });
-  await admin.unsafe(`create database ${name}`);
   const url = new URL(serverUrl);
   url.pathname = `/${name}`;
-  await migrateTestDatabase(url.href);
+  try {
+    const [template] = await admin`
+      select 1 from pg_database where datname = ${TEMPLATE_DATABASE}`;
+    if (template) {
+      // PostgreSQL forbids concurrent CREATE DATABASE calls from the same template.
+      await admin`select pg_advisory_lock(${TEMPLATE_CLONE_LOCK})`;
+      try {
+        await admin.unsafe(`create database ${name} template ${TEMPLATE_DATABASE}`);
+      } finally {
+        await admin`select pg_advisory_unlock(${TEMPLATE_CLONE_LOCK})`;
+      }
+    } else {
+      await admin.unsafe(`create database ${name}`);
+      await migrateTestDatabase(url.href);
+    }
+  } catch (error) {
+    await admin.end({ timeout: 5 });
+    throw error;
+  }
   const connection = createDatabase(url.href, { max: 2 });
   return {
     database: connection.database,
@@ -69,6 +94,11 @@ export async function isolatedDatabase(): Promise<IsolatedDatabase> {
       await admin.end({ timeout: 5 });
     },
   };
+}
+
+/** Preloads jsdom and Readability in beforeAll so the first HTML-parsing test does not pay for it. */
+export async function warmHtmlTools(): Promise<void> {
+  await paragraphsOfHtml('');
 }
 
 /** Empties every table the job writes and leaves the lease free, as a fresh database has it. */

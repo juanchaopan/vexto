@@ -20,6 +20,7 @@ import {
   testBucket,
   testConfig,
   testDependencies,
+  warmHtmlTools,
   type IsolatedDatabase,
 } from '../features/collection/testing.ts';
 import { readMp3 } from '../features/speech/index.ts';
@@ -32,9 +33,8 @@ import { main } from './collect.ts';
 const FEED_URL = 'https://feeds.example.org/aeronautics.xml';
 const config = testConfig({ 'nasa-aeronautics': { url: FEED_URL, body: 'feed', perRun: 2 } });
 
-// Each case runs the whole job against the database. The first run that collects an article
-// also loads jsdom and Readability, and with the integration suite running side by side a run
-// takes several seconds, so the cases have more room than the default.
+// Each case runs the whole job against the database and bucket, and one synthesizes and uploads
+// an MP3, so the cases have more room than the default.
 const RUN_TIMEOUT = 30_000;
 
 const feeds = feedServer();
@@ -43,7 +43,7 @@ let logged: Record<string, unknown>[];
 
 beforeAll(async () => {
   feeds.listen();
-  db = await isolatedDatabase();
+  [db] = await Promise.all([isolatedDatabase(), warmHtmlTools()]);
 }, 120_000);
 
 afterAll(async () => {

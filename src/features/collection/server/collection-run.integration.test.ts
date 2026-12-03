@@ -26,6 +26,7 @@ import {
   testConfig,
   testDependencies,
   ttsFailure,
+  warmHtmlTools,
   type FeedEntryFixture,
   type IsolatedDatabase,
   type SynthesizerDouble,
@@ -57,7 +58,7 @@ beforeAll(async () => {
       requested.push(request.url);
     }
   });
-  db = await isolatedDatabase();
+  [db] = await Promise.all([isolatedDatabase(), warmHtmlTools()]);
   database = db.database;
 }, 120_000);
 
