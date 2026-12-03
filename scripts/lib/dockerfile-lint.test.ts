@@ -69,6 +69,19 @@ describe('resolveDockerfilePaths', () => {
     ).toEqual(['worker.Dockerfile', 'docker/job.Dockerfile', 'docker/app.Dockerfile']);
   });
 
+  it('deduplicates equivalent paths while preserving first-seen order', () => {
+    const absoluteWorker = path.join(root, 'worker.Dockerfile');
+    expect(
+      resolveDockerfilePaths(root, [
+        'worker.Dockerfile',
+        'docker/app.Dockerfile',
+        './worker.Dockerfile',
+        absoluteWorker,
+        'docker\\app.Dockerfile',
+      ]),
+    ).toEqual(['worker.Dockerfile', 'docker/app.Dockerfile']);
+  });
+
   it('rejects empty paths and the repository root itself', () => {
     expect(() => resolveDockerfilePaths(root, [''])).toThrow(/empty/i);
     expect(() => resolveDockerfilePaths(root, ['   '])).toThrow(/empty/i);

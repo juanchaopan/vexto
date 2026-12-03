@@ -49,10 +49,14 @@ export function discoverDockerfiles(rootDir: string) {
 
 /**
  * Validates and normalizes caller-provided Dockerfile paths into repository-relative POSIX paths.
- * Rejects empty paths, option-like paths starting with `-`, and any path outside `rootDir`.
+ * Rejects empty paths, option-like paths starting with `-`, and any path outside `rootDir`, and
+ * deduplicates equivalent paths while preserving their first-seen order.
  */
 export function resolveDockerfilePaths(rootDir: string, inputs: readonly string[]) {
-  return inputs.map((input) => {
+  const seen = new Set<string>();
+  const results: string[] = [];
+
+  for (const input of inputs) {
     if (input.trim() === '') {
       throw new Error('Dockerfile path must not be empty.');
     }
@@ -73,8 +77,13 @@ export function resolveDockerfilePaths(rootDir: string, inputs: readonly string[
     if (normalized.startsWith('-')) {
       throw new Error(`Dockerfile path must not start with "-": ${input}`);
     }
-    return normalized;
-  });
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      results.push(normalized);
+    }
+  }
+
+  return results;
 }
 
 /** Builds the `docker` arguments that run hadolint against `files` mounted read-only at `/work`. */
