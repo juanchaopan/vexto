@@ -9,7 +9,8 @@ import { testBucket } from '../src/lib/storage/testing.ts';
 // its service account for that address, and the S3_* values of the target's bucket. Elsewhere,
 // such as the end-to-end run against a local build, there is no service to call and the tests are
 // skipped. Requests go through fetch rather than Playwright's request context, so the token never
-// lands in a trace.
+// lands in a trace. Because the tests do not use a browser, playwright.config.ts runs this file
+// in only one browser project so each deployment synthesizes once.
 //
 // The synthesis writes only the fixed smoke object smoke/check.mp3, replacing the one the last
 // deployment wrote. The object has no audio row: nobody can play it, it is not counted against

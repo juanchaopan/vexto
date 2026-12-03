@@ -42,7 +42,9 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   projects: [
-    { name: 'iphone-webkit', use: { ...devices['iPhone 17'] } },
+    // e2e/tts.spec.ts calls the speech service directly without a browser, so it runs only in
+    // android-chromium to synthesize once per deployment.
+    { name: 'iphone-webkit', testIgnore: '**/tts.spec.ts', use: { ...devices['iPhone 17'] } },
     { name: 'android-chromium', use: { ...devices['Pixel 10'] } },
   ],
   // The stand-ins for OpenAI and Clerk start first. The application listens on every loopback
