@@ -71,4 +71,13 @@ describe('.github/workflows/ci.yml', () => {
     const deployJob = jobBlock(ciWorkflow, 'deploy-staging');
     expect(readNeedsList(deployJob)).toContain('dockerfile-lint');
   });
+
+  it('runs test-e2e without repository secrets and caches container dependencies', () => {
+    const e2eJob = jobBlock(ciWorkflow, 'test-e2e');
+    expect(e2eJob).not.toContain('secrets.');
+    expect(e2eJob).not.toContain('CLERK_SECRET_KEY');
+    expect(e2eJob).not.toContain('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY');
+    expect(e2eJob).toMatch(/uses:\s+actions\/cache@[0-9a-f]{40}\s+#\s+v\d+\.\d+\.\d+/);
+    expect(e2eJob).toContain('E2E_CACHE_DIR:');
+  });
 });

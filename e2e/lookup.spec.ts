@@ -1,4 +1,3 @@
-import { clerkSetup } from '@clerk/testing/playwright';
 import { expect as baseExpect, test, type Page, type TestInfo } from '@playwright/test';
 import { DEMO_ARTICLES, seedDemoArticles } from './support/articles.ts';
 import { ensureClerkUser, signInAndOpen, testEmail } from './support/clerk.ts';
@@ -17,7 +16,6 @@ const expect = baseExpect.configure({ timeout: 20_000 });
 
 test.beforeAll(async () => {
   test.setTimeout(120_000);
-  await clerkSetup();
   await seedDemoArticles();
 });
 

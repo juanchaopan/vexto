@@ -1,4 +1,3 @@
-import { clerkSetup } from '@clerk/testing/playwright';
 import {
   expect as baseExpect,
   type Browser,
@@ -169,7 +168,6 @@ export async function demoAccount(
   testInfo: TestInfo,
   role: string,
 ): Promise<DemoAccount> {
-  await clerkSetup();
   await seedDemoArticles();
   const email = testEmail(`screens-${role}`, testInfo);
   await ensureClerkUser(email, DEMO_PERSON);

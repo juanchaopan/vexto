@@ -7,12 +7,13 @@ import { defineConfig, devices } from '@playwright/test';
 const deployedUrl = process.env.E2E_BASE_URL;
 const inContainer = process.env.E2E_CONTAINER === '1';
 const port = process.env.E2E_PORT;
-// The stand-in for OpenAI listens on its own free port (e2e/support/openai-double.ts).
+// Stand-ins for OpenAI and Clerk listen on their own free ports inside the container.
 const openAiPort = process.env.E2E_OPENAI_PORT;
+const clerkPort = process.env.E2E_CLERK_PORT;
 // The name the container maps to its loopback address (scripts/test-e2e.ts).
 const host = process.env.E2E_HOST;
 
-if (!deployedUrl && !(inContainer && port && openAiPort && host)) {
+if (!deployedUrl && !(inContainer && port && openAiPort && clerkPort && host)) {
   throw new Error(
     'Run end-to-end tests with `task test-e2e` and smoke tests with `task test-smoke -- <url>`.',
   );
@@ -20,6 +21,8 @@ if (!deployedUrl && !(inContainer && port && openAiPort && host)) {
 
 const baseURL = deployedUrl ?? `http://${host}:${port}`;
 const openAiURL = `http://127.0.0.1:${openAiPort}`;
+const clerkURL = `http://127.0.0.1:${clerkPort}`;
+const clerkHostURL = `http://${host}:${clerkPort}`;
 
 export default defineConfig({
   testDir: 'e2e',
@@ -43,16 +46,23 @@ export default defineConfig({
     { name: 'iphone-webkit', use: { ...devices['iPhone 17'] } },
     { name: 'android-chromium', use: { ...devices['Pixel 10'] } },
   ],
-  // The stand-in for OpenAI starts first. The application listens on every loopback address,
-  // IPv4 and IPv6, so it answers under the mapped name and under the names Clerk's proxy passes
-  // requests on to; it calls the stand-in with a key that is not a real one, whatever .env.local
-  // holds. Their own output goes into the test output, so a failing page shows its error.
+  // The stand-ins for OpenAI and Clerk start first. The application listens on every loopback
+  // address, IPv4 and IPv6, and calls both stand-ins with fake keys whatever .env.local holds.
+  // Their output goes into the test output, so a failing page shows its error.
   webServer: deployedUrl
     ? undefined
     : [
         {
           command: `node e2e/support/openai-double.ts ${openAiPort}`,
           url: `${openAiURL}/health`,
+          reuseExistingServer: false,
+          timeout: 30_000,
+          stdout: 'pipe',
+          stderr: 'pipe',
+        },
+        {
+          command: `node e2e/support/clerk-double.ts ${clerkPort} ${host} ${port}`,
+          url: `${clerkURL}/health`,
           reuseExistingServer: false,
           timeout: 30_000,
           stdout: 'pipe',
@@ -68,6 +78,13 @@ export default defineConfig({
           env: {
             OPENAI_BASE_URL: `${openAiURL}/v1`,
             OPENAI_API_KEY: 'sk-e2e-not-a-real-key',
+            NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY ?? '',
+            CLERK_SECRET_KEY: process.env.CLERK_SECRET_KEY ?? '',
+            CLERK_API_URL: clerkURL,
+            NEXT_PUBLIC_CLERK_PROXY_URL: clerkHostURL,
+            NEXT_PUBLIC_CLERK_JS_URL: `${clerkHostURL}/clerk.browser.js`,
+            NEXT_PUBLIC_CLERK_UI_URL: `${clerkHostURL}/clerk.ui.js`,
+            NEXT_PUBLIC_CLERK_TELEMETRY_DISABLED: '1',
           },
         },
       ],
