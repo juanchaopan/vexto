@@ -7,7 +7,7 @@ import { createClerkDouble } from '../e2e/support/clerk-double.ts';
 let activeServer: Server | null = null;
 
 async function startDouble() {
-  const server = createClerkDouble({ host: 'vexto.localhost', appPort: 3000, clerkPort: 0 });
+  const server = createClerkDouble({ host: 'vexto.localhost', appPort: 3000 });
   activeServer = server;
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;

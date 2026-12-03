@@ -22,7 +22,6 @@ if (!deployedUrl && !(inContainer && port && openAiPort && clerkPort && host)) {
 const baseURL = deployedUrl ?? `http://${host}:${port}`;
 const openAiURL = `http://127.0.0.1:${openAiPort}`;
 const clerkURL = `http://127.0.0.1:${clerkPort}`;
-const clerkHostURL = `http://${host}:${clerkPort}`;
 
 export default defineConfig({
   testDir: 'e2e',
@@ -78,13 +77,6 @@ export default defineConfig({
           env: {
             OPENAI_BASE_URL: `${openAiURL}/v1`,
             OPENAI_API_KEY: 'sk-e2e-not-a-real-key',
-            NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY ?? '',
-            CLERK_SECRET_KEY: process.env.CLERK_SECRET_KEY ?? '',
-            CLERK_API_URL: clerkURL,
-            NEXT_PUBLIC_CLERK_PROXY_URL: clerkHostURL,
-            NEXT_PUBLIC_CLERK_JS_URL: `${clerkHostURL}/clerk.browser.js`,
-            NEXT_PUBLIC_CLERK_UI_URL: `${clerkHostURL}/clerk.ui.js`,
-            NEXT_PUBLIC_CLERK_TELEMETRY_DISABLED: '1',
           },
         },
       ],

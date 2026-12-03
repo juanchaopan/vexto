@@ -8,7 +8,6 @@ import {
   insertCard,
   insertCards,
   insertLookup,
-  setProgress,
   type CardSeed,
 } from '../../../features/vocabulary/testing.ts';
 import { expectApiError, readSuccess } from '../../../lib/api/testing.ts';
@@ -96,13 +95,18 @@ describe('GET /api/vocabulary', () => {
   });
 
   it('shows the cards of each tab', async () => {
-    await addCard('fresh');
-    const started = await addCard('started');
-    const done = await addCard('done');
-    await setProgress(member.id, started, 'spell', 2, hours(3));
-    for (const mode of ['speak', 'spell', 'translate'] as const) {
-      await setProgress(member.id, done, mode, 7, null);
-    }
+    await insertCards(member.id, [
+      { lemma: 'fresh' },
+      { lemma: 'started', progress: { spell: { round: 2, dueAt: hours(3) } } },
+      {
+        lemma: 'done',
+        progress: {
+          speak: { round: 7, dueAt: null },
+          spell: { round: 7, dueAt: null },
+          translate: { round: 7, dueAt: null },
+        },
+      },
+    ]);
 
     expect(lemmas(await listed({ state: 'new' }))).toEqual(['fresh']);
     expect(lemmas(await listed({ state: 'ongoing' }))).toEqual(['started']);
@@ -111,12 +115,17 @@ describe('GET /api/vocabulary', () => {
   });
 
   it('filters by the round of the next answer, or within a mode and across modes', async () => {
-    await addCard('alpha');
-    const beta = await addCard('beta');
-    const gamma = await addCard('gamma');
-    await setProgress(member.id, beta, 'spell', 2, hours(1));
-    await setProgress(member.id, gamma, 'spell', 7, null);
-    await setProgress(member.id, gamma, 'translate', 3, hours(1));
+    await insertCards(member.id, [
+      { lemma: 'alpha' },
+      { lemma: 'beta', progress: { spell: { round: 2, dueAt: hours(1) } } },
+      {
+        lemma: 'gamma',
+        progress: {
+          spell: { round: 7, dueAt: null },
+          translate: { round: 3, dueAt: hours(1) },
+        },
+      },
+    ]);
 
     expect(lemmas(await listed({ 'rounds.spell': '1' }))).toEqual(['alpha']);
     expect(lemmas(await listed({ 'rounds.spell': ['3', 'complete'] }))).toEqual(['beta', 'gamma']);
@@ -164,13 +173,12 @@ describe('GET /api/vocabulary', () => {
   });
 
   it('sorts by a mode’s round and next due time, new and completed words last', async () => {
-    const soon = await addCard('soon');
-    const later = await addCard('later');
-    await addCard('fresh');
-    const finished = await addCard('finished');
-    await setProgress(member.id, soon, 'translate', 1, hours(1));
-    await setProgress(member.id, later, 'translate', 4, hours(30));
-    await setProgress(member.id, finished, 'translate', 7, null);
+    await insertCards(member.id, [
+      { lemma: 'soon', progress: { translate: { round: 1, dueAt: hours(1) } } },
+      { lemma: 'later', progress: { translate: { round: 4, dueAt: hours(30) } } },
+      { lemma: 'fresh' },
+      { lemma: 'finished', progress: { translate: { round: 7, dueAt: null } } },
+    ]);
 
     expect(lemmas(await listed({ sort: 'translateNext' }))).toEqual([
       'soon',

@@ -50,18 +50,25 @@ type SessionClaims = {
 export type ClerkDoubleOptions = {
   host: string;
   appPort: number;
-  clerkPort: number;
 };
 
 const SESSION_LIFETIME_SECONDS = 3600;
 // Session JWT category header expected by @clerk/backend's jwtCategories check.
 const JWT_CATEGORY_SESSION_TOKEN = 'cl_B7d4PD111AAA';
 const DEV_BROWSER_COOKIE = '__clerk_db_jwt=e2e-dev-browser; Path=/; SameSite=Lax';
+const CLEAR_SESSION_COOKIES = [
+  '__session=; Path=/; Max-Age=0; SameSite=Lax',
+  '__client_uat=0; Path=/; SameSite=Lax',
+] as const;
 const STALE_COOKIE_REASONS = new Set([
   'session-token-without-client-uat',
   'client-uat-without-session-token',
   'session-token-iat-before-client-uat',
 ]);
+
+function prefixedId(prefix: string): string {
+  return `${prefix}_${randomUUID().replace(/-/g, '')}`;
+}
 
 function base64Url(input: Buffer | string): string {
   return Buffer.from(input).toString('base64url');
@@ -165,8 +172,12 @@ function corsHeaders(request: IncomingMessage, allowedOrigin: string): Record<st
 
 function browserScriptSource(clerkBaseUrl: string): string {
   const baseUrlLiteral = JSON.stringify(clerkBaseUrl);
+  const devBrowserCookieLiteral = JSON.stringify(DEV_BROWSER_COOKIE);
+  const clearSessionCookiesLiteral = JSON.stringify(CLEAR_SESSION_COOKIES);
   return `(() => {
   const BASE_URL = ${baseUrlLiteral};
+  const DEV_BROWSER_COOKIE = ${devBrowserCookieLiteral};
+  const CLEAR_SESSION_COOKIES = ${clearSessionCookiesLiteral};
   let loaded = false;
   let status = 'loading';
   let loadOptions = {};
@@ -188,14 +199,15 @@ function browserScriptSource(clerkBaseUrl: string): string {
   }
 
   function writeSessionCookies(token, iat) {
-    document.cookie = '__clerk_db_jwt=e2e-dev-browser; Path=/; SameSite=Lax';
+    document.cookie = DEV_BROWSER_COOKIE;
     document.cookie = '__session=' + token + '; Path=/; SameSite=Lax';
     document.cookie = '__client_uat=' + String(iat) + '; Path=/; SameSite=Lax';
   }
 
   function clearSessionCookies() {
-    document.cookie = '__session=; Path=/; Max-Age=0; SameSite=Lax';
-    document.cookie = '__client_uat=0; Path=/; SameSite=Lax';
+    for (const cookie of CLEAR_SESSION_COOKIES) {
+      document.cookie = cookie;
+    }
   }
 
   const client = {
@@ -246,6 +258,19 @@ function browserScriptSource(clerkBaseUrl: string): string {
     }
   }
 
+  function activateSession(data) {
+    writeSessionCookies(data.token, data.iat);
+    applySessionData(data);
+    emitResources();
+  }
+
+  function clearSession() {
+    activeUser = null;
+    activeSession = null;
+    clearSessionCookies();
+    emitResources();
+  }
+
   async function refreshSessionToken(sessionId) {
     const response = await fetch(BASE_URL + '/v1/e2e/sessions/' + encodeURIComponent(sessionId) + '/token', {
       method: 'POST',
@@ -254,9 +279,7 @@ function browserScriptSource(clerkBaseUrl: string): string {
       return null;
     }
     const data = await response.json();
-    writeSessionCookies(data.token, data.iat);
-    applySessionData(data);
-    emitResources();
+    activateSession(data);
     return data.token;
   }
 
@@ -398,27 +421,19 @@ function browserScriptSource(clerkBaseUrl: string): string {
     async setActive(params) {
       const sessionId = params && params.session;
       if (!sessionId) {
-        activeUser = null;
-        activeSession = null;
-        clearSessionCookies();
-        emitResources();
+        clearSession();
         return;
       }
-      let data = pendingSessions.get(sessionId);
+      const data = pendingSessions.get(sessionId);
       pendingSessions.delete(sessionId);
-      if (!data) {
-        const response = await fetch(
-          BASE_URL + '/v1/e2e/sessions/' + encodeURIComponent(sessionId) + '/token',
-          { method: 'POST' },
-        );
-        if (!response.ok) {
-          throw new Error('Could not activate session ' + sessionId + '.');
-        }
-        data = await response.json();
+      if (data) {
+        activateSession(data);
+        return;
       }
-      writeSessionCookies(data.token, data.iat);
-      applySessionData(data);
-      emitResources();
+      const token = await refreshSessionToken(sessionId);
+      if (!token) {
+        throw new Error('Could not activate session ' + sessionId + '.');
+      }
     },
     async signOut(options) {
       const sessionId = activeSession ? activeSession.id : null;
@@ -429,10 +444,7 @@ function browserScriptSource(clerkBaseUrl: string): string {
           body: JSON.stringify({ sessionId }),
         }).catch(() => undefined);
       }
-      activeUser = null;
-      activeSession = null;
-      clearSessionCookies();
-      emitResources();
+      clearSession();
       const target = (options && options.redirectUrl) || loadOptions.afterSignOutUrl;
       if (target) {
         window.location.assign(target);
@@ -514,7 +526,7 @@ export function createClerkDouble(options: ClerkDoubleOptions): Server {
       exp: iat + SESSION_LIFETIME_SECONDS,
       iat,
       iss: issuer,
-      jti: `tok_${randomUUID()}`,
+      jti: prefixedId('tok'),
       nbf: iat - 5,
       sid: session.id,
       sts: 'active',
@@ -574,6 +586,30 @@ export function createClerkDouble(options: ClerkDoubleOptions): Server {
     response.end(JSON.stringify(body));
   }
 
+  function sendError(
+    request: IncomingMessage,
+    response: ServerResponse,
+    status: number,
+    message: string,
+  ) {
+    sendJson(request, response, status, { errors: [{ message }] });
+  }
+
+  async function readJsonOr400(
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<Record<string, unknown> | null> {
+    try {
+      return await readJsonBody(request);
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        sendError(request, response, 400, 'Invalid JSON.');
+        return null;
+      }
+      throw error;
+    }
+  }
+
   function sendJs(request: IncomingMessage, response: ServerResponse, source: string) {
     response.writeHead(200, {
       ...corsHeaders(request, allowedOrigin),
@@ -583,11 +619,23 @@ export function createClerkDouble(options: ClerkDoubleOptions): Server {
     response.end(source);
   }
 
-  const server = createServer((request, response) => {
-    const method = request.method ?? 'GET';
+  let clerkBaseUrl = '';
+  let cachedBrowserScript = '';
+
+  function resolveListeningState() {
     const address = server.address();
-    const activePort = typeof address === 'object' && address ? address.port : options.clerkPort;
-    const clerkBaseUrl = `http://${options.host}:${activePort}`;
+    if (!address || typeof address !== 'object') {
+      throw new Error('Clerk double server is not listening on a TCP port.');
+    }
+    clerkBaseUrl = `http://${options.host}:${address.port}`;
+    cachedBrowserScript = browserScriptSource(clerkBaseUrl);
+  }
+
+  async function handleRequest(request: IncomingMessage, response: ServerResponse) {
+    if (!clerkBaseUrl) {
+      resolveListeningState();
+    }
+    const method = request.method ?? 'GET';
     const url = new URL(request.url ?? '/', clerkBaseUrl);
 
     if (method === 'OPTIONS') {
@@ -602,7 +650,7 @@ export function createClerkDouble(options: ClerkDoubleOptions): Server {
     }
 
     if (method === 'GET' && url.pathname === '/clerk.browser.js') {
-      sendJs(request, response, browserScriptSource(clerkBaseUrl));
+      sendJs(request, response, cachedBrowserScript);
       return;
     }
 
@@ -619,14 +667,13 @@ export function createClerkDouble(options: ClerkDoubleOptions): Server {
     if (method === 'GET' && url.pathname === '/v1/client/handshake') {
       const redirectParam = url.searchParams.get('redirect_url');
       if (!redirectParam) {
-        sendJson(request, response, 400, { errors: [{ message: 'Missing redirect_url.' }] });
+        sendError(request, response, 400, 'Missing redirect_url.');
         return;
       }
       const reason = url.searchParams.get('__clerk_handshake_reason') ?? '';
-      const directives = [DEV_BROWSER_COOKIE];
+      const directives: string[] = [DEV_BROWSER_COOKIE];
       if (STALE_COOKIE_REASONS.has(reason)) {
-        directives.push('__session=; Path=/; Max-Age=0; SameSite=Lax');
-        directives.push('__client_uat=0; Path=/; SameSite=Lax');
+        directives.push(...CLEAR_SESSION_COOKIES);
       }
       const nonce = randomUUID();
       handshakeNonces.set(nonce, directives);
@@ -659,128 +706,114 @@ export function createClerkDouble(options: ClerkDoubleOptions): Server {
       return;
     }
 
+    if (method === 'POST' && url.pathname === '/v1/users') {
+      const body = await readJsonOr400(request, response);
+      if (!body) {
+        return;
+      }
+      const emails = Array.isArray(body.email_address)
+        ? body.email_address.filter((item): item is string => typeof item === 'string')
+        : [];
+      const email = emails[0]?.trim();
+      if (!email) {
+        sendError(request, response, 422, 'email_address is required.');
+        return;
+      }
+      const existing = [...usersById.values()].find(
+        (candidate) => candidate.email.toLowerCase() === email.toLowerCase(),
+      );
+      if (existing) {
+        sendError(request, response, 422, 'Email address already exists.');
+        return;
+      }
+      const now = Date.now();
+      const user: StoredUser = {
+        id: prefixedId('user'),
+        emailId: prefixedId('idn'),
+        email,
+        firstName: typeof body.first_name === 'string' ? body.first_name : null,
+        lastName: typeof body.last_name === 'string' ? body.last_name : null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      usersById.set(user.id, user);
+      sendJson(request, response, 200, backendUserJson(user));
+      return;
+    }
+
     const userMatch = /^\/v1\/users\/([^/]+)$/.exec(url.pathname);
-    if (userMatch && method === 'GET') {
+    if (userMatch && (method === 'GET' || method === 'PATCH')) {
       const user = usersById.get(decodeURIComponent(userMatch[1]));
       if (!user) {
-        sendJson(request, response, 404, { errors: [{ message: 'User not found.' }] });
+        sendError(request, response, 404, 'User not found.');
         return;
+      }
+      if (method === 'PATCH') {
+        const body = await readJsonOr400(request, response);
+        if (!body) {
+          return;
+        }
+        if (typeof body.first_name === 'string' || body.first_name === null) {
+          user.firstName = body.first_name;
+        }
+        if (typeof body.last_name === 'string' || body.last_name === null) {
+          user.lastName = body.last_name;
+        }
+        user.updatedAt = Date.now();
       }
       sendJson(request, response, 200, backendUserJson(user));
       return;
     }
 
-    if (method === 'POST' && url.pathname === '/v1/users') {
-      readJsonBody(request)
-        .then((body) => {
-          const emails = Array.isArray(body.email_address)
-            ? body.email_address.filter((item): item is string => typeof item === 'string')
-            : [];
-          const email = emails[0]?.trim();
-          if (!email) {
-            sendJson(request, response, 422, {
-              errors: [{ message: 'email_address is required.' }],
-            });
-            return;
-          }
-          const existing = [...usersById.values()].find(
-            (candidate) => candidate.email.toLowerCase() === email.toLowerCase(),
-          );
-          if (existing) {
-            sendJson(request, response, 422, {
-              errors: [{ message: 'Email address already exists.' }],
-            });
-            return;
-          }
-          const now = Date.now();
-          const user: StoredUser = {
-            id: `user_${randomUUID().replace(/-/g, '')}`,
-            emailId: `idn_${randomUUID().replace(/-/g, '')}`,
-            email,
-            firstName: typeof body.first_name === 'string' ? body.first_name : null,
-            lastName: typeof body.last_name === 'string' ? body.last_name : null,
-            createdAt: now,
-            updatedAt: now,
-          };
-          usersById.set(user.id, user);
-          sendJson(request, response, 200, backendUserJson(user));
-        })
-        .catch(() => sendJson(request, response, 400, { errors: [{ message: 'Invalid JSON.' }] }));
-      return;
-    }
-
-    if (userMatch && method === 'PATCH') {
-      const user = usersById.get(decodeURIComponent(userMatch[1]));
-      if (!user) {
-        sendJson(request, response, 404, { errors: [{ message: 'User not found.' }] });
+    if (method === 'POST' && url.pathname === '/v1/sign_in_tokens') {
+      const body = await readJsonOr400(request, response);
+      if (!body) {
         return;
       }
-      readJsonBody(request)
-        .then((body) => {
-          if (typeof body.first_name === 'string' || body.first_name === null) {
-            user.firstName = body.first_name;
-          }
-          if (typeof body.last_name === 'string' || body.last_name === null) {
-            user.lastName = body.last_name;
-          }
-          user.updatedAt = Date.now();
-          sendJson(request, response, 200, backendUserJson(user));
-        })
-        .catch(() => sendJson(request, response, 400, { errors: [{ message: 'Invalid JSON.' }] }));
-      return;
-    }
-
-    if (method === 'POST' && url.pathname === '/v1/sign_in_tokens') {
-      readJsonBody(request)
-        .then((body) => {
-          const userId = typeof body.user_id === 'string' ? body.user_id : '';
-          if (!usersById.has(userId)) {
-            sendJson(request, response, 404, { errors: [{ message: 'User not found.' }] });
-            return;
-          }
-          const expiresInSeconds =
-            typeof body.expires_in_seconds === 'number' && body.expires_in_seconds > 0
-              ? body.expires_in_seconds
-              : 300;
-          const token = `tok_${randomUUID().replace(/-/g, '')}`;
-          tickets.set(token, { userId, expiresAt: Date.now() + expiresInSeconds * 1000 });
-          sendJson(request, response, 200, {
-            object: 'sign_in_token',
-            id: `sign_${randomUUID().replace(/-/g, '')}`,
-            user_id: userId,
-            token,
-            status: 'pending',
-          });
-        })
-        .catch(() => sendJson(request, response, 400, { errors: [{ message: 'Invalid JSON.' }] }));
+      const userId = typeof body.user_id === 'string' ? body.user_id : '';
+      if (!usersById.has(userId)) {
+        sendError(request, response, 404, 'User not found.');
+        return;
+      }
+      const expiresInSeconds =
+        typeof body.expires_in_seconds === 'number' && body.expires_in_seconds > 0
+          ? body.expires_in_seconds
+          : 300;
+      const token = prefixedId('tok');
+      tickets.set(token, { userId, expiresAt: Date.now() + expiresInSeconds * 1000 });
+      sendJson(request, response, 200, {
+        object: 'sign_in_token',
+        id: prefixedId('sign'),
+        user_id: userId,
+        token,
+        status: 'pending',
+      });
       return;
     }
 
     if (method === 'POST' && url.pathname === '/v1/e2e/sign-in') {
-      readJsonBody(request)
-        .then((body) => {
-          const ticket = typeof body.ticket === 'string' ? body.ticket : '';
-          const entry = tickets.get(ticket);
-          tickets.delete(ticket);
-          if (!entry || entry.expiresAt <= Date.now()) {
-            sendJson(request, response, 401, {
-              errors: [{ message: 'Invalid or expired sign-in ticket.' }],
-            });
-            return;
-          }
-          const user = usersById.get(entry.userId);
-          if (!user) {
-            sendJson(request, response, 404, { errors: [{ message: 'User not found.' }] });
-            return;
-          }
-          const session: StoredSession = {
-            id: `sess_${randomUUID().replace(/-/g, '')}`,
-            userId: user.id,
-          };
-          sessions.set(session.id, session);
-          sendJson(request, response, 200, mintSessionToken(session, user));
-        })
-        .catch(() => sendJson(request, response, 400, { errors: [{ message: 'Invalid JSON.' }] }));
+      const body = await readJsonOr400(request, response);
+      if (!body) {
+        return;
+      }
+      const ticket = typeof body.ticket === 'string' ? body.ticket : '';
+      const entry = tickets.get(ticket);
+      tickets.delete(ticket);
+      if (!entry || entry.expiresAt <= Date.now()) {
+        sendError(request, response, 401, 'Invalid or expired sign-in ticket.');
+        return;
+      }
+      const user = usersById.get(entry.userId);
+      if (!user) {
+        sendError(request, response, 404, 'User not found.');
+        return;
+      }
+      const session: StoredSession = {
+        id: prefixedId('sess'),
+        userId: user.id,
+      };
+      sessions.set(session.id, session);
+      sendJson(request, response, 200, mintSessionToken(session, user));
       return;
     }
 
@@ -806,7 +839,7 @@ export function createClerkDouble(options: ClerkDoubleOptions): Server {
       const session = sessions.get(decodeURIComponent(sessionTokenMatch[1]));
       const user = session ? usersById.get(session.userId) : undefined;
       if (!session || !user) {
-        sendJson(request, response, 404, { errors: [{ message: 'Session not found.' }] });
+        sendError(request, response, 404, 'Session not found.');
         return;
       }
       sendJson(request, response, 200, mintSessionToken(session, user));
@@ -814,19 +847,33 @@ export function createClerkDouble(options: ClerkDoubleOptions): Server {
     }
 
     if (method === 'POST' && url.pathname === '/v1/e2e/sign-out') {
-      readJsonBody(request)
-        .then((body) => {
-          if (typeof body.sessionId === 'string') {
-            sessions.delete(body.sessionId);
-          }
-          sendJson(request, response, 200, { ok: true });
-        })
-        .catch(() => sendJson(request, response, 400, { errors: [{ message: 'Invalid JSON.' }] }));
+      const body = await readJsonOr400(request, response);
+      if (!body) {
+        return;
+      }
+      if (typeof body.sessionId === 'string') {
+        sessions.delete(body.sessionId);
+      }
+      sendJson(request, response, 200, { ok: true });
       return;
     }
 
-    sendJson(request, response, 404, { errors: [{ message: 'Not found.' }] });
+    sendError(request, response, 404, 'Not found.');
+  }
+
+  const server = createServer((request, response) => {
+    void handleRequest(request, response).catch((error: unknown) => {
+      if (!response.headersSent) {
+        sendError(
+          request,
+          response,
+          500,
+          error instanceof Error ? error.message : 'Internal server error.',
+        );
+      }
+    });
   });
+  server.on('listening', resolveListeningState);
 
   return server;
 }
@@ -845,5 +892,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error('Usage: node e2e/support/clerk-double.ts <clerkPort> <host> <appPort>');
     process.exit(1);
   }
-  createClerkDouble({ clerkPort, host, appPort }).listen(clerkPort, '127.0.0.1');
+  createClerkDouble({ host, appPort }).listen(clerkPort, '127.0.0.1');
 }

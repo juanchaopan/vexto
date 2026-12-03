@@ -74,77 +74,84 @@ async function distinctFreePorts(count: number): Promise<number[]> {
   return [...ports];
 }
 
-let wroteCache = false;
-let exitCode = 0;
+const requiredHost: string = host;
+const requiredPnpmVersion: string = pnpmVersion;
 
-try {
-  if (installedPnpmVersion() !== pnpmVersion) {
+let wroteCache = false;
+
+async function runInContainer(): Promise<number> {
+  if (installedPnpmVersion() !== requiredPnpmVersion) {
     wroteCache = true;
-    exitCode = await run(
+    const code = await run(
       'npm',
-      ['install', '--global', '--prefix', pnpmPrefix, `pnpm@${pnpmVersion}`],
+      ['install', '--global', '--prefix', pnpmPrefix, `pnpm@${requiredPnpmVersion}`],
       { env: baseEnv },
     );
-  }
-
-  if (exitCode === 0) {
-    const expectedStamp = buildDepsStamp(repoRoot, {
-      nodeVersion: process.version,
-      platform: process.platform,
-      arch: process.arch,
-      pnpmVersion,
-    });
-    const nodeModulesDir = path.join(repoRoot, 'node_modules');
-    if (hasValidDepsCache(nodeModulesDir, expectedStamp)) {
-      console.log('Reusing cached container dependencies.');
-    } else {
-      wroteCache = true;
-      exitCode = await run(
-        pnpm,
-        [
-          'install',
-          '--frozen-lockfile',
-          '--store-dir',
-          pnpmStore,
-          '--config.confirm-modules-purge=false',
-        ],
-        { env: baseEnv },
-      );
-      if (exitCode === 0) {
-        writeDepsStamp(nodeModulesDir, expectedStamp);
-      }
+    if (code !== 0) {
+      return code;
     }
   }
 
-  if (exitCode === 0) {
-    const [appPort, openAiPort, clerkPort] = await distinctFreePorts(3);
-    const clerkHostURL = `http://${host}:${clerkPort}`;
-    const clerkEnv: Record<string, string> = {
-      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: E2E_CLERK_PUBLISHABLE_KEY,
-      CLERK_SECRET_KEY: E2E_CLERK_SECRET_KEY,
-      CLERK_API_URL: `http://127.0.0.1:${clerkPort}`,
-      NEXT_PUBLIC_CLERK_PROXY_URL: clerkHostURL,
-      NEXT_PUBLIC_CLERK_JS_URL: `${clerkHostURL}/clerk.browser.js`,
-      NEXT_PUBLIC_CLERK_UI_URL: `${clerkHostURL}/clerk.ui.js`,
-      NEXT_PUBLIC_CLERK_TELEMETRY_DISABLED: '1',
-    };
-
-    const buildEnv = { ...baseEnv, ...clerkEnv };
-    exitCode = await run(pnpm, ['exec', 'next', 'build'], { env: buildEnv });
-
-    if (exitCode === 0) {
-      const testEnv: NodeJS.ProcessEnv = {
-        ...buildEnv,
-        E2E_PORT: String(appPort),
-        E2E_OPENAI_PORT: String(openAiPort),
-        E2E_CLERK_PORT: String(clerkPort),
-      };
-      const playwrightArgs = ['test', ...process.argv.slice(2)];
-      exitCode = await runPackageBin('@playwright/test', 'playwright', playwrightArgs, {
-        env: testEnv,
-      });
+  const expectedStamp = buildDepsStamp(repoRoot, {
+    nodeVersion: process.version,
+    platform: process.platform,
+    arch: process.arch,
+    pnpmVersion: requiredPnpmVersion,
+  });
+  const nodeModulesDir = path.join(repoRoot, 'node_modules');
+  if (hasValidDepsCache(nodeModulesDir, expectedStamp)) {
+    console.log('Reusing cached container dependencies.');
+  } else {
+    wroteCache = true;
+    const code = await run(
+      pnpm,
+      [
+        'install',
+        '--frozen-lockfile',
+        '--store-dir',
+        pnpmStore,
+        '--config.confirm-modules-purge=false',
+      ],
+      { env: baseEnv },
+    );
+    if (code !== 0) {
+      return code;
     }
+    writeDepsStamp(nodeModulesDir, expectedStamp);
   }
+
+  const [appPort, openAiPort, clerkPort] = await distinctFreePorts(3);
+  const clerkHostURL = `http://${requiredHost}:${clerkPort}`;
+  const clerkEnv: Record<string, string> = {
+    NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: E2E_CLERK_PUBLISHABLE_KEY,
+    CLERK_SECRET_KEY: E2E_CLERK_SECRET_KEY,
+    CLERK_API_URL: `http://127.0.0.1:${clerkPort}`,
+    NEXT_PUBLIC_CLERK_PROXY_URL: clerkHostURL,
+    NEXT_PUBLIC_CLERK_JS_URL: `${clerkHostURL}/clerk.browser.js`,
+    NEXT_PUBLIC_CLERK_UI_URL: `${clerkHostURL}/clerk.ui.js`,
+    NEXT_PUBLIC_CLERK_TELEMETRY_DISABLED: '1',
+  };
+
+  const buildEnv = { ...baseEnv, ...clerkEnv };
+  const buildCode = await run(pnpm, ['exec', 'next', 'build'], { env: buildEnv });
+  if (buildCode !== 0) {
+    return buildCode;
+  }
+
+  const testEnv: NodeJS.ProcessEnv = {
+    ...buildEnv,
+    E2E_PORT: String(appPort),
+    E2E_OPENAI_PORT: String(openAiPort),
+    E2E_CLERK_PORT: String(clerkPort),
+  };
+  return runPackageBin('@playwright/test', 'playwright', ['test', ...process.argv.slice(2)], {
+    env: testEnv,
+  });
+}
+
+let exitCode = 1;
+try {
+  exitCode = await runInContainer();
 } finally {
   await handBackOutputs(wroteCache);
 }

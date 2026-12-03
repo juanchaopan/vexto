@@ -122,6 +122,16 @@ export function readManifest(packageName?: string): PackageManifest {
   return JSON.parse(readFileSync(manifestPath, 'utf8')) as PackageManifest;
 }
 
+/** Resolves the entry file of an installed package's bin command. */
+export function packageBinPath(packageName: string, binName: string): string {
+  const { bin } = readManifest(packageName);
+  const entry = typeof bin === 'string' ? bin : bin?.[binName];
+  if (!entry) {
+    throw new Error(`${packageName} has no "${binName}" command`);
+  }
+  return path.join(repoRoot, 'node_modules', packageName, entry);
+}
+
 /**
  * Runs an installed package's command with the current Node binary. Starting the entry file
  * directly avoids the shell wrappers in node_modules/.bin, which differ between Windows and POSIX.
@@ -132,13 +142,7 @@ export function runPackageBin(
   args: readonly string[],
   options: RunOptions = {},
 ) {
-  const { bin } = readManifest(packageName);
-  const entry = typeof bin === 'string' ? bin : bin?.[binName];
-  if (!entry) {
-    throw new Error(`${packageName} has no "${binName}" command`);
-  }
-  const entryPath = path.join(repoRoot, 'node_modules', packageName, entry);
-  return run(process.execPath, [entryPath, ...args], options);
+  return run(process.execPath, [packageBinPath(packageName, binName), ...args], options);
 }
 
 /** Calls `work` with a new temporary directory and removes the directory when it settles. */

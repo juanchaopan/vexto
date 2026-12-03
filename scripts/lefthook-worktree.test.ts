@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { readManifest, repoRoot } from './lib/node-tools.ts';
+import { packageBinPath, repoRoot } from './lib/node-tools.ts';
 
 const lefthookConfig = readFileSync(path.join(repoRoot, 'lefthook.yml'), 'utf8');
 
@@ -29,15 +29,6 @@ function topLevelSection(yaml: string, sectionName: string) {
   }
   const end = lines.findIndex((line, index) => index > start && /^[a-z0-9_-]+:/.test(line));
   return lines.slice(start, end === -1 ? undefined : end).join('\n');
-}
-
-function lefthookEntryPath() {
-  const { bin } = readManifest('lefthook');
-  const entry = typeof bin === 'string' ? bin : bin?.lefthook;
-  if (!entry) {
-    throw new Error('lefthook package has no "lefthook" command.');
-  }
-  return path.join(repoRoot, 'node_modules', 'lefthook', entry);
 }
 
 function cleanEnv(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
@@ -70,10 +61,6 @@ describe('lefthook.yml', () => {
       "pnpm exec commitlint --edit '{1}'",
       "node scripts/check-commits.ts --message-file '{1}'",
     ]);
-    for (const command of commands) {
-      expect(command).toContain("'{1}'");
-      expect(command.replaceAll("'{1}'", '')).not.toContain('{1}');
-    }
   });
 
   it('uses non-overlapping doublestar globs for the dockerfile pre-commit job', () => {
@@ -146,7 +133,7 @@ describe('lefthook.yml', () => {
 
         const installResult = spawnSync(
           process.execPath,
-          [lefthookEntryPath(), 'install', 'commit-msg'],
+          [packageBinPath('lefthook', 'lefthook'), 'install', 'commit-msg'],
           {
             cwd: worktree,
             env: hookEnv,
