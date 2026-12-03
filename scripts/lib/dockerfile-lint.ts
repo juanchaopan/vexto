@@ -63,17 +63,20 @@ export function resolveDockerfilePaths(rootDir: string, inputs: readonly string[
     if (input.startsWith('-')) {
       throw new Error(`Dockerfile path must not start with "-": ${input}`);
     }
-    const resolved = path.resolve(rootDir, input);
+    const posixInput = input.replaceAll('\\', '/');
+    const resolved = path.resolve(rootDir, posixInput);
     const relative = path.relative(rootDir, resolved);
+    const normalized = normalizePath(relative);
     if (
-      relative === '' ||
-      relative === '..' ||
-      relative.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relative)
+      normalized === '' ||
+      normalized.startsWith('/') ||
+      path.isAbsolute(relative) ||
+      normalized === '..' ||
+      normalized.startsWith('../') ||
+      normalized.split('/').includes('..')
     ) {
       throw new Error(`Dockerfile path must be inside the repository: ${input}`);
     }
-    const normalized = normalizePath(relative);
     if (normalized.startsWith('-')) {
       throw new Error(`Dockerfile path must not start with "-": ${input}`);
     }

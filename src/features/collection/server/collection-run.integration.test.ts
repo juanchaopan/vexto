@@ -58,7 +58,12 @@ beforeAll(async () => {
       requested.push(request.url);
     }
   });
-  [db] = await Promise.all([isolatedDatabase(), warmHtmlTools()]);
+  await Promise.all([
+    isolatedDatabase().then((created) => {
+      db = created;
+    }),
+    warmHtmlTools(),
+  ]);
   database = db.database;
 }, 120_000);
 

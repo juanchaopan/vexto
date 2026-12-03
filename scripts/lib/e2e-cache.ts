@@ -1,7 +1,7 @@
 // Fingerprints the inputs that determine container node_modules contents so scripts/e2e-in-container.ts
 // skips `pnpm install` when the cached dependencies already match the current lockfile and runtime.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 export const E2E_DEPS_STAMP_FILE = '.vexto-e2e-deps.json';
@@ -91,4 +91,9 @@ export function hasValidDepsCache(nodeModulesDir: string, expected: DepsCacheSta
 export function writeDepsStamp(nodeModulesDir: string, stamp: DepsCacheStamp): void {
   const stampPath = path.join(nodeModulesDir, E2E_DEPS_STAMP_FILE);
   writeFileSync(stampPath, `${JSON.stringify(stamp, null, 2)}\n`, 'utf8');
+}
+
+/** Removes any existing dependency cache stamp inside `nodeModulesDir`. */
+export function clearDepsStamp(nodeModulesDir: string): void {
+  rmSync(path.join(nodeModulesDir, E2E_DEPS_STAMP_FILE), { force: true });
 }

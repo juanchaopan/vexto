@@ -61,10 +61,19 @@ const CLEAR_SESSION_COOKIES = [
   '__client_uat=0; Path=/; SameSite=Lax',
 ] as const;
 const STALE_COOKIE_REASONS = new Set([
-  'session-token-without-client-uat',
-  'client-uat-without-session-token',
-  'session-token-iat-before-client-uat',
+  'session-token-but-no-client-uat',
+  'client-uat-but-no-session-token',
+  'session-token-nbf',
+  'session-token-iat-in-the-future',
 ]);
+const EXPIRED_REFRESH_REASON_PREFIX = 'session-token-expired-refresh-';
+
+function shouldClearStaleCookies(reason: string | null): boolean {
+  return Boolean(
+    reason &&
+    (STALE_COOKIE_REASONS.has(reason) || reason.startsWith(EXPIRED_REFRESH_REASON_PREFIX)),
+  );
+}
 
 function prefixedId(prefix: string): string {
   return `${prefix}_${randomUUID().replace(/-/g, '')}`;
@@ -149,7 +158,7 @@ function clientUserJson(user: StoredUser) {
   };
 }
 
-async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   for await (const chunk of request) {
     chunks.push(chunk as Buffer);
@@ -157,7 +166,7 @@ async function readJsonBody(request: IncomingMessage): Promise<Record<string, un
   if (chunks.length === 0) {
     return {};
   }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
 }
 
 function corsHeaders(request: IncomingMessage, allowedOrigin: string): Record<string, string> {
@@ -183,6 +192,7 @@ function browserScriptSource(clerkBaseUrl: string): string {
   let loadOptions = {};
   let activeUser = null;
   let activeSession = null;
+  let sessionEpoch = 0;
   const listeners = new Set();
   const statusListeners = new Set();
   const pendingSessions = new Map();
@@ -259,12 +269,14 @@ function browserScriptSource(clerkBaseUrl: string): string {
   }
 
   function activateSession(data) {
+    sessionEpoch += 1;
     writeSessionCookies(data.token, data.iat);
     applySessionData(data);
     emitResources();
   }
 
   function clearSession() {
+    sessionEpoch += 1;
     activeUser = null;
     activeSession = null;
     clearSessionCookies();
@@ -272,13 +284,17 @@ function browserScriptSource(clerkBaseUrl: string): string {
   }
 
   async function refreshSessionToken(sessionId) {
+    const epoch = sessionEpoch;
     const response = await fetch(BASE_URL + '/v1/e2e/sessions/' + encodeURIComponent(sessionId) + '/token', {
       method: 'POST',
     });
-    if (!response.ok) {
+    if (!response.ok || epoch !== sessionEpoch) {
       return null;
     }
     const data = await response.json();
+    if (epoch !== sessionEpoch) {
+      return null;
+    }
     activateSession(data);
     return data.token;
   }
@@ -399,19 +415,22 @@ function browserScriptSource(clerkBaseUrl: string): string {
       const token = readCookie('__session');
       const clientUat = readCookie('__client_uat');
       if (token && clientUat && clientUat !== '0') {
+        const epoch = sessionEpoch;
         try {
           const response = await fetch(BASE_URL + '/v1/e2e/session', {
             headers: { Authorization: 'Bearer ' + token },
           });
-          if (response.ok) {
+          if (response.ok && epoch === sessionEpoch) {
             const data = await response.json();
-            if (data.signedIn) {
+            if (epoch === sessionEpoch && data.signedIn) {
               applySessionData(data);
             }
           }
         } catch {
-          activeUser = null;
-          activeSession = null;
+          if (epoch === sessionEpoch) {
+            activeUser = null;
+            activeSession = null;
+          }
         }
       }
       loaded = true;
@@ -436,6 +455,7 @@ function browserScriptSource(clerkBaseUrl: string): string {
       }
     },
     async signOut(options) {
+      sessionEpoch += 1;
       const sessionId = activeSession ? activeSession.id : null;
       if (sessionId) {
         await fetch(BASE_URL + '/v1/e2e/sign-out', {
@@ -599,11 +619,33 @@ export function createClerkDouble(options: ClerkDoubleOptions): Server {
     request: IncomingMessage,
     response: ServerResponse,
   ): Promise<Record<string, unknown> | null> {
+    let parsed: unknown;
     try {
-      return await readJsonBody(request);
+      parsed = await readJsonBody(request);
     } catch (error) {
       if (error instanceof SyntaxError) {
         sendError(request, response, 400, 'Invalid JSON.');
+        return null;
+      }
+      throw error;
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      sendError(request, response, 400, 'Expected a JSON object.');
+      return null;
+    }
+    return parsed as Record<string, unknown>;
+  }
+
+  function decodePathParamOr400(
+    raw: string,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): string | null {
+    try {
+      return decodeURIComponent(raw);
+    } catch (error) {
+      if (error instanceof URIError) {
+        sendError(request, response, 400, 'Invalid path parameter.');
         return null;
       }
       throw error;
@@ -670,14 +712,20 @@ export function createClerkDouble(options: ClerkDoubleOptions): Server {
         sendError(request, response, 400, 'Missing redirect_url.');
         return;
       }
-      const reason = url.searchParams.get('__clerk_handshake_reason') ?? '';
+      let target: URL;
+      try {
+        target = new URL(redirectParam);
+      } catch {
+        sendError(request, response, 400, 'Invalid redirect_url.');
+        return;
+      }
+      const reason = url.searchParams.get('__clerk_handshake_reason');
       const directives: string[] = [DEV_BROWSER_COOKIE];
-      if (STALE_COOKIE_REASONS.has(reason)) {
+      if (shouldClearStaleCookies(reason)) {
         directives.push(...CLEAR_SESSION_COOKIES);
       }
       const nonce = randomUUID();
       handshakeNonces.set(nonce, directives);
-      const target = new URL(redirectParam);
       target.searchParams.set('__clerk_handshake_nonce', nonce);
       response.writeHead(307, {
         Location: target.toString(),
@@ -743,7 +791,11 @@ export function createClerkDouble(options: ClerkDoubleOptions): Server {
 
     const userMatch = /^\/v1\/users\/([^/]+)$/.exec(url.pathname);
     if (userMatch && (method === 'GET' || method === 'PATCH')) {
-      const user = usersById.get(decodeURIComponent(userMatch[1]));
+      const userId = decodePathParamOr400(userMatch[1], request, response);
+      if (userId === null) {
+        return;
+      }
+      const user = usersById.get(userId);
       if (!user) {
         sendError(request, response, 404, 'User not found.');
         return;
@@ -836,7 +888,11 @@ export function createClerkDouble(options: ClerkDoubleOptions): Server {
 
     const sessionTokenMatch = /^\/v1\/e2e\/sessions\/([^/]+)\/token$/.exec(url.pathname);
     if (sessionTokenMatch && method === 'POST') {
-      const session = sessions.get(decodeURIComponent(sessionTokenMatch[1]));
+      const sessionId = decodePathParamOr400(sessionTokenMatch[1], request, response);
+      if (sessionId === null) {
+        return;
+      }
+      const session = sessions.get(sessionId);
       const user = session ? usersById.get(session.userId) : undefined;
       if (!session || !user) {
         sendError(request, response, 404, 'Session not found.');

@@ -5,7 +5,12 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { buildDepsStamp, hasValidDepsCache, writeDepsStamp } from './lib/e2e-cache.ts';
+import {
+  buildDepsStamp,
+  clearDepsStamp,
+  hasValidDepsCache,
+  writeDepsStamp,
+} from './lib/e2e-cache.ts';
 import { freePort, readManifest, repoRoot, run, runPackageBin } from './lib/node-tools.ts';
 
 if (process.env.E2E_CONTAINER !== '1') {
@@ -42,7 +47,14 @@ const baseEnv: NodeJS.ProcessEnv = {
 };
 
 function installedPnpmVersion() {
-  return existsSync(pnpm) ? execFileSync(pnpm, ['--version'], { encoding: 'utf8' }).trim() : '';
+  if (!existsSync(pnpm)) {
+    return '';
+  }
+  try {
+    return execFileSync(pnpm, ['--version'], { encoding: 'utf8' }).trim();
+  } catch {
+    return '';
+  }
 }
 
 // Files written into the mounted repository (and the CI cache bind-mounts when updated) belong to
@@ -103,6 +115,7 @@ async function runInContainer(): Promise<number> {
     console.log('Reusing cached container dependencies.');
   } else {
     wroteCache = true;
+    clearDepsStamp(nodeModulesDir);
     const code = await run(
       pnpm,
       [

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -171,9 +171,17 @@ describe('lefthook.yml', () => {
           'chore(hooks): verify spaced worktree path (#6)',
         );
       } finally {
-        // Remove the node_modules link first so temp directory cleanup only unlinks the pointer.
-        rmSync(worktreeNodeModules, { recursive: true, force: true });
-        await rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        try {
+          // Remove the node_modules link first so temp directory cleanup only unlinks the pointer.
+          await rm(worktreeNodeModules, {
+            recursive: true,
+            force: true,
+            maxRetries: 5,
+            retryDelay: 100,
+          });
+        } finally {
+          await rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        }
       }
     },
     WORKTREE_CASE_TIMEOUT,

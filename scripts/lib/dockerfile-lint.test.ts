@@ -76,6 +76,7 @@ describe('resolveDockerfilePaths', () => {
         'worker.Dockerfile',
         'docker/app.Dockerfile',
         './worker.Dockerfile',
+        'sub\\..\\worker.Dockerfile',
         absoluteWorker,
         'docker\\app.Dockerfile',
       ]),
@@ -86,6 +87,7 @@ describe('resolveDockerfilePaths', () => {
     expect(() => resolveDockerfilePaths(root, [''])).toThrow(/empty/i);
     expect(() => resolveDockerfilePaths(root, ['   '])).toThrow(/empty/i);
     expect(() => resolveDockerfilePaths(root, ['.'])).toThrow(/inside the repository/i);
+    expect(() => resolveDockerfilePaths(root, ['.\\'])).toThrow(/inside the repository/i);
   });
 
   it('rejects paths outside the repository root', () => {
@@ -93,9 +95,16 @@ describe('resolveDockerfilePaths', () => {
     expect(() => resolveDockerfilePaths(root, ['../outside.Dockerfile'])).toThrow(
       /inside the repository/i,
     );
+    expect(() => resolveDockerfilePaths(root, ['..\\outside.Dockerfile'])).toThrow(
+      /inside the repository/i,
+    );
     expect(() => resolveDockerfilePaths(root, ['sub/../../outside.Dockerfile'])).toThrow(
       /inside the repository/i,
     );
+    expect(() => resolveDockerfilePaths(root, ['sub\\..\\..\\outside.Dockerfile'])).toThrow(
+      /inside the repository/i,
+    );
+    expect(() => resolveDockerfilePaths(root, ['\\etc\\passwd'])).toThrow(/inside the repository/i);
     expect(() => resolveDockerfilePaths(root, [outside])).toThrow(/inside the repository/i);
   });
 

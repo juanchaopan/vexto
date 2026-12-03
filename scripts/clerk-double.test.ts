@@ -192,4 +192,76 @@ describe('e2e/support/clerk-double', () => {
       directives: ['__clerk_db_jwt=e2e-dev-browser; Path=/; SameSite=Lax'],
     });
   });
+
+  it('clears stale session cookies for matching handshake reasons and rejects invalid redirect_url', async () => {
+    const { baseUrl } = await startDouble();
+    const expectedClearDirectives = [
+      '__clerk_db_jwt=e2e-dev-browser; Path=/; SameSite=Lax',
+      '__session=; Path=/; Max-Age=0; SameSite=Lax',
+      '__client_uat=0; Path=/; SameSite=Lax',
+    ];
+
+    for (const reason of [
+      'client-uat-but-no-session-token',
+      'session-token-but-no-client-uat',
+      'session-token-nbf',
+      'session-token-iat-in-the-future',
+      'session-token-expired-refresh-non-eligible-no-refresh-cookie',
+    ]) {
+      const handshakeRes = await fetch(
+        `${baseUrl}/v1/client/handshake?redirect_url=${encodeURIComponent('http://vexto.localhost:3000/')}&__clerk_handshake_reason=${encodeURIComponent(reason)}`,
+        { redirect: 'manual' },
+      );
+      expect(handshakeRes.status).toBe(307);
+      const nonce = new URL(handshakeRes.headers.get('location') ?? '').searchParams.get(
+        '__clerk_handshake_nonce',
+      );
+      expect(nonce).toBeTruthy();
+
+      const payloadRes = await fetch(
+        `${baseUrl}/v1/clients/handshake_payload?nonce=${encodeURIComponent(nonce!)}`,
+      );
+      expect(payloadRes.status).toBe(200);
+      expect(await payloadRes.json()).toEqual({ directives: expectedClearDirectives });
+    }
+
+    const invalidRedirectRes = await fetch(
+      `${baseUrl}/v1/client/handshake?redirect_url=${encodeURIComponent('not-a-valid-url')}`,
+      { redirect: 'manual' },
+    );
+    expect(invalidRedirectRes.status).toBe(400);
+    expect(await invalidRedirectRes.json()).toEqual({
+      errors: [{ message: 'Invalid redirect_url.' }],
+    });
+  });
+
+  it('returns 400 for non-object JSON bodies and malformed path parameters', async () => {
+    const { baseUrl } = await startDouble();
+
+    for (const rawBody of ['null', 'false', '0', '""', '[]']) {
+      const res = await fetch(`${baseUrl}/v1/users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: rawBody,
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        errors: [{ message: 'Expected a JSON object.' }],
+      });
+    }
+
+    const badUserIdRes = await fetch(`${baseUrl}/v1/users/%ZZ`);
+    expect(badUserIdRes.status).toBe(400);
+    expect(await badUserIdRes.json()).toEqual({
+      errors: [{ message: 'Invalid path parameter.' }],
+    });
+
+    const badSessionIdRes = await fetch(`${baseUrl}/v1/e2e/sessions/%ZZ/token`, {
+      method: 'POST',
+    });
+    expect(badSessionIdRes.status).toBe(400);
+    expect(await badSessionIdRes.json()).toEqual({
+      errors: [{ message: 'Invalid path parameter.' }],
+    });
+  });
 });

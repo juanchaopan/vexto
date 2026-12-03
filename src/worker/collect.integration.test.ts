@@ -43,7 +43,12 @@ let logged: Record<string, unknown>[];
 
 beforeAll(async () => {
   feeds.listen();
-  [db] = await Promise.all([isolatedDatabase(), warmHtmlTools()]);
+  await Promise.all([
+    isolatedDatabase().then((created) => {
+      db = created;
+    }),
+    warmHtmlTools(),
+  ]);
 }, 120_000);
 
 afterAll(async () => {

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   buildDepsStamp,
+  clearDepsStamp,
   computeDepsFingerprint,
   E2E_DEPS_STAMP_FILE,
   hasValidDepsCache,
@@ -79,6 +80,29 @@ describe('e2e-cache', () => {
       writeFileSync(path.join(nodeModules, E2E_DEPS_STAMP_FILE), '{not-json');
       expect(readDepsStamp(nodeModules)).toBeNull();
       expect(hasValidDepsCache(nodeModules, expected)).toBe(false);
+    });
+  });
+
+  it('invalidates a previously valid cache with clearDepsStamp and is a no-op when absent', async () => {
+    await withTempDir('vexto-e2e-cache-', async (dir) => {
+      writeFixtureFiles(dir);
+      const nodeModules = path.join(dir, 'node_modules');
+      const expected = buildDepsStamp(dir, baseMeta);
+
+      // Clearing before node_modules or the stamp exists succeeds without throwing.
+      expect(() => clearDepsStamp(nodeModules)).not.toThrow();
+
+      mkdirSync(nodeModules, { recursive: true });
+      writeFileSync(path.join(nodeModules, '.modules.yaml'), 'hoistPattern: []\n');
+      writeDepsStamp(nodeModules, expected);
+      expect(hasValidDepsCache(nodeModules, expected)).toBe(true);
+
+      clearDepsStamp(nodeModules);
+      expect(readDepsStamp(nodeModules)).toBeNull();
+      expect(hasValidDepsCache(nodeModules, expected)).toBe(false);
+
+      // Clearing again when already absent is a no-op.
+      expect(() => clearDepsStamp(nodeModules)).not.toThrow();
     });
   });
 });

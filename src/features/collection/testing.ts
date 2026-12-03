@@ -51,6 +51,38 @@ export type IsolatedDatabase = {
 /** Advisory lock key serializing template-database clones across parallel test workers. */
 const TEMPLATE_CLONE_LOCK = 748_291_001;
 
+async function cloneFromTemplate(admin: postgres.Sql, name: string): Promise<void> {
+  // PostgreSQL forbids concurrent CREATE DATABASE calls from the same template.
+  await admin`select pg_advisory_lock(${TEMPLATE_CLONE_LOCK})`;
+  try {
+    await admin.unsafe(`create database ${name} template ${TEMPLATE_DATABASE}`);
+  } finally {
+    try {
+      await admin`select pg_advisory_unlock(${TEMPLATE_CLONE_LOCK})`;
+    } catch {
+      // Best-effort unlock so a connection error here never masks an earlier failure.
+    }
+  }
+}
+
+async function createAndMigrateDatabase(
+  admin: postgres.Sql,
+  name: string,
+  databaseUrl: string,
+): Promise<void> {
+  await admin.unsafe(`create database ${name}`);
+  try {
+    await migrateTestDatabase(databaseUrl);
+  } catch (error) {
+    try {
+      await admin.unsafe(`drop database if exists ${name} with (force)`);
+    } catch {
+      // Ignore cleanup errors so the migration failure surfaces intact.
+    }
+    throw error;
+  }
+}
+
 /**
  * A new database in the test PostgreSQL with the migrated schema; close() drops it. Clones the
  * template database created by startTestServices() when present, falling back to running the
@@ -69,16 +101,9 @@ export async function isolatedDatabase(): Promise<IsolatedDatabase> {
     const [template] = await admin`
       select 1 from pg_database where datname = ${TEMPLATE_DATABASE}`;
     if (template) {
-      // PostgreSQL forbids concurrent CREATE DATABASE calls from the same template.
-      await admin`select pg_advisory_lock(${TEMPLATE_CLONE_LOCK})`;
-      try {
-        await admin.unsafe(`create database ${name} template ${TEMPLATE_DATABASE}`);
-      } finally {
-        await admin`select pg_advisory_unlock(${TEMPLATE_CLONE_LOCK})`;
-      }
+      await cloneFromTemplate(admin, name);
     } else {
-      await admin.unsafe(`create database ${name}`);
-      await migrateTestDatabase(url.href);
+      await createAndMigrateDatabase(admin, name, url.href);
     }
   } catch (error) {
     await admin.end({ timeout: 5 });
