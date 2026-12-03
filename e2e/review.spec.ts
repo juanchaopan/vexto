@@ -1,4 +1,3 @@
-import { clerkSetup } from '@clerk/testing/playwright';
 import { expect as baseExpect, test, type Page, type TestInfo } from '@playwright/test';
 import { ensureClerkUser, signInAndOpen, testEmail } from './support/clerk.ts';
 import { inviteMember } from './support/members.ts';
@@ -17,11 +16,6 @@ import { holdAndReleaseSpeak, installSpeakRecorder } from './support/speak-recor
 // of this file run one after another in one worker per browser.
 test.describe.configure({ mode: 'default', timeout: 120_000 });
 const expect = baseExpect.configure({ timeout: 20_000 });
-
-test.beforeAll(async () => {
-  test.setTimeout(120_000);
-  await clerkSetup();
-});
 
 const due = { round: 2, dueInMinutes: -60 };
 const waiting = { round: 1, dueInMinutes: 1440 };

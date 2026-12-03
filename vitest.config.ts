@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { playwright } from '@vitest/browser-playwright';
 import { defineConfig } from 'vitest/config';
 
@@ -17,10 +18,16 @@ const nodeTestKinds = [
 const namedNodeTests = nodeTestKinds.map(({ kind }) => `**/*.${kind}.test.ts`);
 
 // The global setup starts the containers once per run and the setup file puts their runtime
-// values into process.env of every test file.
+// values into process.env of every test file. Container-backed projects share one PostgreSQL and
+// one S3Mock container and spawn child processes, so bounding worker count prevents CPU,
+// connection and module-transform contention on many-core hosts while staying within smaller
+// runners' parallelism. A dedicated groupOrder keeps that worker cap isolated if multiple
+// projects run together.
 const testServices = {
   globalSetup: ['scripts/test-services-setup.ts'],
   setupFiles: ['scripts/test-services-env.ts'],
+  maxWorkers: Math.min(4, availableParallelism()),
+  sequence: { groupOrder: 1 },
 };
 
 // Phone-size viewport, matching the devices the application is built for.

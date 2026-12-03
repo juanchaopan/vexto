@@ -1,23 +1,16 @@
-import { clerkSetup } from '@clerk/testing/playwright';
 import { expect as baseExpect, test, type Page } from '@playwright/test';
 import { ensureClerkUser, signInAndOpen, testEmail } from './support/clerk.ts';
 import { acceptedTermsVersion, forgetMember, inviteMember } from './support/members.ts';
 
 // Signing in, the member and terms gates, and the account menu (.docs/design/screens.md, 01–04,
-// 51 and 62), against the Clerk development instance in Clerk's testing mode. What a visitor
-// without a session gets is in sign-in.spec.ts.
+// 51 and 62), against the local Clerk stand-in. What a visitor without a session gets is in
+// sign-in.spec.ts.
 
-// Signing in takes a good part of the default 30 seconds, and the first page after signing in
-// asks the server for the member's profile before it shows anything; with every test file
-// running side by side in both browsers, those requests can take several seconds, so the tests
-// have more room than the defaults and run one after another in one worker per browser.
+// With every test file running side by side in both browsers, requests to the built application
+// can take several seconds, so the tests have more room than the defaults and run one after
+// another in one worker per browser.
 test.describe.configure({ mode: 'default', timeout: 120_000 });
 const expect = baseExpect.configure({ timeout: 20_000 });
-
-test.beforeAll(async () => {
-  test.setTimeout(120_000);
-  await clerkSetup();
-});
 
 /** The Articles screen's title; the terms also have a section headed Articles, one level down. */
 function articlesTitle(page: Page) {

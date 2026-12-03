@@ -49,7 +49,7 @@
     },
     {
       "description": [
-        "The Playwright packages and the end-to-end container image move together in one pull request for every update type, because scripts/test-e2e.ts fails when their versions differ. This rule comes after the non-major group, so it wins over it.",
+        "The Playwright packages and container images (scripts/test-e2e.ts and test-component in .github/workflows/ci.yml) move together in one pull request for every update type, because scripts/test-e2e.ts and unit tests fail when their versions differ. This rule comes after the non-major group, so it wins over it.",
         "The group waits as long as other npm packages do. The image's registry publishes no release dates, so the image is not aged itself (timestamp-optional) and the packages' age holds the whole group: no update is dropped from the group while it waits (internalChecksFilter none), and the branch is created only once every aged update has passed (prCreation not-pending)."
       ],
       "matchPackageNames": ["@playwright/test", "playwright", "mcr.microsoft.com/playwright"],
@@ -71,7 +71,7 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Container images the scripts start, written as '<image>:<tag>@sha256:<digest>': the Playwright image in scripts/test-e2e.ts, and the PostgreSQL and S3Mock images of the test services in scripts/lib/test-services.ts.",
+      "description": "Container images the scripts start, written as '<image>:<tag>@sha256:<digest>': the Playwright image in scripts/test-e2e.ts, the hadolint image in scripts/lint-dockerfile.ts, and the PostgreSQL and S3Mock images of the test services in scripts/lib/test-services.ts.",
       "managerFilePatterns": ["/^scripts/.+\\.ts$/"],
       "matchStrings": [
         "'(?<depName>[a-z0-9][a-z0-9._/-]*):(?<currentValue>[^@'\\s]+)@(?<currentDigest>sha256:[0-9a-f]{64})'"

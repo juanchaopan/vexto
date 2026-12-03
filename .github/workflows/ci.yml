@@ -218,6 +218,23 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
       - run: task workflows-lint
 
+  # Runs hadolint inside its pinned container image through Docker on the runner; the wrapper
+  # script uses only Node.js built-ins, so no dependencies are installed.
+  dockerfile-lint:
+    name: dockerfile-lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup # zizmor: ignore[self-repository]
+        with:
+          install: 'false'
+      - run: task dockerfile-lint
+
   test-unit:
     name: test-unit
     runs-on: ubuntu-24.04
@@ -231,9 +248,15 @@ jobs:
       - uses: ./.github/actions/setup # zizmor: ignore[self-repository]
       - run: task test-unit
 
+  # Runs inside the pinned Playwright Linux container, which already carries Chromium, WebKit and
+  # their system libraries. Its tag and digest must stay in sync with scripts/test-e2e.ts and
+  # @playwright/test in package.json.
   test-component:
     name: test-component
     runs-on: ubuntu-24.04
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+      options: --init --ipc=host
     timeout-minutes: 20
     permissions:
       contents: read
@@ -242,8 +265,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup # zizmor: ignore[self-repository]
-      - name: Install the browsers and their system libraries
-        run: task browsers -- --with-deps
       - run: task test-component
 
   # lame is the MP3 encoder the Cloud Run image installs from its distribution's packages; with
@@ -339,11 +360,9 @@ jobs:
       - if: steps.changes.outputs.migrations == 'true'
         run: task test-migration
 
-  # Runs Playwright in the pinned container through Docker on the runner. The container's named
-  # volumes start empty on every runner, so each run installs the Linux dependencies afresh.
-  # The tests sign in through the Clerk development instance in Clerk's testing mode; its keys
-  # come from the repository secret and variable of the same names, and scripts/test-e2e.ts hands
-  # them to the container by name.
+  # Runs Playwright in the pinned container through Docker on the runner. The container's Linux
+  # dependencies and pnpm store are cached across runs keyed by the lockfile and container script,
+  # and sign-in goes through the local Clerk stand-in (e2e/support/clerk-double.ts) with fake keys.
   test-e2e:
     name: test-e2e
     runs-on: ubuntu-24.04
@@ -355,10 +374,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup # zizmor: ignore[self-repository]
+      - name: Cache container dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/e2e-cache
+          key: e2e-deps-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'pnpm-workspace.yaml', 'scripts/test-e2e.ts') }}
+          restore-keys: |
+            e2e-deps-${{ runner.os }}-
       - run: task test-e2e
         env:
-          CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
-          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
+          E2E_CACHE_DIR: ${{ runner.temp }}/e2e-cache
       - name: Keep the report and screenshot differences of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -419,6 +444,7 @@ jobs:
       - audit
       - secrets-scan
       - workflows-lint
+      - dockerfile-lint
       - test-unit
       - test-component
       - test-integration

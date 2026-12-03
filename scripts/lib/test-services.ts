@@ -8,6 +8,7 @@
 // production: DATABASE_URL and the S3_* names of scripts/lib/runtime-env.ts. The storage
 // credentials are fixed test values, since S3Mock does not check them.
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
+import postgres from 'postgres';
 import {
   GenericContainer,
   Network,
@@ -26,6 +27,8 @@ export const S3MOCK_IMAGE =
 const S3MOCK_PORT = 9090;
 const POSTGRES_PORT = 5432;
 const DATABASE = 'vexto';
+/** Clean, migrated copy of the test database that isolated test databases clone from. */
+export const TEMPLATE_DATABASE = 'vexto_template';
 const BUCKET = 'vexto-test-audio';
 const REGION = 'us-east-1';
 
@@ -99,6 +102,18 @@ export async function migrateTestDatabase(databaseUrl: string) {
   }
 }
 
+/** Clones the freshly migrated database into a template so isolated test databases skip migrations. */
+async function createTemplateDatabase(databaseUrl: string) {
+  const adminUrl = new URL(databaseUrl);
+  adminUrl.pathname = '/postgres';
+  const admin = postgres(adminUrl.href, { max: 1, onnotice: () => {} });
+  try {
+    await admin.unsafe(`create database ${TEMPLATE_DATABASE} template ${DATABASE}`);
+  } finally {
+    await admin.end({ timeout: 5 });
+  }
+}
+
 function networkEnvOf(postgres: StartedPostgreSqlContainer) {
   const user = encodeURIComponent(postgres.getUsername());
   const password = encodeURIComponent(postgres.getPassword());
@@ -127,6 +142,7 @@ export async function startTestServices(options: { onNetwork?: boolean } = {}) {
       `http://${s3.getHost()}:${s3.getMappedPort(S3MOCK_PORT)}`,
     );
     await migrateTestDatabase(env.DATABASE_URL);
+    await createTemplateDatabase(env.DATABASE_URL);
     const services: TestServices = {
       env,
       networkEnv: networkEnvOf(postgres),

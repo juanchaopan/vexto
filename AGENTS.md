@@ -51,10 +51,11 @@ vexto 是一个手机网页应用，用来听读英文文章、AI 查词和间�
 | `task audit`                                                | `pnpm audit`，有高危或严重漏洞就失败                                                                                     |
 | `task secrets-scan`                                         | gitleaks 扫描整个提交历史里的密钥；传 `--staged` 时只扫暂存的改动                                                        |
 | `task workflows-lint`                                       | actionlint 和 zizmor 检查 GitHub Actions 工作流和仓库里的 action                                                         |
+| `task dockerfile-lint`                                      | hadolint（固定摘要的 Docker 镜像）检查仓库里的 Dockerfile（需要 Docker）                                                 |
 | `task commits-check`                                        | commitlint 和项目的提交规则，默认检查 `origin/main..HEAD`，可以传 `FROM`、`TO`、`BRANCH`                                 |
-| `task check`                                                | 依次跑格式、lint、文档格式、类型检查、架构规则、重复代码、许可证、依赖漏洞和密钥扫描                                     |
+| `task check`                                                | 依次跑格式、lint、文档格式、类型检查、架构规则、重复代码、许可证、依赖漏洞、密钥扫描和容器配置（需要 Docker）            |
 | `task test-unit`                                            | Vitest 单元测试（Node）                                                                                                  |
-| `task test-component`                                       | Vitest 浏览器模式的组件测试，Chromium 和 WebKit 各跑一遍                                                                 |
+| `task test-component`                                       | Vitest 浏览器模式的组件测试，Chromium 和 WebKit 各跑一遍；CI 在固定版本的 Playwright Linux 容器里运行                    |
 | `task test-integration`                                     | 集成测试，自己起停一次性的 PostgreSQL 和 S3Mock 容器（需要 Docker）                                                      |
 | `task test-security`                                        | 安全测试：登录、权限、用户数据隔离、恶意输入；容器和集成测试一样                                                         |
 | `task test-migration`                                       | 迁移测试，每次都跑全部                                                                                                   |
@@ -76,11 +77,11 @@ vexto 是一个手机网页应用，用来听读英文文章、AI 查词和间�
 
 git hook 由 lefthook 管理，`task setup` 会装好。hook 调用和 CI 相同的 Task 命令，只是范围缩小到暂存的文件或受影响的测试。不要用 `--no-verify` 跳过 hook；跳过了 CI 也会再查一遍。
 
-| 时机       | 检查                                                                                                                                                                   |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 提交前     | 暂存的文件：Prettier、ESLint、markdownlint（只查 `task docs-lint` 范围内的，即 `.docs/` 和根目录的 Markdown）、gitleaks；改了工作流或 action 时跑 actionlint 和 zizmor |
-| 写提交信息 | commitlint 和项目的提交规则（类型、issue 号、`Step:` 尾行、步骤允许改的文件）                                                                                          |
-| 推送前     | 类型检查，以及相对 `origin/main` 受影响的单元测试                                                                                                                      |
+| 时机       | 检查                                                                                                                                                                                                  |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 提交前     | 暂存的文件：Prettier、ESLint、markdownlint（只查 `task docs-lint` 范围内的，即 `.docs/` 和根目录的 Markdown）、gitleaks；改了工作流或 action 时跑 actionlint 和 zizmor；改了 Dockerfile 时跑 hadolint |
+| 写提交信息 | commitlint 和项目的提交规则（类型、issue 号、`Step:` 尾行、步骤允许改的文件）                                                                                                                         |
+| 推送前     | 类型检查，以及相对 `origin/main` 受影响的单元测试                                                                                                                                                     |
 
 迁移相关的文件是：`drizzle/` 下的迁移脚本、`*.migration.test.ts`、各功能的表定义 `src/features/*/server/schema.ts`、跨功能共用的表定义 `src/lib/db/schema.ts`、`drizzle.config.ts` 和 `scripts/migrate.ts`。
 
@@ -100,7 +101,7 @@ CI 里不跑 AI 评审。
 
 CI 总是跑全部检查。PR 上的每一项都是必过检查：
 
-- 工作流 `ci`：`format-check`、`lint`、`docs-lint`、`typecheck`、`build`（含 Cloud Run 镜像的构建）、`arch`、`duplication`、`licenses`、`audit`、`secrets-scan`、`workflows-lint`、`test-unit`、`test-component`、`test-integration`、`test-security`、`test-migration`、`test-e2e`、`commits`；
+- 工作流 `ci`：`format-check`、`lint`、`docs-lint`、`typecheck`、`build`（含 Cloud Run 镜像的构建）、`arch`、`duplication`、`licenses`、`audit`、`secrets-scan`、`workflows-lint`、`dockerfile-lint`、`test-unit`、`test-component`、`test-integration`、`test-security`、`test-migration`、`test-e2e`、`commits`；
 - 工作流 `pr-title`：`pr-title`，改了 PR 标题也会重新检查；
 - 工作流 `codeql`：`codeql (javascript-typescript)`、`codeql (actions)`；
 - 工作流 `risk`：`risk-gate`。

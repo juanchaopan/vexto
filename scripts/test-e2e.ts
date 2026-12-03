@@ -4,23 +4,22 @@
 // network with the Playwright container and are removed when the run ends.
 // Usage: node scripts/test-e2e.ts [playwright test arguments...]
 //
-// The repository is mounted at /work. Linux dependencies live in named volumes, so the host's
-// node_modules stays untouched and later runs reuse the installed packages; the build output
-// lives in an anonymous volume that is removed with the container.
+// The repository is mounted at /work. Linux dependencies live in named Docker volumes locally, or
+// in host cache bind-mounts when E2E_CACHE_DIR is set (CI), so the host's node_modules stays
+// untouched and later runs reuse installed packages when the lockfile has not changed; the build
+// output lives in an anonymous volume that is removed with the container.
 //
-// Signing in goes through the Clerk development instance in Clerk's testing mode. Its keys come
-// from this process's environment when it has them, as CI's does; otherwise the build, the
-// application and the tests read them from .env.local in the mounted repository, where
-// `task env-pull` puts them.
+// Signing in goes through the local Clerk stand-in (e2e/support/clerk-double.ts) with fake keys,
+// so end-to-end tests never require external Clerk credentials or network access.
 import { randomBytes } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
 import { readManifest, repoRoot, run } from './lib/node-tools.ts';
 import { startTestServices } from './lib/test-services.ts';
 
 // The image version must equal the installed @playwright/test version; the digest pins the image.
 const PLAYWRIGHT_IMAGE =
   'mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579';
-
-const CLERK_KEYS = ['CLERK_SECRET_KEY', 'NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY'];
 
 // The name the tests address the application by, mapped to the container's loopback address.
 // Clerk keeps part of its session in a cookie for the site's registrable domain, and WebKit on
@@ -48,15 +47,37 @@ const ownerEnv =
 const ciEnv = process.env.CI ? ['--env', `CI=${process.env.CI}`] : [];
 const colorEnv = process.stdout.isTTY ? ['--env', 'FORCE_COLOR=1'] : [];
 
+const cacheDirEnv = process.env.E2E_CACHE_DIR?.trim();
+let dependencyMounts: string[];
+let cacheEnv: string[];
+if (cacheDirEnv) {
+  const cacheDir = path.resolve(cacheDirEnv);
+  const nodeModulesCache = path.join(cacheDir, 'node_modules');
+  const pnpmCache = path.join(cacheDir, 'pnpm');
+  mkdirSync(nodeModulesCache, { recursive: true });
+  mkdirSync(pnpmCache, { recursive: true });
+  dependencyMounts = [
+    '--volume',
+    `${nodeModulesCache}:/work/node_modules`,
+    '--volume',
+    `${pnpmCache}:/pnpm`,
+  ];
+  cacheEnv = ['--env', 'E2E_CHOWN_CACHE=1'];
+} else {
+  dependencyMounts = [
+    '--volume',
+    `${project}-e2e-node-modules:/work/node_modules`,
+    '--volume',
+    `${project}-e2e-pnpm:/pnpm`,
+  ];
+  cacheEnv = [];
+}
+
 const services = await startTestServices({ onNetwork: true });
 
-// The services' values and the Clerk keys reach the container by name only: docker copies each
-// value from its own environment, so none of them appears on the command line.
-const passedNames = [
-  ...Object.keys(services.networkEnv),
-  ...CLERK_KEYS.filter((name) => process.env[name]),
-];
-const passedEnvArgs = passedNames.flatMap((name) => ['--env', name]);
+// The services' values reach the container by name only: docker copies each value from its own
+// environment, so none of them appears on the command line.
+const passedEnvArgs = Object.keys(services.networkEnv).flatMap((name) => ['--env', name]);
 
 const dockerArgs = [
   'run',
@@ -71,10 +92,7 @@ const dockerArgs = [
   `${APP_HOST}:127.0.0.1`,
   '--volume',
   `${repoRoot}:/work`,
-  '--volume',
-  `${project}-e2e-node-modules:/work/node_modules`,
-  '--volume',
-  `${project}-e2e-pnpm:/pnpm`,
+  ...dependencyMounts,
   '--volume',
   '/work/.next',
   '--workdir',
@@ -84,6 +102,7 @@ const dockerArgs = [
   '--env',
   `E2E_HOST=${APP_HOST}`,
   ...passedEnvArgs,
+  ...cacheEnv,
   ...ciEnv,
   ...colorEnv,
   ...ownerEnv,

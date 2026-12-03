@@ -18,7 +18,7 @@ describe('worker.Dockerfile', () => {
   });
 
   it('runs as the unprivileged node user and leaves the entry to Cloud Run', () => {
-    expect(dockerfile).toMatch(/^USER node$/m);
+    expect(dockerfile).toMatch(/^USER 1000:1000$/m);
     expect(dockerfile).toMatch(/^ENTRYPOINT \["node"\]$/m);
     expect(dockerfile).not.toMatch(/^CMD /m);
   });

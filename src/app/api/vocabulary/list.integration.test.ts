@@ -2,19 +2,17 @@
 // New, Ongoing and Archived tabs, the round filters, the search of lemmas, meanings, parts of
 // speech and examples (with inflections, and with wildcards taken as text), the seven sorts in
 // both directions, and batches of 20 with a cursor that only its own query takes.
-import { randomUUID } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMember, signInAsMember } from '../../../features/account/testing.ts';
-import { openAiDouble, stubOpenAiEnv } from '../../../features/lookup/testing.ts';
 import {
+  insertCard,
+  insertCards,
   insertLookup,
-  setProgress,
-  vocabularyAnswers,
-  type LookupSeed,
+  type CardSeed,
 } from '../../../features/vocabulary/testing.ts';
-import { expectApiError, jsonRequest, readSuccess } from '../../../lib/api/testing.ts';
+import { expectApiError, readSuccess } from '../../../lib/api/testing.ts';
 import { closeDatabase } from '../../../lib/db/client.ts';
-import { GET, POST } from './route.ts';
+import { GET } from './route.ts';
 
 vi.mock(
   '@clerk/nextjs/server',
@@ -24,21 +22,11 @@ vi.mock('next/server', async () =>
   (await import('../../../features/account/testing.ts')).nextServerStandIn(),
 );
 
-const openai = openAiDouble({ defaults: vocabularyAnswers });
-
 beforeAll(() => {
-  stubOpenAiEnv();
   vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-  openai.server.listen();
-});
-
-afterEach(() => {
-  openai.reset();
 });
 
 afterAll(async () => {
-  openai.server.close();
-  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   await closeDatabase();
 });
@@ -60,12 +48,8 @@ beforeEach(async () => {
   member = await signInAsMember();
 });
 
-async function addCard(lemma: string, seed: LookupSeed = {}): Promise<string> {
-  const lookup = await insertLookup(member.id, { lemma, ...seed });
-  const response = await POST(
-    jsonRequest('/api/vocabulary', { operationId: randomUUID(), lookupId: lookup.lookupId }),
-  );
-  return ((await readSuccess(response, 201)) as { data: { id: string } }).data.id;
+function addCard(lemma: string, seed: CardSeed = {}): Promise<string> {
+  return insertCard(member.id, { lemma, ...seed });
 }
 
 function list(params: Record<string, string | string[]> = {}) {
@@ -111,13 +95,18 @@ describe('GET /api/vocabulary', () => {
   });
 
   it('shows the cards of each tab', async () => {
-    await addCard('fresh');
-    const started = await addCard('started');
-    const done = await addCard('done');
-    await setProgress(member.id, started, 'spell', 2, hours(3));
-    for (const mode of ['speak', 'spell', 'translate'] as const) {
-      await setProgress(member.id, done, mode, 7, null);
-    }
+    await insertCards(member.id, [
+      { lemma: 'fresh' },
+      { lemma: 'started', progress: { spell: { round: 2, dueAt: hours(3) } } },
+      {
+        lemma: 'done',
+        progress: {
+          speak: { round: 7, dueAt: null },
+          spell: { round: 7, dueAt: null },
+          translate: { round: 7, dueAt: null },
+        },
+      },
+    ]);
 
     expect(lemmas(await listed({ state: 'new' }))).toEqual(['fresh']);
     expect(lemmas(await listed({ state: 'ongoing' }))).toEqual(['started']);
@@ -126,12 +115,17 @@ describe('GET /api/vocabulary', () => {
   });
 
   it('filters by the round of the next answer, or within a mode and across modes', async () => {
-    await addCard('alpha');
-    const beta = await addCard('beta');
-    const gamma = await addCard('gamma');
-    await setProgress(member.id, beta, 'spell', 2, hours(1));
-    await setProgress(member.id, gamma, 'spell', 7, null);
-    await setProgress(member.id, gamma, 'translate', 3, hours(1));
+    await insertCards(member.id, [
+      { lemma: 'alpha' },
+      { lemma: 'beta', progress: { spell: { round: 2, dueAt: hours(1) } } },
+      {
+        lemma: 'gamma',
+        progress: {
+          spell: { round: 7, dueAt: null },
+          translate: { round: 3, dueAt: hours(1) },
+        },
+      },
+    ]);
 
     expect(lemmas(await listed({ 'rounds.spell': '1' }))).toEqual(['alpha']);
     expect(lemmas(await listed({ 'rounds.spell': ['3', 'complete'] }))).toEqual(['beta', 'gamma']);
@@ -179,13 +173,12 @@ describe('GET /api/vocabulary', () => {
   });
 
   it('sorts by a mode’s round and next due time, new and completed words last', async () => {
-    const soon = await addCard('soon');
-    const later = await addCard('later');
-    await addCard('fresh');
-    const finished = await addCard('finished');
-    await setProgress(member.id, soon, 'translate', 1, hours(1));
-    await setProgress(member.id, later, 'translate', 4, hours(30));
-    await setProgress(member.id, finished, 'translate', 7, null);
+    await insertCards(member.id, [
+      { lemma: 'soon', progress: { translate: { round: 1, dueAt: hours(1) } } },
+      { lemma: 'later', progress: { translate: { round: 4, dueAt: hours(30) } } },
+      { lemma: 'fresh' },
+      { lemma: 'finished', progress: { translate: { round: 7, dueAt: null } } },
+    ]);
 
     expect(lemmas(await listed({ sort: 'translateNext' }))).toEqual([
       'soon',
@@ -214,12 +207,11 @@ describe('GET /api/vocabulary', () => {
   });
 
   it('sends batches of 20 that continue after the cursor', async () => {
-    const all: string[] = [];
-    for (let index = 0; index < 23; index += 1) {
-      const lemma = `word${String(index).padStart(2, '0')}`;
-      all.push(lemma);
-      await addCard(lemma);
-    }
+    const all = Array.from({ length: 23 }, (_, index) => `word${String(index).padStart(2, '0')}`);
+    await insertCards(
+      member.id,
+      all.map((lemma) => ({ lemma })),
+    );
 
     const first = await listed();
     expect(first.data).toHaveLength(20);
@@ -231,12 +223,13 @@ describe('GET /api/vocabulary', () => {
   });
 
   it('continues a Next sort through cards with and without due times', async () => {
-    for (let index = 0; index < 22; index += 1) {
-      const id = await addCard(`next${String(index).padStart(2, '0')}`);
-      if (index % 2 === 0) {
-        await setProgress(member.id, id, 'spell', 1, hours(index + 1));
-      }
-    }
+    await insertCards(
+      member.id,
+      Array.from({ length: 22 }, (_, index) => ({
+        lemma: `next${String(index).padStart(2, '0')}`,
+        progress: index % 2 === 0 ? { spell: { round: 1, dueAt: hours(index + 1) } } : undefined,
+      })),
+    );
 
     for (const direction of ['asc', 'desc']) {
       const first = await listed({ sort: 'spellNext', direction });
@@ -252,9 +245,10 @@ describe('GET /api/vocabulary', () => {
   });
 
   it('refuses a cursor made for another query', async () => {
-    for (let index = 0; index < 21; index += 1) {
-      await addCard(`c${index}`);
-    }
+    await insertCards(
+      member.id,
+      Array.from({ length: 21 }, (_, index) => ({ lemma: `c${index}` })),
+    );
     const first = await listed();
 
     await expectApiError(

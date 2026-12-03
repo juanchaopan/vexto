@@ -124,6 +124,11 @@ tasks:
     cmds:
       - node scripts/lint-workflows.ts {{.CLI_ARGS}}
 
+  dockerfile-lint:
+    desc: Lint Dockerfiles with hadolint in its pinned container image (default all)
+    cmds:
+      - node scripts/lint-dockerfile.ts {{.CLI_ARGS}}
+
   commits-check:
     desc: 'Check commit messages and steps: task commits-check [FROM=<ref>] [TO=<ref>] [BRANCH=<name>]'
     vars:
@@ -145,6 +150,7 @@ tasks:
       - task: licenses
       - task: audit
       - task: secrets-scan
+      - task: dockerfile-lint
 
   test-unit:
     desc: Run unit tests (pass files or Vitest options to narrow the run)

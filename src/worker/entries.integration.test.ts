@@ -53,10 +53,10 @@ afterEach(() => {
   }
 });
 
-describe('the Cloud Run entries under plain Node', () => {
-  // A fresh Node process strips the types of every module the job loads, which takes seconds
-  // while the other test files run beside it.
-  it('runs the collection job to a successful exit', { timeout: 30_000 }, async () => {
+// Each case starts a fresh Node process that strips the types of every module the entry loads,
+// which can take several seconds while other test files run beside it.
+describe('the Cloud Run entries under plain Node', { timeout: 30_000 }, () => {
+  it('runs the collection job to a successful exit', async () => {
     const child = start('collect.ts', { DATABASE_URL: db.url });
     const exit = new Promise((resolve) => child.on('exit', resolve));
     const entries: Record<string, unknown>[] = [];
