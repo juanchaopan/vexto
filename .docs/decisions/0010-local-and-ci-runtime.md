@@ -17,7 +17,7 @@
 - 应用、收集任务和朗读服务：本机直接用 Node 运行；模型由一个 Task 命令按固定版本从 Hugging Face 下载到不提交的目录并核对校验和，lame 装在本机。本机的 Web 应用直接调用本机的朗读服务，不带身份令牌。
 - PostgreSQL：用 `postgres:18` 容器，测试命令自己起停一次性的容器。
 - 对象存储：Adobe S3Mock 容器，测试命令自己起停。
-- OpenAI 和 Clerk：CI 里 OpenAI 用 MSW 测试替身、Clerk 用它的测试模式和 @clerk/testing；本机连真实的 OpenAI 和 Clerk 开发实例，密钥放在不提交的 `.env.local` 里。
+- OpenAI 和 Clerk：CI 里 OpenAI 用测试替身（单元与集成用 MSW，端到端用本地 HTTP 替身）、Clerk 在端到端测试里用专供 CI 的 Clerk 应用 `vexto-e2e` 的开发实例和测试模式（@clerk/testing），与 staging 和本机开发用的 `vexto` 开发实例隔离；本机连真实的 OpenAI 和 `vexto` 开发实例，密钥放在不提交的 `.env.local` 里。
 - 朗读合成：CI 里用测试替身，返回固定的音频夹具；Cloud Run 的镜像在 CI 里只构建不推送；真实的合成由 staging 的冒烟测试检查。
 - Cloud Scheduler 不在本机运行，需要时手动运行收集任务。
 
@@ -34,8 +34,10 @@
 - 本机调用 OpenAI 要花少量费用。
 - CI 发现不了真实模型的问题，要等部署到 staging 后的冒烟测试。
 
+- 需要多维护一个免费的专用 Clerk 测试应用 `vexto-e2e`；恶意依赖更新 PR 仍可能接触该测试应用里的临时测试账号，但无法影响 staging 和本机开发实例的用户。
+
 ## 何时重新考虑
 
-模拟器和 Neon 的行为差异造成问题时；朗读合成的问题经常要到 staging 才发现时。
+模拟器和 Neon 的行为差异造成问题时；朗读合成的问题经常要到 staging 才发现时；Clerk 免费套餐的应用数量限制变化时。
 
-Last changed: #3 (2026-11-22)
+Last changed: #6 (2026-12-02)

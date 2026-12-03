@@ -142,7 +142,7 @@ flowchart LR
 | @playwright/test                                 | 端到端测试和截图对比                                               | Apache-2.0   |
 | @clerk/testing                                   | 端到端测试里的 Clerk 登录                                          | MIT          |
 
-仓库外的工具：Task、gitleaks、actionlint、zizmor、CodeQL（GitHub 代码扫描）、Vercel CLI、gcloud CLI、Neon CLI（`neonctl`）、Docker；镜像里的 lame（LGPL，只在镜像里作为系统程序调用，镜像存在私有的 Artifact Registry，不对外分发）。
+仓库外的工具：Task、gitleaks、actionlint、zizmor、hadolint（固定摘要的 `ghcr.io/hadolint/hadolint` 镜像）、CodeQL（GitHub 代码扫描）、Vercel CLI、gcloud CLI、Neon CLI（`neonctl`）、Docker；镜像里的 lame（LGPL，只在镜像里作为系统程序调用，镜像存在私有的 Artifact Registry，不对外分发）。
 
 ## 代码结构
 
@@ -299,17 +299,17 @@ Google Cloud 必须绑定结算账户才能使用。正常使用全部在免费�
 
 ## 各组件怎么运行
 
-| 组件                | 开发机                                                                                                          | CI                                                                                                                                                                                                                                                                                   |
-| ------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Next.js 应用        | 本机 Node 直接运行（`next dev`）                                                                                | 运行机上直接构建和启动                                                                                                                                                                                                                                                               |
-| 收集任务、朗读服务  | 本机 Node 直接运行；模型由一个 Task 命令按固定版本从 Hugging Face 下载到不提交的目录，核对校验和；lame 装在本机 | 入口的集成测试，朗读合成用测试替身，返回固定的音频夹具；集成测试的任务在运行机上装 lame，编码器的集成测试用真实的 lame；镜像只构建，不推送，构建时用镜像里的 lame 编码一段静音再读回检查                                                                                             |
-| PostgreSQL          | 容器（`postgres:18`）                                                                                           | 测试命令用 Testcontainers 起一次性的容器                                                                                                                                                                                                                                             |
-| 对象存储            | 容器里的 Adobe S3Mock                                                                                           | 同左，由测试命令起停                                                                                                                                                                                                                                                                 |
-| OpenAI              | 真实服务，用开发环境自己的密钥（见下文“本机开发”）                                                              | 单元和集成测试用 MSW 测试替身（覆盖 Responses API 与音频转写）；端到端测试用一个小的 HTTP 替身（`e2e/support/openai-double.ts`），处理 `POST /v1/responses`（含同音词判定）和 `POST /v1/audio/transcriptions`，应用的 `OPENAI_BASE_URL` 指向它，`OPENAI_API_KEY` 是假值              |
-| Clerk               | Clerk 应用 `vexto` 的开发实例，和 staging 共用                                                                  | 集成和安全测试用替身；端到端测试用开发实例的测试模式：@clerk/testing 的 `clerkSetup()` 取得测试令牌，加在浏览器发给 Clerk Frontend API 的每个请求上（请求仍由浏览器自己发）；登录时用 Backend API 生成一次性的登录令牌，在页面里以 `ticket` 方式登录。密钥来自仓库级别的值（见下文） |
-| Cloud Scheduler     | 不运行，需要时手动运行收集任务                                                                                  | 不运行                                                                                                                                                                                                                                                                               |
-| Google 身份联合     | 本机的 Web 应用直接调用本机的朗读服务，不带身份令牌                                                             | 测试替身                                                                                                                                                                                                                                                                             |
-| 浏览器录音（Speak） | 真实麦克风（`MediaRecorder` + `AudioContext` 本地预检）                                                         | 组件测试与端到端测试注入浏览器录音测试替身，在 Chromium 和 WebKit 上验证完整流程                                                                                                                                                                                                     |
+| 组件                | 开发机                                                                                                          | CI                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Next.js 应用        | 本机 Node 直接运行（`next dev`）                                                                                | 运行机上直接构建和启动                                                                                                                                                                                                                                                                                                                                                 |
+| 收集任务、朗读服务  | 本机 Node 直接运行；模型由一个 Task 命令按固定版本从 Hugging Face 下载到不提交的目录，核对校验和；lame 装在本机 | 入口的集成测试，朗读合成用测试替身，返回固定的音频夹具；集成测试的任务在运行机上装 lame，编码器的集成测试用真实的 lame；镜像只构建，不推送，构建时用镜像里的 lame 编码一段静音再读回检查                                                                                                                                                                               |
+| PostgreSQL          | 容器（`postgres:18`）                                                                                           | 测试命令用 Testcontainers 起一次性的容器                                                                                                                                                                                                                                                                                                                               |
+| 对象存储            | 容器里的 Adobe S3Mock                                                                                           | 同左，由测试命令起停                                                                                                                                                                                                                                                                                                                                                   |
+| OpenAI              | 真实服务，用开发环境自己的密钥（见下文“本机开发”）                                                              | 单元和集成测试用 MSW 测试替身（覆盖 Responses API 与音频转写）；端到端测试用一个小的 HTTP 替身（`e2e/support/openai-double.ts`），处理 `POST /v1/responses`（含同音词判定）和 `POST /v1/audio/transcriptions`，应用的 `OPENAI_BASE_URL` 指向它，`OPENAI_API_KEY` 是假值                                                                                                |
+| Clerk               | Clerk 应用 `vexto` 的开发实例，和 staging 共用                                                                  | 集成和安全测试用替身；端到端测试用专供 CI 的 Clerk 应用 `vexto-e2e` 的开发实例（与 staging 和本机开发用的 `vexto` 隔离），使用测试模式：@clerk/testing 的 `clerkSetup()` 取得测试令牌，加在浏览器发给 Clerk Frontend API 的每个请求上（请求仍由浏览器自己发）；登录时用 Backend API 生成一次性的登录令牌，在页面里以 `ticket` 方式登录。密钥来自仓库级别的值（见下文） |
+| Cloud Scheduler     | 不运行，需要时手动运行收集任务                                                                                  | 不运行                                                                                                                                                                                                                                                                                                                                                                 |
+| Google 身份联合     | 本机的 Web 应用直接调用本机的朗读服务，不带身份令牌                                                             | 测试替身                                                                                                                                                                                                                                                                                                                                                               |
+| 浏览器录音（Speak） | 真实麦克风（`MediaRecorder` + `AudioContext` 本地预检）                                                         | 组件测试与端到端测试注入浏览器录音测试替身，在 Chromium 和 WebKit 上验证完整流程                                                                                                                                                                                                                                                                                       |
 
 S3Mock 不校验预签名地址的签名，所以“过期的预签名地址不能用”这类行为由单元测试检查，真实的存储桶由 staging 的冒烟测试检查。
 
@@ -328,6 +328,7 @@ S3Mock 不校验预签名地址的签名，所以“过期的预签名地址不�
 | 密钥泄露     | gitleaks；打开 GitHub 密钥扫描和推送保护                                                                                                                                                                                                                                                                                                                                                                |
 | 许可证       | 检查运行时依赖（license-checker-rseidelsohn 加 `pnpm licenses list`，后者能看到可选依赖）：允许 MIT、MIT-0、Apache-2.0、BSD-2-Clause、BSD-3-Clause、ISC、0BSD、Unlicense、CC0-1.0、BlueOak-1.0.0；遇到 GPL、AGPL、其他 LGPL 或未知许可就失败。例外只有两项：sharp 的平台包 `@img/sharp-*` 可以是 LGPL-3.0-or-later（动态链接的库，应用自己运行、不分发）；`caniuse-lite` 可以是 CC-BY-4.0（只要求署名） |
 | 工作流配置   | actionlint、zizmor                                                                                                                                                                                                                                                                                                                                                                                      |
+| 容器配置     | hadolint（固定摘要的 `ghcr.io/hadolint/hadolint` 镜像，同时用 ShellCheck 检查 `RUN` 里的 shell 命令），检查 `worker.Dockerfile`                                                                                                                                                                                                                                                                         |
 | 提交信息     | commitlint 检查 Conventional Commits 格式和长度；项目自己的脚本检查提交类型和分支的 issue 类型对应、issue 号、`Step:` 尾行                                                                                                                                                                                                                                                                              |
 | 步骤检查     | 项目自己的脚本：按 `Step:` 尾行检查每个提交只改了该步骤允许改的文件，跳过把 main 合进来的提交                                                                                                                                                                                                                                                                                                           |
 | PR 标题      | 项目自己的脚本：类型和分支名对应                                                                                                                                                                                                                                                                                                                                                                        |
@@ -340,15 +341,15 @@ git hook 由 lefthook 管理。hook 可以被跳过，所以 hook 里的每项�
 
 ## 测试
 
-| 测试   | 工具                                                                                                                              | 真实运行的部分                                                                     | 测试替身                   |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------- |
-| 单元   | Vitest（Node）                                                                                                                    | 一个函数或类                                                                       | 它依赖的一切               |
-| 组件   | Vitest 浏览器模式 + Testing Library                                                                                               | 一个组件或页面                                                                     | 后端接口                   |
-| 集成   | Vitest + Testcontainers + MSW                                                                                                     | 从接口或 Cloud Run 入口到真实 PostgreSQL 和 S3Mock；数据库用迁移脚本从空库建起     | 前端、第三方服务、朗读合成 |
-| 安全   | 同集成测试                                                                                                                        | 登录、权限、用户数据隔离、恶意输入的用例                                           | 第三方服务、朗读合成       |
-| 端到端 | Playwright，手机尺寸的 WebKit 和 Chromium；本机和 CI 都在同一个固定版本的 Playwright Linux 容器里跑，截图基线也只在这个容器里生成 | 整个 Web 应用、数据库和对象存储；Clerk 的开发实例                                  | OpenAI、朗读服务           |
-| 冒烟   | 端到端测试里打了 `@smoke` 标签的几个；只改动不了任何东西的还打 `@production-safe`                                                 | 部署好的目标                                                                       | 无                         |
-| 迁移   | Vitest + Testcontainers                                                                                                           | 用上一版格式的数据（含空值、最大长度、特殊字符）跑新的迁移脚本；只新建表的脚本不写 | 无                         |
+| 测试   | 工具                                                                                                                                                                                | 真实运行的部分                                                                                                                                              | 测试替身                   |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| 单元   | Vitest（Node）                                                                                                                                                                      | 一个函数或类                                                                                                                                                | 它依赖的一切               |
+| 组件   | Vitest 浏览器模式 + Testing Library                                                                                                                                                 | 一个组件或页面；本机用本机浏览器，CI 在和端到端测试同一个固定版本的 Playwright Linux 容器里运行（预装 Chromium、WebKit 和系统库，不再从 Ubuntu 软件源安装） | 后端接口                   |
+| 集成   | Vitest + Testcontainers + MSW                                                                                                                                                       | 从接口或 Cloud Run 入口到真实 PostgreSQL 和 S3Mock；数据库用迁移脚本从空库建起                                                                              | 前端、第三方服务、朗读合成 |
+| 安全   | 同集成测试                                                                                                                                                                          | 登录、权限、用户数据隔离、恶意输入的用例                                                                                                                    | 第三方服务、朗读合成       |
+| 端到端 | Playwright，手机尺寸的 WebKit 和 Chromium；本机和 CI 都在同一个固定版本的 Playwright Linux 容器里跑，截图基线也只在这个容器里生成；依赖按锁文件缓存，避免依赖未变时反复重新下载安装 | 整个 Web 应用、数据库和对象存储；本机用 `vexto` 开发实例，CI 用专用的 `vexto-e2e` 开发实例                                                                  | OpenAI、朗读服务           |
+| 冒烟   | 端到端测试里打了 `@smoke` 标签的几个；只改动不了任何东西的还打 `@production-safe`                                                                                                   | 部署好的目标                                                                                                                                                | 无                         |
+| 迁移   | Vitest + Testcontainers                                                                                                                                                             | 用上一版格式的数据（含空值、最大长度、特殊字符）跑新的迁移脚本；只新建表的脚本不写                                                                          | 无                         |
 
 不写合同测试（前后端在同一个仓库，一起部署），不做性能测试（没有性能指标），不加自动安全扫描，不设覆盖率下限。真实的朗读合成只在 staging 上由冒烟测试检查：部署任务用自己的 Google 身份请朗读服务把 `Hello` 合成到固定的对象键 `smoke/check.mp3`，再从存储桶读回，确认是带 AI 声音注释、能播放的 MP3。
 
@@ -363,16 +364,16 @@ git hook 由 lefthook 管理。hook 可以被跳过，所以 hook 里的每项�
 
 运行时机：
 
-| 时机                     | 跑什么                                                                                                                                                                                                                                     |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 提交前（只查暂存的文件） | Prettier、ESLint、markdownlint、gitleaks；改了工作流时跑 actionlint 和 zizmor                                                                                                                                                              |
-| 写提交信息时             | commitlint、步骤检查                                                                                                                                                                                                                       |
-| 推送前                   | 类型检查、受影响的单元测试                                                                                                                                                                                                                 |
-| 开 PR 前                 | 架构规则、重复代码；受影响的单元、组件、集成（含安全用例）和端到端测试；改了迁移相关的文件时跑迁移测试；AI 精简、AI 评审和 AI 安全评审，按所用的代理做（见“静态检查”）                                                                     |
-| PR CI                    | 格式、lint、文档格式、密钥泄露、工作流配置、提交信息和步骤检查、PR 标题、类型检查、构建、架构规则、重复代码、CodeQL、依赖漏洞、许可证、全部单元、组件、集成和安全测试，两种浏览器的端到端测试，改了迁移相关的文件时的迁移测试，`risk-gate` |
-| 合并到 main 后           | 完整再跑一遍 CI，通过后部署 staging                                                                                                                                                                                                        |
-| 部署到 staging 后        | 全部冒烟测试                                                                                                                                                                                                                               |
-| 发版前                   | CodeQL、依赖漏洞、许可证、两种浏览器的端到端测试、迁移测试                                                                                                                                                                                 |
+| 时机                     | 跑什么                                                                                                                                                                                                                                               |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 提交前（只查暂存的文件） | Prettier、ESLint、markdownlint、gitleaks；改了工作流时跑 actionlint 和 zizmor；改了 Dockerfile 时跑 hadolint                                                                                                                                         |
+| 写提交信息时             | commitlint、步骤检查                                                                                                                                                                                                                                 |
+| 推送前                   | 类型检查、受影响的单元测试                                                                                                                                                                                                                           |
+| 开 PR 前                 | 架构规则、重复代码；受影响的单元、组件、集成（含安全用例）和端到端测试；改了迁移相关的文件时跑迁移测试；AI 精简、AI 评审和 AI 安全评审，按所用的代理做（见“静态检查”）                                                                               |
+| PR CI                    | 格式、lint、文档格式、密钥泄露、工作流配置、容器配置、提交信息和步骤检查、PR 标题、类型检查、构建、架构规则、重复代码、CodeQL、依赖漏洞、许可证、全部单元、组件、集成和安全测试，两种浏览器的端到端测试，改了迁移相关的文件时的迁移测试，`risk-gate` |
+| 合并到 main 后           | 完整再跑一遍 CI，通过后部署 staging                                                                                                                                                                                                                  |
+| 部署到 staging 后        | 全部冒烟测试                                                                                                                                                                                                                                         |
+| 发版前                   | CodeQL、依赖漏洞、许可证、两种浏览器的端到端测试、迁移测试                                                                                                                                                                                           |
 
 PR CI 里的每一项都是必过检查。一项检查被路径过滤跳过时，它的任务在工作流内部判断，仍然报告成功。迁移测试由 CI 任务判断要不要跑：`drizzle/`、`*.migration.test.ts`、各功能的表定义、`src/lib/db/schema.ts`、`drizzle.config.ts` 或迁移命令有改动时才跑；`task test-migration` 本身总是跑全部迁移测试。
 
@@ -413,8 +414,8 @@ AI 评审只在本机做：开 PR 前做精简、正确性评审（级别 medium
   - GitHub Actions 固定到提交 SHA，后面注释版本号。
   - npm 包发布满 3 天后才升级。
   - 每周维护锁文件，开启依赖看板。
-  - 用正则规则同时更新 Playwright 容器镜像，以及工作流和 `Taskfile.yml` 里写死的工具版本（Task、gitleaks、actionlint、zizmor、Vercel CLI、Neon CLI）。
-  - Playwright 的容器镜像和 npm 包放在同一组，任何级别的更新都一起升，保持版本一致。
+  - 用正则规则同时更新脚本里固定摘要的容器镜像（Playwright、PostgreSQL、S3Mock、hadolint），以及工作流和 `Taskfile.yml` 里写死的工具版本（Task、gitleaks、actionlint、zizmor、Vercel CLI、Neon CLI）。
+  - Playwright 的容器镜像（`scripts/test-e2e.ts` 与 `.github/workflows/ci.yml` 的 `test-component`）和 npm 包放在同一组，任何级别的更新都一起升，保持版本一致。
   - `worker.Dockerfile` 的基础镜像固定到摘要，由 Renovate 更新。
 - 每周一开 PR：所有非大版本的升级合并成一个 PR，每个大版本单独一个 PR；安全更新随时开。
 - PR 标题：产品运行时用的依赖用 `fix(deps): ...`，开发依赖和 CI action 用 `chore(deps): ...`，不带 issue 号，也不带 `Step:` 尾行。合并成组的 PR 可能是两种类型中的任意一种，都能通过检查。
@@ -427,7 +428,7 @@ AI 评审只在本机做：开 PR 前做精简、正确性评审（级别 medium
 分支规则（GitHub 规则集 `main`，作用于默认分支）：
 
 - 必须走 PR。
-- 必过检查全部通过，并且分支必须和 main 同步。必过检查是：`format-check`、`lint`、`docs-lint`、`typecheck`、`build`、`arch`、`duplication`、`licenses`、`audit`、`secrets-scan`、`workflows-lint`、`test-unit`、`test-component`、`test-integration`、`test-security`、`test-migration`、`test-e2e`、`commits`、`pr-title`、`codeql (javascript-typescript)`、`codeql (actions)`、`risk-gate`，都限定由 GitHub Actions 报告。
+- 必过检查全部通过，并且分支必须和 main 同步。必过检查是：`format-check`、`lint`、`docs-lint`、`typecheck`、`build`、`arch`、`duplication`、`licenses`、`audit`、`secrets-scan`、`workflows-lint`、`dockerfile-lint`、`test-unit`、`test-component`、`test-integration`、`test-security`、`test-migration`、`test-e2e`、`commits`、`pr-title`、`codeql (javascript-typescript)`、`codeql (actions)`、`risk-gate`，都限定由 GitHub Actions 报告。
 - 必须解决所有评审对话。
 - 只允许 squash 合并。
 - 禁止强推和删除 main。
@@ -473,12 +474,12 @@ Google Cloud 的身份：不用任何长期的服务账号密钥。
 
 上表的密钥都存在 GitHub 环境里，Cloud Run 用到的那几个（`DATABASE_URL`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`）在部署时另写一份副本进 Secret Manager。定时触发由 Cloud Scheduler 用 Google 自己的认证启动收集任务，所以没有 `CRON_SECRET`。
 
-CI 的端到端测试要登录 Clerk，用的两个值存在仓库级别，不属于任何部署目标：
+CI 的端到端测试要登录 Clerk，用的两个值存在仓库级别，不属于任何部署目标，并指向专供 CI 的 Clerk 应用 `vexto-e2e`，与 staging 和本机开发用的 `vexto` 彻底隔离，因此 Renovate 等同仓库 PR 运行时拿不到能操作开发实例用户的密钥：
 
-| 名称                                | 用途           | 类型 | 谁读                                                     | 值从哪来                                                    | 由谁设置 |
-| ----------------------------------- | -------------- | ---- | -------------------------------------------------------- | ----------------------------------------------------------- | -------- |
-| `CLERK_SECRET_KEY`                  | Clerk 密钥     | 密钥 | CI 的 `test-e2e` 任务，由 `scripts/test-e2e.ts` 交给容器 | Clerk 应用 `vexto` 的开发实例（和 staging 共用），Clerk CLI | #3       |
-| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Clerk 公开密钥 | 变量 | 同上                                                     | 同上                                                        | #3       |
+| 名称                                | 用途           | 类型 | 谁读                                                     | 值从哪来                                                                             | 由谁设置      |
+| ----------------------------------- | -------------- | ---- | -------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------- |
+| `CLERK_SECRET_KEY`                  | Clerk 密钥     | 密钥 | CI 的 `test-e2e` 任务，由 `scripts/test-e2e.ts` 交给容器 | 专供 CI 端到端测试的 Clerk 应用 `vexto-e2e` 的开发实例（与 `vexto` 隔离），Clerk CLI | #6（替换 #3） |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | Clerk 公开密钥 | 变量 | 同上                                                     | 同上                                                                                 | #6（替换 #3） |
 
 Vercel 项目 `vexto-staging` 的 Production 环境里只有部署写进去的值。Vercel 团队上不装往目标 Vercel 项目写变量的集成，Web 应用读的每个值都只来自 GitHub 环境（见 0022）；同步时，要写的名字在目标 Vercel 项目的 Production 环境里有不是只给 Production 的一个普通条目（比如由集成管理的），就在写任何值之前停下，报出这些名字和原因；同名的条目只在别的环境里时不影响同步。Development 环境里是 Clerk 应用 `vexto` 开发实例的两个值，供本机开发用。
 
@@ -490,4 +491,4 @@ Vercel 项目 `vexto-staging` 的 Production 环境里只有部署写进去的�
 
 - 生产环境的搭建：包括改名、地址、GitHub 环境 `production` 和它的密钥、生产的 Google Cloud 项目、生产用的 Clerk 应用（沿用 lingocurrent 现有的 `lingocurrent-production-auth`，还是在 Clerk 应用 `vexto` 里建生产实例），以及 Clerk 生产实例的邮件问题。
 
-Last changed: #5 (2026-12-02)
+Last changed: #6 (2026-12-02)
