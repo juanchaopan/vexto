@@ -13,7 +13,7 @@
 - 句子切分：Node 自带的 `Intl.Segmenter`；第三方的切分库。
 - 朗读：Supertonic 官方的 Node.js 版本加 onnxruntime-node；Python 的 supertonic 包。
 - MP3 编码：镜像里的 ffmpeg 命令；镜像里的 lame 命令；lamejs、@breezystack/lamejs（LGPL，停止维护）；@mediabunny/mp3-encoder（MPL-2.0，内含 LGPL 的 LAME）；ffmpeg-static（GPL）。
-- 端到端测试里的登录：@clerk/testing；自己写。
+- 端到端测试里的登录：@clerk/testing（连 Clerk 云端开发实例）；或者容器内自建本地 Clerk 替身（离线运行，不需要云端密钥）。
 
 ## 决定
 
@@ -30,7 +30,7 @@
 - MP3 用镜像里的 lame 命令编码。
 - Cloud Run 的镜像只装它的入口用到的库，只给 Web 应用用的库不进镜像。
 - 调用朗读服务：google-auth-library 和 @vercel/oidc。
-- 端到端测试里的登录用 @clerk/testing。
+- 端到端测试里的登录不引入 `@clerk/testing`，在 Playwright 容器内运行本地 Clerk 替身 `e2e/support/clerk-double.ts`（见 0010）。
 - 各个库由第一个用到它的 issue 安装。
 
 ## 理由
@@ -53,4 +53,4 @@
 
 某个库停止维护，或者一个功能 issue 发现它不合适时，在那个 issue 的 architect 步骤里重新选。
 
-Last changed: #3 (2026-11-22)
+Last changed: #6 (2026-12-02)

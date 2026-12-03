@@ -17,7 +17,7 @@
 - 应用、收集任务和朗读服务：本机直接用 Node 运行；模型由一个 Task 命令按固定版本从 Hugging Face 下载到不提交的目录并核对校验和，lame 装在本机。本机的 Web 应用直接调用本机的朗读服务，不带身份令牌。
 - PostgreSQL：用 `postgres:18` 容器，测试命令自己起停一次性的容器。
 - 对象存储：Adobe S3Mock 容器，测试命令自己起停。
-- OpenAI 和 Clerk：CI 里 OpenAI 用测试替身（单元与集成用 MSW，端到端用 `e2e/support/openai-double.ts`）；Clerk 在集成与安全测试里用模块替身，在端到端测试里于 Playwright 容器内运行本地 Clerk 替身（`e2e/support/clerk-double.ts`，经 `@clerk/nextjs` 的 `CLERK_API_URL`、`NEXT_PUBLIC_CLERK_JS_URL`、`NEXT_PUBLIC_CLERK_UI_URL` 接入，使用临时 RS256 密钥与假密钥，无需联网和任何仓库级密钥）；本机开发连真实的 OpenAI 和 `vexto` 开发实例，密钥放在不提交的 `.env.local` 里。
+- OpenAI 和 Clerk：CI 里 OpenAI 用测试替身（单元与集成用 MSW，端到端用 `e2e/support/openai-double.ts`）；Clerk 在集成与安全测试里用模块替身，在端到端测试里于 Playwright 容器内运行本地 Clerk 替身（`e2e/support/clerk-double.ts`，经 `@clerk/nextjs` 的 `CLERK_API_URL`、`NEXT_PUBLIC_CLERK_PROXY_URL`、`NEXT_PUBLIC_CLERK_JS_URL`、`NEXT_PUBLIC_CLERK_UI_URL` 接入，使用临时 RS256 密钥与假密钥，无需联网和任何仓库级密钥）；本机开发连真实的 OpenAI 和 `vexto` 开发实例，密钥放在不提交的 `.env.local` 里。
 - 朗读合成：CI 里用测试替身，返回固定的音频夹具；Cloud Run 的镜像在 CI 里只构建不推送；真实的合成由 staging 的冒烟测试检查。
 - Cloud Scheduler 不在本机运行，需要时手动运行收集任务。
 
