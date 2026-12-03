@@ -83,12 +83,11 @@ export function beginReview(mode: ReviewableMode): void {
 /** The screen is hidden or gone. */
 export function leaveReview(mode: ReviewableMode): void {
   revokeClip(sessions[mode].getState().recorded);
-  sessions[mode].setState({
+  sessions[mode].setState((session) => ({
     active: false,
-    recording: false,
-    recorded: null,
-    speakError: null,
-  });
+    visit: session.visit + 1,
+    ...unanswered,
+  }));
 }
 
 /** Asks for the next question. */

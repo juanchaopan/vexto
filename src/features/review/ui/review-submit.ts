@@ -17,7 +17,8 @@
 //     `Couldn't save your answer.` offers Retry with the same answer when another try can help.
 // Whatever may have changed the progress asks for the review counts again and drops the loaded
 // Vocabulary lists and cards, whose rounds and due times are no longer right. A submit that ends
-// after the person moved on to another question changes nothing on screen.
+// after the person moved on to another question or left the review screen changes nothing on
+// screen.
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { leavesPage } from '../../../lib/api/access-handling.ts';
 import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
@@ -121,10 +122,8 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
     if (hasErrorCode(error, 'NO_RESPONSE')) {
       session.setState({ sending: false, outcome: { kind: 'offline' } });
     } else if (hasErrorCode(error, 'CONFLICT')) {
-      progressChanged(queryClient);
       session.setState({ sending: false, outcome: { kind: 'changed' } });
     } else if (hasErrorCode(error, 'NOT_FOUND')) {
-      progressChanged(queryClient);
       showToast(DELETED);
       askNext(mode);
     } else {
@@ -137,7 +136,10 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
 
   const send = async (submission: SentSubmission): Promise<void> => {
     const visit = session.getState().visit;
-    const current = () => session.getState().visit === visit;
+    const current = () => {
+      const state = session.getState();
+      return state.active && state.visit === visit;
+    };
     dismissToast();
     pauseAllAudio();
     session.setState({
@@ -167,6 +169,9 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
         });
       }
     } catch (error) {
+      if (hasErrorCode(error, 'CONFLICT') || hasErrorCode(error, 'NOT_FOUND')) {
+        progressChanged(queryClient);
+      }
       if (current()) {
         failed(error, submission, () => {
           const state = session.getState();
