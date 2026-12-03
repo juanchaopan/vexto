@@ -7,8 +7,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { provideLookup, type LookupTarget } from '../../../lib/ui/lookup-bridge.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
-import { renderWithCache, standIn, type Route } from '../../vocabulary/ui/testing.tsx';
 import {
+  errorBody,
+  json,
+  renderWithCache,
+  standIn,
+  type Route,
+} from '../../vocabulary/ui/testing.tsx';
+import {
+  deferredResponse,
+  leaveableReviewPage,
+  leaveAndSettle,
   MEANING,
   nextRequests,
   nextRoute,
@@ -133,4 +142,33 @@ describe('the Translate review', () => {
       selection: { start: 21, end: 26 },
     });
   });
+
+  it.each([
+    [
+      '503 UNAVAILABLE',
+      () => json(503, errorBody('UNAVAILABLE', true)),
+      "Couldn't save your answer.",
+    ],
+    ['404 NOT_FOUND', () => json(404, errorBody('NOT_FOUND')), 'This word was deleted.'],
+  ])(
+    'suppresses the error toast when a %s submit finishes after leaving',
+    async (_, makeResponse, toastText) => {
+      const pending = deferredResponse();
+      const sent = standIn(
+        fetchMock,
+        nextRoute(() => questionAnswer(translateQuestion())),
+        submitRoute(() => pending.promise),
+      );
+      renderWithCache(leaveableReviewPage('translate'));
+      await screen.findByRole('group', { name: 'Options' });
+
+      await userEvent.click(option(MEANING));
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      await waitFor(() => expect(submits(sent)).toHaveLength(1));
+
+      await leaveAndSettle(pending.resolve, makeResponse());
+
+      expect(screen.queryByText(toastText)).toBeNull();
+    },
+  );
 });

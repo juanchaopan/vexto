@@ -20,6 +20,9 @@ import {
 } from '../../vocabulary/ui/testing.tsx';
 import {
   countRequests,
+  deferredResponse,
+  leaveableReviewPage,
+  leaveAndSettle,
   MEANING,
   nextRequests,
   nextRoute,
@@ -318,5 +321,47 @@ describe('the Spell review', () => {
 
     expect(peekVocabularyReturn()).toEqual({ focus: '[data-review-mode="spell"]' });
     expect(router.replace).toHaveBeenCalledWith('/vocabulary');
+  });
+
+  it('suppresses the failure toast when a 503 submit finishes after leaving', async () => {
+    const pending = deferredResponse();
+    const sent = standIn(
+      fetchMock,
+      nextRoute(() => questionAnswer(spellQuestion())),
+      submitRoute(() => pending.promise),
+    );
+    renderWithCache(leaveableReviewPage('spell'));
+    await screen.findByText(MEANING);
+
+    await answer('resilient');
+    await waitFor(() => expect(submits(sent)).toHaveLength(1));
+
+    await leaveAndSettle(pending.resolve, json(503, errorBody('UNAVAILABLE', true)));
+
+    expect(screen.queryByText("Couldn't save your answer.")).toBeNull();
+  });
+
+  it('suppresses the deleted toast and next request on 404 after leaving, while refreshing counts', async () => {
+    const pending = deferredResponse();
+    const sent = standIn(
+      fetchMock,
+      nextRoute(
+        () => questionAnswer(spellQuestion()),
+        () => noQuestionAnswer(null),
+      ),
+      submitRoute(() => pending.promise),
+    );
+    renderWithCache(leaveableReviewPage('spell'));
+    await screen.findByText(MEANING);
+    await waitFor(() => expect(countRequests(sent)).toHaveLength(1));
+
+    await answer('resilient');
+    await waitFor(() => expect(submits(sent)).toHaveLength(1));
+
+    await leaveAndSettle(pending.resolve, json(404, errorBody('NOT_FOUND')));
+
+    expect(screen.queryByText('This word was deleted.')).toBeNull();
+    expect(nextRequests(sent)).toHaveLength(1);
+    await waitFor(() => expect(countRequests(sent)).toHaveLength(2));
   });
 });
