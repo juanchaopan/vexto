@@ -61,7 +61,7 @@ async function showWords() {
 }
 
 const tab = (name: string) =>
-  page.getByRole('group', { name: 'Word state' }).getByRole('button', { name, exact: true });
+  page.getByRole('tablist', { name: 'Word state' }).getByRole('tab', { name, exact: true });
 
 const wordCard = (lemma: string) =>
   page.locator('article').filter({ has: page.getByRole('button', { name: lemma, exact: true }) });

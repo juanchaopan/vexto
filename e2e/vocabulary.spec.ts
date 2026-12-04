@@ -81,6 +81,45 @@ test('a member saves a word, replaces it with the same meaning, finds it and del
   await page.getByRole('button', { name: 'Close word and return to Vocabulary' }).click();
   await expect(card).toBeFocused();
 
+  // Pressing Delete on a focused card title opens Delete word?, and cancelling restores focus.
+  await page.keyboard.press('Delete');
+  const deleteOne = page.getByRole('dialog', { name: 'Delete word?' });
+  await expect(deleteOne.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await deleteOne.getByRole('button', { name: 'Cancel' }).click();
+  await expect(deleteOne).toHaveCount(0);
+  await expect(card).toBeFocused();
+
+  // ArrowRight and ArrowLeft switch between All, New, Ongoing and Archived tabs.
+  const stateTabs = page.getByRole('tablist', { name: 'Word state' });
+  const stateTab = (name: string) => stateTabs.getByRole('tab', { name, exact: true });
+  await stateTab('All').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(stateTab('New')).toBeFocused();
+  await expect(stateTab('New')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('1 word', { exact: true })).toBeVisible();
+
+  await page.keyboard.press('ArrowRight');
+  await expect(stateTab('Ongoing')).toBeFocused();
+  await expect(stateTab('Ongoing')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('0 words', { exact: true })).toBeVisible();
+
+  await page.keyboard.press('ArrowRight');
+  await expect(stateTab('Archived')).toBeFocused();
+  await expect(stateTab('Archived')).toHaveAttribute('aria-selected', 'true');
+
+  await page.keyboard.press('ArrowLeft');
+  await expect(stateTab('Ongoing')).toBeFocused();
+  await expect(stateTab('Ongoing')).toHaveAttribute('aria-selected', 'true');
+
+  await page.keyboard.press('ArrowLeft');
+  await expect(stateTab('New')).toBeFocused();
+  await expect(stateTab('New')).toHaveAttribute('aria-selected', 'true');
+
+  await page.keyboard.press('ArrowLeft');
+  await expect(stateTab('All')).toBeFocused();
+  await expect(stateTab('All')).toHaveAttribute('aria-selected', 'true');
+  await expect(card).toBeVisible();
+
   await page.getByRole('button', { name: 'Select words' }).click();
   await page.getByRole('checkbox', { name: 'Select resilient' }).check();
   await page.getByRole('button', { name: 'Delete 1 selected words' }).click();

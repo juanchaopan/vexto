@@ -135,6 +135,77 @@ test('a continuous play opens the next article through the list', async ({
   await expectPlaying(page);
 });
 
+test('unified sentence playback and keyboard shortcuts work in the reader', async ({
+  page: signInPage,
+}, testInfo) => {
+  const page = await memberOnArticles(signInPage, 'keyboard-reader', testInfo);
+  await cardTitle(page, newest.title).click();
+  await expect(page).toHaveURL(new RegExp(`/articles/${newest.id}$`));
+  await expect(page.getByRole('heading', { name: newest.title, level: 1 })).toBeVisible();
+
+  // Clicking a middle sentence button starts continuous playback from that sentence.
+  const playback = page.waitForResponse(
+    (response) => response.url().endsWith('/api/media/playback') && response.status() === 200,
+  );
+  await page.getByRole('button', { name: 'Play from sentence 3', exact: true }).click();
+  await playback;
+  await expectPlaying(page);
+  const pauseSentence3 = page.getByRole('button', {
+    name: 'Pause article at sentence 3',
+    exact: true,
+  });
+  await expect(pauseSentence3).toBeVisible();
+  await expect(page.locator('[data-sentence-row="2"][data-active]')).toBeVisible();
+  await expect(playerOf(page).getByText(`${newest.title} · 3/10`)).toBeVisible();
+
+  // Clicking the active sentence's pause button pauses in place while keeping its highlight.
+  await pauseSentence3.click();
+  await expect(
+    page.getByRole('button', { name: 'Resume from sentence 3', exact: true }),
+  ).toBeVisible();
+  await expect(playerOf(page).getByRole('button', { name: 'Resume article' })).toBeVisible();
+  await expect(page.locator('[data-sentence-row="2"][data-active]')).toBeVisible();
+
+  // Clicking Resume article resumes from sentence 3.
+  await playerOf(page).getByRole('button', { name: 'Resume article' }).click();
+  await expect(pauseSentence3).toBeVisible();
+
+  // Space toggles play/pause without restarting an earlier sentence even when focused on another
+  // sentence play button.
+  await page.locator('[data-sentence-play="0"]').focus();
+  await page.keyboard.press('Space');
+  await expect(playerOf(page).getByRole('button', { name: 'Resume article' })).toBeVisible();
+  await expect(page.locator('[data-sentence-row="2"][data-active]')).toBeVisible();
+
+  // ArrowDown and ArrowUp step sentences while paused without starting playback.
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('[data-sentence-row="3"][data-active]')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Resume from sentence 4', exact: true }),
+  ).toBeVisible();
+  await expect(playerOf(page).getByRole('button', { name: 'Resume article' })).toBeVisible();
+
+  await page.keyboard.press('ArrowUp');
+  await expect(page.locator('[data-sentence-row="2"][data-active]')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Resume from sentence 3', exact: true }),
+  ).toBeVisible();
+
+  // Space resumes playback from sentence 3, and ArrowDown/ArrowUp step while playing.
+  await page.keyboard.press('Space');
+  await expect(pauseSentence3).toBeVisible();
+
+  await page.keyboard.press('ArrowDown');
+  await expect(
+    page.getByRole('button', { name: 'Pause article at sentence 4', exact: true }),
+  ).toBeVisible();
+  await expect(page.locator('[data-sentence-row="3"][data-active]')).toBeVisible();
+
+  await page.keyboard.press('ArrowUp');
+  await expect(pauseSentence3).toBeVisible();
+  await expect(page.locator('[data-sentence-row="2"][data-active]')).toBeVisible();
+});
+
 test('an article that no longer exists sends the member back to the list', async ({
   page: signInPage,
 }, testInfo) => {

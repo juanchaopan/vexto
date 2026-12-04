@@ -108,10 +108,14 @@ test('a member spells a word right and one wrong, and goes back to Vocabulary', 
   await expect(shown(page).getByRole('img', { name: 'Hidden word' })).toHaveCount(1);
   const answer = shown(page).getByRole('textbox', { name: 'Your answer' });
   await answer.fill('Resilient');
-  await submitAndSee(page, 'Correct · Next review in 4 days');
+  // Keyboard flow in Spell: Enter submits the answer and a second Enter advances to Next.
+  await page.keyboard.press('Enter');
+  await expect(
+    shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+  ).toBeVisible();
   await expect(topBar(page, 2, 3)).toBeVisible();
 
-  await button(page, 'Next').click();
+  await page.keyboard.press('Enter');
   await expect(shown(page).getByText(STICKY.meaningZh, { exact: true })).toBeVisible();
   await expect(shown(page).getByText('Round 1')).toBeVisible();
   await answer.fill('stiky');
@@ -132,12 +136,21 @@ test('a member chooses a wrong meaning and a right one, and goes back to Vocabul
   await page.getByRole('button', { name: 'Translate, 1 due, 1 new' }).click();
   await expect(page.getByRole('heading', { name: 'Translate', level: 1 })).toBeVisible();
   await expect(shown(page).getByText('Round 3')).toBeVisible();
-  await option(page, RESILIENT.wrongMeanings[0]).click();
-  await submitAndSee(page, `${RESILIENT.meaningZh} · Try again in 10 mins`);
+  // Keyboard flow in Translate: digit 1-4 chooses the option, Enter submits, Enter advances Next.
+  const optionButtons = shown(page).getByRole('group', { name: 'Options' }).getByRole('button');
+  const labels = await optionButtons.allTextContents();
+  const wrongIndex = labels.findIndex((text) => text.startsWith(RESILIENT.wrongMeanings[0]));
+  expect(wrongIndex).toBeGreaterThanOrEqual(0);
+  await page.keyboard.press(String(wrongIndex + 1));
+  await expect(option(page, RESILIENT.wrongMeanings[0])).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Enter');
+  await expect(
+    shown(page).getByText(`${RESILIENT.meaningZh} · Try again in 10 mins`, { exact: true }),
+  ).toBeVisible();
   await expect(option(page, RESILIENT.wrongMeanings[0])).toBeDisabled();
   await expect(topBar(page, 2, 3)).toBeVisible();
 
-  await button(page, 'Next').click();
+  await page.keyboard.press('Enter');
   await expect(shown(page).getByText('Round 1')).toBeVisible();
   await option(page, STICKY.meaningZh).click();
   await submitAndSee(page, 'Correct · Next review in 1 day');
@@ -216,8 +229,8 @@ test('a member speaks exact, homophone, invalid, wrong and archiving words, then
   await close(page);
   await expect(page.getByRole('button', { name: 'Speak, 0 due, 0 new' })).toBeFocused();
   await page
-    .getByRole('group', { name: 'Word state' })
-    .getByRole('button', { name: 'Archived', exact: true })
+    .getByRole('tablist', { name: 'Word state' })
+    .getByRole('tab', { name: 'Archived', exact: true })
     .click();
   await expect(page.getByText('1 word', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'perspective', exact: true })).toBeVisible();
