@@ -902,4 +902,132 @@ describe('lingering text selection after drag lookup', () => {
     expect(layer('resilient')).not.toHaveAttribute('inert');
     expect(sent).toHaveLength(2);
   });
+
+  it('does not re-trigger lookup when Add word, Play word, or Refresh this example is clicked while the selection remains', async () => {
+    const saver = vi.fn(async () => 'card-9');
+    const remove = provideWordSaver(saver);
+    try {
+      const refreshedText = 'A resilient team keeps working when the weather turns bad.';
+      answer('/api/media/playback', () =>
+        json(200, {
+          data: {
+            url: 'https://audio.test/word.mp3',
+            expiresAt: '2026-11-23T10:10:00.000Z',
+            durationMs: 600,
+          },
+        }),
+      );
+      answer('refresh', () =>
+        json(200, {
+          data: { id: 'example-3', position: 0, text: refreshedText, targetRanges: [[2, 11]] },
+        }),
+      );
+      renderHost(
+        <ReaderText
+          articleId="article-1"
+          sentences={READER_SENTENCES}
+          active={null}
+          playing={false}
+          onPlaySentence={vi.fn()}
+        />,
+      );
+      const articleText = document.querySelector('[data-lookup-text]') as HTMLElement;
+
+      dragSelectWords(articleText, 'resilient', 'enough');
+      const ready = await explained('resilient');
+      expect(sent.filter((request) => request.path === '/api/lookups')).toHaveLength(1);
+
+      await userEvent.click(within(ready).getByRole('button', { name: 'Play word' }));
+      await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word.mp3']));
+      await waitSelectionTurn();
+      expect(sent.filter((request) => request.path === '/api/lookups')).toHaveLength(1);
+
+      await userEvent.click(within(ready).getByRole('button', { name: 'Refresh this example' }));
+      await waitFor(() => expect(shownExample(ready)).toBe(refreshedText));
+      await waitSelectionTurn();
+      expect(sent.filter((request) => request.path === '/api/lookups')).toHaveLength(1);
+
+      await userEvent.click(within(ready).getByRole('button', { name: 'Add word' }));
+      expect(
+        await within(ready).findByRole('button', { name: 'Saved to Vocabulary' }),
+      ).toBeVisible();
+      await waitSelectionTurn();
+      expect(saver).toHaveBeenCalledTimes(1);
+      expect(sent.filter((request) => request.path === '/api/lookups')).toHaveLength(1);
+    } finally {
+      remove();
+    }
+  });
+
+  it('closes when blank space outside the popover is clicked and does not reopen', async () => {
+    renderHost(
+      <ReaderText
+        articleId="article-1"
+        sentences={READER_SENTENCES}
+        active={null}
+        playing={false}
+        onPlaySentence={vi.fn()}
+      />,
+    );
+    const articleText = document.querySelector('[data-lookup-text]') as HTMLElement;
+
+    dragSelectWords(articleText, 'resilient', 'enough');
+    await explained('resilient');
+    expect(sent).toHaveLength(1);
+
+    await userEvent.click(screen.getByText('Blank page text'));
+    await waitSelectionTurn();
+
+    noLayers();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('looks up again when the selection range is adjusted and released', async () => {
+    renderHost(
+      <ReaderText
+        articleId="article-1"
+        sentences={READER_SENTENCES}
+        active={null}
+        playing={false}
+        onPlaySentence={vi.fn()}
+      />,
+    );
+    const articleText = document.querySelector('[data-lookup-text]') as HTMLElement;
+
+    dragSelectWords(articleText, 'resilient', 'enough');
+    await explained('resilient');
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body).toMatchObject({ selection: { start: 33, end: 49 } });
+
+    answer('/api/lookups', () => json(201, { data: coating }));
+    dragSelectWords(articleText, 'resilient', 'keep');
+    await explained('coating');
+    expect(sent).toHaveLength(2);
+    expect(sent[1].body).toMatchObject({ selection: { start: 33, end: 57 } });
+  });
+
+  it('looks up a single tapped word normally after closing a drag-lookup explanation', async () => {
+    renderHost(
+      <ReaderText
+        articleId="article-1"
+        sentences={READER_SENTENCES}
+        active={null}
+        playing={false}
+        onPlaySentence={vi.fn()}
+      />,
+    );
+    const articleText = document.querySelector('[data-lookup-text]') as HTMLElement;
+
+    dragSelectWords(articleText, 'resilient', 'enough');
+    const ready = await explained('resilient');
+    await userEvent.click(within(ready).getByRole('button', { name: 'Close this explanation' }));
+    await waitSelectionTurn();
+    noLayers();
+
+    answer('/api/lookups', () => json(201, { data: coating }));
+    await userEvent.click(within(articleText).getByText('equipment'));
+    await explained('coating');
+    expect(sent).toHaveLength(2);
+    expect(sent[1].body).toMatchObject({ selection: { start: 15, end: 24 } });
+  });
 });

@@ -1,4 +1,10 @@
-import { expect as baseExpect, test, type Page, type TestInfo } from '@playwright/test';
+import {
+  expect as baseExpect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from '@playwright/test';
 import { DEMO_ARTICLES, seedDemoArticles } from './support/articles.ts';
 import { ensureClerkUser, signInAndOpen, testEmail } from './support/clerk.ts';
 import { inviteMember } from './support/members.ts';
@@ -37,6 +43,20 @@ async function memberReading(signInPage: Page, role: string, testInfo: TestInfo)
 
 const explanation = (page: Page, name: string) =>
   page.getByRole('region', { name: `Explanation of ${name}` });
+
+/** Drags across two adjacent words with the mouse so the browser keeps a real text selection. */
+async function dragSelectPhrase(page: Page, first: Locator, last: Locator) {
+  await first.scrollIntoViewIfNeeded();
+  const startBox = await first.boundingBox();
+  const endBox = await last.boundingBox();
+  if (!startBox || !endBox) {
+    throw new Error('Selected words are not visible on the page.');
+  }
+  await page.mouse.move(startBox.x + 2, startBox.y + startBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(endBox.x + endBox.width - 2, endBox.y + endBox.height / 2, { steps: 8 });
+  await page.mouse.up();
+}
 
 test('a member looks up a word, goes through its examples and looks up a word of one', async ({
   page: signInPage,
@@ -106,4 +126,50 @@ test('the Select words helper looks up the chosen words and refuses more than ei
   await page.keyboard.press('Escape');
   await expect(chosen).toHaveCount(0);
   await expect(selectWords).toBeFocused();
+});
+
+test('drag-selecting multiple words keeps example navigation and Close working on parent and nested explanations', async ({
+  page: signInPage,
+}, testInfo) => {
+  const page = await memberReading(signInPage, 'drag-lookup', testInfo);
+
+  const sentence = page.locator('[data-sentence="2"]');
+  await dragSelectPhrase(
+    page,
+    sentence.locator('span', { hasText: /^resilient$/ }),
+    sentence.locator('span', { hasText: /^enough$/ }),
+  );
+
+  const parent = explanation(page, 'resilient enough');
+  await expect(parent.getByText('所选词语在当前句子中的含义')).toBeVisible();
+  await expect(parent.getByText('1 / 2')).toBeVisible();
+
+  await parent.getByRole('button', { name: 'Next example' }).click();
+  await expect(parent.getByText('2 / 2')).toBeVisible();
+  await parent.getByRole('button', { name: 'Previous example' }).click();
+  await expect(parent.getByText('1 / 2')).toBeVisible();
+
+  await dragSelectPhrase(
+    page,
+    parent.locator('[data-lookup-text] span', { hasText: /^useful$/ }),
+    parent.locator('[data-lookup-text] span', { hasText: /^word$/ }),
+  );
+
+  const nested = explanation(page, 'useful word');
+  await expect(nested.getByText('所选词语在当前句子中的含义')).toBeVisible();
+  await expect(parent).toHaveAttribute('inert', '');
+  await expect(nested.getByText('1 / 2')).toBeVisible();
+
+  await nested.getByRole('button', { name: 'Next example' }).click();
+  await expect(nested.getByText('2 / 2')).toBeVisible();
+
+  await nested.getByRole('button', { name: 'Close this explanation' }).click();
+  await expect(nested).toHaveCount(0);
+  await expect(parent).not.toHaveAttribute('inert');
+  await expect(parent).toBeVisible();
+
+  await parent.getByRole('button', { name: 'Close this explanation' }).click();
+  await expect(parent).toHaveCount(0);
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  await expect(page.getByRole('region', { name: /^Explanation/ })).toHaveCount(0);
 });

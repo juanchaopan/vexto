@@ -17,16 +17,10 @@
 // a swipe looks nothing up; before the first swipe every tap counts, also one made right after
 // the page loaded. The text is marked as lookup text, so pressing it does not count as pressing
 // outside an explanation.
-import {
-  useEffect,
-  useRef,
-  type MouseEvent,
-  type PointerEvent,
-  type ReactNode,
-  type RefObject,
-} from 'react';
+import { useRef, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { Button } from './button.tsx';
 import { Icon } from './icon.tsx';
+import { useTextSelectionRelease } from './text-selection.ts';
 import { showToast } from './toast.tsx';
 
 /** A part of an example: shown text at its place in the whole example, or a hidden word. */
@@ -120,36 +114,22 @@ function useSelectionRelease(
   text: RefObject<HTMLParagraphElement | null>,
   onRange: ((range: TextRangeChoice) => void) | undefined,
 ) {
-  useEffect(() => {
-    if (!onRange) {
-      return;
-    }
-    const readSelection = () => {
-      const selection = window.getSelection();
-      const container = text.current;
-      if (!selection || selection.isCollapsed || !container) {
-        return;
-      }
-      const { anchorNode, focusNode } = selection;
-      if (!anchorNode || !focusNode || !container.contains(anchorNode)) {
-        return;
-      }
-      const anchor = exampleOffset(anchorNode, selection.anchorOffset);
-      const focus = exampleOffset(focusNode, selection.focusOffset);
-      if (anchor !== null && focus !== null) {
-        onRange({ start: Math.min(anchor, focus), end: Math.max(anchor, focus) });
-      }
-    };
-    const onRelease = () => {
-      setTimeout(readSelection, 0);
-    };
-    document.addEventListener('pointerup', onRelease);
-    document.addEventListener('touchend', onRelease);
-    return () => {
-      document.removeEventListener('pointerup', onRelease);
-      document.removeEventListener('touchend', onRelease);
-    };
-  }, [text, onRange]);
+  useTextSelectionRelease(
+    text,
+    onRange
+      ? (selection) => {
+          const { anchorNode, focusNode } = selection;
+          if (!anchorNode || !focusNode) {
+            return;
+          }
+          const anchor = exampleOffset(anchorNode, selection.anchorOffset);
+          const focus = exampleOffset(focusNode, selection.focusOffset);
+          if (anchor !== null && focus !== null) {
+            onRange({ start: Math.min(anchor, focus), end: Math.max(anchor, focus) });
+          }
+        }
+      : undefined,
+  );
 }
 
 function WholeText({ example }: { example: CarouselExample }) {

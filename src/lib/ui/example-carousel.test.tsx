@@ -115,4 +115,60 @@ describe('ExampleCarousel', () => {
     expect(within(group).getByText('1 / 2')).toBeVisible();
     expect(onLookUp).toHaveBeenCalledTimes(1);
   });
+
+  it('looks up a single tapped word with its range in the example text', async () => {
+    const onLookUp = vi.fn();
+    render(<CarouselHarness onLookUp={onLookUp} />);
+    const group = screen.getByRole('group', { name: 'Examples' });
+
+    await userEvent.click(within(group).getByText('coating'));
+
+    expect(onLookUp).toHaveBeenCalledTimes(1);
+    expect(onLookUp).toHaveBeenCalledWith(EXAMPLES[0], { start: 8, end: 15 });
+  });
+
+  it('looks up again when the selection range is adjusted and released', async () => {
+    const onLookUp = vi.fn();
+    render(<CarouselHarness onLookUp={onLookUp} />);
+    const group = screen.getByRole('group', { name: 'Examples' });
+
+    dragSelectWords(group, 'new', 'coating');
+    await waitFor(() => expect(onLookUp).toHaveBeenCalledTimes(1));
+    expect(onLookUp).toHaveBeenNthCalledWith(1, EXAMPLES[0], { start: 4, end: 15 });
+
+    dragSelectWords(group, 'new', 'keeps');
+    await waitFor(() => expect(onLookUp).toHaveBeenCalledTimes(2));
+    expect(onLookUp).toHaveBeenNthCalledWith(2, EXAMPLES[0], { start: 4, end: 21 });
+  });
+
+  it('looks up the same phrase again after the selection is collapsed and re-selected', async () => {
+    const onLookUp = vi.fn();
+    render(<CarouselHarness onLookUp={onLookUp} />);
+    const group = screen.getByRole('group', { name: 'Examples' });
+
+    dragSelectWords(group, 'new', 'coating');
+    await waitFor(() => expect(onLookUp).toHaveBeenCalledTimes(1));
+
+    window.getSelection()?.removeAllRanges();
+    await waitSelectionTurn();
+
+    dragSelectWords(group, 'new', 'coating');
+    await waitFor(() => expect(onLookUp).toHaveBeenCalledTimes(2));
+    expect(onLookUp).toHaveBeenNthCalledWith(2, EXAMPLES[0], { start: 4, end: 15 });
+  });
+
+  it('does not trigger lookup when the carousel sits inside an inert container', async () => {
+    const onLookUp = vi.fn();
+    render(
+      <div inert>
+        <CarouselHarness onLookUp={onLookUp} />
+      </div>,
+    );
+    const text = document.querySelector('[data-lookup-text]') as HTMLElement;
+
+    dragSelectWords(text, 'new', 'coating');
+    await waitSelectionTurn();
+
+    expect(onLookUp).not.toHaveBeenCalled();
+  });
 });
