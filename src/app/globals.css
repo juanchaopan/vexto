@@ -18,6 +18,7 @@
   --color-badge-new: light-dark(#f2c94c, #e9bb3f);
   --color-on-badge-new: #483600;
   --color-backdrop: #10223d66;
+  --color-focus: light-dark(#10223d, #fff);
 
   --font-sans: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Microsoft YaHei', sans-serif;
 }
@@ -37,8 +38,24 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-accent);
+    outline: 2px solid var(--color-focus);
     outline-offset: 2px;
+    box-shadow: 0 0 0 2px var(--color-surface);
+  }
+
+  [data-inset-focus]:focus-visible {
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+
+  button:not(:disabled),
+  a[href],
+  select:not(:disabled),
+  label:has(input:not(:disabled)),
+  input[type='checkbox']:not(:disabled),
+  input[type='radio']:not(:disabled),
+  input[type='range']:not(:disabled) {
+    cursor: pointer;
   }
 
   /* Inputs use 16px so iOS does not zoom the page when one gets focus. */

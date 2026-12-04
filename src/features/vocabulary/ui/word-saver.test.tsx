@@ -232,15 +232,40 @@ describe('the replace question', () => {
     expect(announced).toHaveBeenCalledWith('lookup-1', 'card-1');
   });
 
-  it('changes nothing on Cancel', async () => {
+  it('changes nothing on Cancel, uses the site-wide :focus-visible ring and restores focus', async () => {
     const sent = await openHost(saveRoute(duplicate));
+    const trigger = document.createElement('button');
+    trigger.textContent = 'Add word';
+    document.body.append(trigger);
+    try {
+      trigger.focus();
+      const dialog = await askToReplace();
+      const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
+      const replace = within(dialog).getByRole('button', { name: 'Replace' });
 
-    const dialog = await askToReplace();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      expect(cancel).toHaveFocus();
+      expect(cancel.className).not.toMatch(/focus:outline-/);
 
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(replacements(sent)).toHaveLength(0);
-    expect(announced).not.toHaveBeenCalled();
+      await userEvent.keyboard('{Shift>}{Tab}{/Shift}');
+      expect(replace).toHaveFocus();
+      await userEvent.keyboard('{Tab}');
+      expect(cancel).toHaveFocus();
+
+      await userEvent.click(cancel);
+
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(trigger).toHaveFocus();
+      expect(replacements(sent)).toHaveLength(0);
+      expect(announced).not.toHaveBeenCalled();
+
+      trigger.focus();
+      await askToReplace();
+      await userEvent.keyboard('{Escape}');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(trigger).toHaveFocus();
+    } finally {
+      trigger.remove();
+    }
   });
 
   it('stays open when replacing fails, with Retry usable above the backdrop', async () => {

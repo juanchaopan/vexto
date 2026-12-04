@@ -51,24 +51,68 @@ describe('AccountMenu', () => {
     expect(menu()).toBeNull();
   });
 
-  it('closes when the person presses outside it', async () => {
+  it('closes when the person presses outside it without pulling focus back to the avatar', async () => {
     const actions = renderMenu();
     await userEvent.click(avatar());
 
     await userEvent.click(screen.getByText('Outside'));
 
     expect(menu()).toBeNull();
+    expect(document.activeElement).not.toBe(avatar());
     expect(actions.onLogOut).not.toHaveBeenCalled();
   });
 
-  it('closes with Escape and when the avatar is pressed again', async () => {
-    renderMenu();
-    await userEvent.click(avatar());
-    await userEvent.keyboard('{Escape}');
-    expect(menu()).toBeNull();
+  it('focuses the first item, supports Arrow/Home/End and Tab cycling, and returns focus on Escape', async () => {
+    const outerEscape = vi.fn();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        outerEscape();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    try {
+      renderMenu();
+      await userEvent.click(avatar());
+      const terms = screen.getByRole('button', { name: 'Terms' });
+      const license = screen.getByRole('button', { name: 'License' });
+      const logOut = screen.getByRole('button', { name: 'Log out' });
 
-    await userEvent.click(avatar());
-    await userEvent.click(avatar());
-    expect(menu()).toBeNull();
+      expect(document.activeElement).toBe(terms);
+
+      await userEvent.keyboard('{ArrowDown}');
+      expect(document.activeElement).toBe(license);
+
+      await userEvent.keyboard('{ArrowDown}');
+      expect(document.activeElement).toBe(logOut);
+
+      await userEvent.keyboard('{ArrowDown}');
+      expect(document.activeElement).toBe(terms);
+
+      await userEvent.keyboard('{ArrowUp}');
+      expect(document.activeElement).toBe(logOut);
+
+      await userEvent.keyboard('{Home}');
+      expect(document.activeElement).toBe(terms);
+
+      await userEvent.keyboard('{End}');
+      expect(document.activeElement).toBe(logOut);
+
+      await userEvent.keyboard('{Tab}');
+      expect(document.activeElement).toBe(terms);
+
+      await userEvent.keyboard('{Shift>}{Tab}{/Shift}');
+      expect(document.activeElement).toBe(logOut);
+
+      await userEvent.keyboard('{Escape}');
+      expect(menu()).toBeNull();
+      expect(document.activeElement).toBe(avatar());
+      expect(outerEscape).not.toHaveBeenCalled();
+
+      await userEvent.click(avatar());
+      await userEvent.click(avatar());
+      expect(menu()).toBeNull();
+    } finally {
+      document.removeEventListener('keydown', onKeyDown);
+    }
   });
 });

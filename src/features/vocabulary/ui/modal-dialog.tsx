@@ -2,13 +2,14 @@
 
 // A modal dialog of the vocabulary (.docs/design/screens.md, 浮层和对话框): the delete confirmation
 // and the replace question. It opens with `showModal()` over a translucent backdrop, so the rest
-// of the page is inert and a notice is drawn inside it, and the focus starts on Cancel. Cancel
-// shows the focus ring whenever it has the focus, also when a tap opened the dialog, so the
-// person sees which answer Enter gives. Escape is Cancel; it is kept from also closing an
-// explanation underneath. No animation.
+// of the page is inert and a notice is drawn inside it. Focus starts on Cancel, uses the site-wide
+// `:focus-visible` ring, cycles within the dialog on Tab/Shift+Tab, and returns to the triggering
+// element when the dialog closes while that element is still in the page. Escape is Cancel and is
+// kept from also closing an explanation underneath. No animation.
 import { useEffect, useRef, type ReactNode } from 'react';
-import { Button, buttonClassName } from '../../../lib/ui/button.tsx';
+import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import { trapTabKey } from '../../../lib/ui/keyboard.ts';
 
 export type ModalDialogProps = {
   title: string;
@@ -18,17 +19,35 @@ export type ModalDialogProps = {
   action: ReactNode;
 };
 
+function restoreFocus(previous: HTMLElement | null, wasInside: boolean): void {
+  if (!previous || previous === document.body || !previous.isConnected) {
+    return;
+  }
+  const active = document.activeElement;
+  if (wasInside || active === null || active === document.body) {
+    previous.focus();
+  }
+}
+
 export function ModalDialog({ title, onCancel, children, action }: ModalDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const element = dialog.current;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (element && !element.open) {
       element.showModal();
       cancel.current?.focus();
     }
-    return () => element?.close();
+    return () => {
+      const wasInside =
+        element !== null &&
+        document.activeElement !== null &&
+        element.contains(document.activeElement);
+      element?.close();
+      restoreFocus(previous, wasInside);
+    };
   }, []);
 
   return (
@@ -43,21 +62,20 @@ export function ModalDialog({ title, onCancel, children, action }: ModalDialogPr
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           event.preventDefault();
+          event.stopPropagation();
+          event.nativeEvent.stopPropagation();
           onCancel();
+        } else if (event.key === 'Tab' && dialog.current) {
+          trapTabKey(event, dialog.current);
         }
       }}
     >
       <h2 className="text-[17px] font-semibold">{title}</h2>
       {children}
       <div className="mt-[17px] flex justify-end gap-2">
-        <button
-          ref={cancel}
-          type="button"
-          className={`${buttonClassName()} focus:outline-2 focus:outline-offset-2 focus:outline-accent`}
-          onClick={onCancel}
-        >
+        <Button ref={cancel} onClick={onCancel}>
           Cancel
-        </button>
+        </Button>
         {action}
       </div>
     </dialog>

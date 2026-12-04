@@ -73,15 +73,45 @@ describe('FilterControl', () => {
     expect(screen.getByRole('button', { name: 'Filter Source, Beta' })).toBeVisible();
   });
 
-  it('closes with Escape and with its close button', async () => {
+  it('closes with Escape, returns focus to the trigger and stops Escape from reaching listeners below', async () => {
+    const outerEscape = vi.fn();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        outerEscape();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    try {
+      render(<Filter onApply={vi.fn()} />);
+      const trigger = screen.getByRole('button', { name: 'Filter Source' });
+      await userEvent.click(trigger);
+      await userEvent.keyboard('{Escape}');
+      expect(panel()).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      expect(outerEscape).not.toHaveBeenCalled();
+
+      await userEvent.click(trigger);
+      await userEvent.click(within(panel()!).getByRole('button', { name: 'Close filter' }));
+      expect(panel()).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      document.removeEventListener('keydown', onKeyDown);
+    }
+  });
+
+  it('traps Tab and Shift+Tab inside the open popover', async () => {
     render(<Filter onApply={vi.fn()} />);
     await userEvent.click(screen.getByRole('button', { name: 'Filter Source' }));
-    await userEvent.keyboard('{Escape}');
-    expect(panel()).toBeNull();
+    const openPanel = panel()!;
+    const closeButton = within(openPanel).getByRole('button', { name: 'Close filter' });
+    const applyButton = within(openPanel).getByRole('button', { name: 'Apply' });
 
-    await userEvent.click(screen.getByRole('button', { name: 'Filter Source' }));
-    await userEvent.click(within(panel()!).getByRole('button', { name: 'Close filter' }));
-    expect(panel()).toBeNull();
+    applyButton.focus();
+    await userEvent.keyboard('{Tab}');
+    expect(document.activeElement).toBe(closeButton);
+
+    await userEvent.keyboard('{Shift>}{Tab}{/Shift}');
+    expect(document.activeElement).toBe(applyButton);
   });
 });
 
