@@ -1,6 +1,8 @@
 // Stand-ins for the component tests of the review screens: questions in the shapes the next
 // question endpoint sends, answers of the submit endpoint, and routes for a fetch stand-in such
 // as the vocabulary tests' standIn(). Only test files import this module.
+import { act, fireEvent, screen } from '@testing-library/react';
+import { useState, type ReactNode } from 'react';
 import { useReviewCounts } from '../../../lib/ui/review-counts.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import type {
@@ -18,7 +20,7 @@ export const MEANING = '有适应力的；能迅速恢复的';
 export type Sent = { method: string; path: string; body: unknown };
 
 /** Answers a request, or leaves it to the next route. */
-export type ReviewRoute = (request: Sent) => Response | undefined;
+export type ReviewRoute = (request: Sent) => Response | Promise<Response> | undefined;
 
 const answerJson = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), {
@@ -120,12 +122,14 @@ export function nextRoute(...answers: (() => Response)[]): ReviewRoute {
 }
 
 /** Answers the submits with `answer`. */
-export function submitRoute(answer: (request: Sent) => Response): ReviewRoute {
+export function submitRoute(answer: (request: Sent) => Response | Promise<Response>): ReviewRoute {
   return (request) => (request.path === '/api/review/submit' ? answer(request) : undefined);
 }
 
 /** Answers Speak audio submits with `answer`. */
-export function speakSubmitRoute(answer: (request: Sent) => Response): ReviewRoute {
+export function speakSubmitRoute(
+  answer: (request: Sent) => Response | Promise<Response>,
+): ReviewRoute {
   return (request) => (request.path === '/api/review/speak' ? answer(request) : undefined);
 }
 
@@ -160,4 +164,56 @@ export function reviewPage(mode: ReviewableMode) {
       <CountsReader />
     </>
   );
+}
+
+/** A response whose completion a test controls to simulate an in-flight request. */
+export function deferredResponse(): {
+  promise: Promise<Response>;
+  resolve: (response: Response) => void;
+} {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function LeaveableReview({ mode, destination }: { mode: ReviewableMode; destination?: ReactNode }) {
+  const [left, setLeft] = useState(false);
+  return (
+    <>
+      {left ? (
+        <>
+          <div>Other page</div>
+          {destination}
+        </>
+      ) : (
+        <>
+          <ReviewScreen mode={mode} />
+          <button type="button" onClick={() => setLeft(true)}>
+            Leave review
+          </button>
+        </>
+      )}
+      <CountsReader />
+    </>
+  );
+}
+
+/** A review screen the test can leave for another page while the cache, counts and notices stay. */
+export function leaveableReviewPage(mode: ReviewableMode, destination?: ReactNode) {
+  return <LeaveableReview mode={mode} destination={destination} />;
+}
+
+/** Leaves the review page, resolves the in-flight submit, and waits for async handlers to settle. */
+export async function leaveAndSettle(
+  resolve: (response: Response) => void,
+  response: Response,
+): Promise<void> {
+  fireEvent.click(screen.getByRole('button', { name: 'Leave review' }));
+  await screen.findByText('Other page');
+  await act(async () => {
+    resolve(response);
+    await new Promise((done) => setTimeout(done, 20));
+  });
 }

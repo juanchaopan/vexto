@@ -29,6 +29,9 @@ import {
 } from './speak-recorder.ts';
 import {
   countRequests,
+  deferredResponse,
+  leaveableReviewPage,
+  leaveAndSettle,
   MEANING,
   nextRequests,
   nextRoute,
@@ -586,4 +589,39 @@ describe('the Speak review', () => {
     fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
     expect(await screen.findByText('Recorded · 1.5s')).toBeVisible();
   });
+
+  it.each([
+    [
+      '503 UNAVAILABLE',
+      () => json(503, errorBody('UNAVAILABLE', true)),
+      "Couldn't save your answer.",
+    ],
+    ['404 NOT_FOUND', () => json(404, errorBody('NOT_FOUND')), 'This word was deleted.'],
+  ])(
+    'suppresses the error toast when a %s submit finishes after leaving',
+    async (_, makeResponse, toastText) => {
+      installRecorder(() => ({ ok: true, clip: makeClip(1.8) }));
+      const pending = deferredResponse();
+      const sent = standIn(
+        fetchMock,
+        nextRoute(
+          () => questionAnswer(speakQuestion()),
+          () => noQuestionAnswer(null),
+        ),
+        speakSubmitRoute(() => pending.promise),
+      );
+      renderWithCache(leaveableReviewPage('speak'));
+      await screen.findByText(MEANING);
+
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.8s');
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      await waitFor(() => expect(speakSubmits(sent)).toHaveLength(1));
+
+      await leaveAndSettle(pending.resolve, makeResponse());
+
+      expect(screen.queryByText(toastText)).toBeNull();
+      expect(nextRequests(sent)).toHaveLength(1);
+    },
+  );
 });
