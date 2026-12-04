@@ -89,6 +89,21 @@ describe('sentenceNavAvailability', () => {
     expect(sentenceNavAvailability(3, 3, false)).toEqual({ previous: true, next: false });
     expect(sentenceNavAvailability(3, 3, true)).toEqual({ previous: true, next: true });
   });
+
+  it('disables both controls for non-finite inputs', () => {
+    expect(sentenceNavAvailability(Number.NaN, 3, false)).toEqual({ previous: false, next: false });
+    expect(sentenceNavAvailability(Number.NaN, 3, true)).toEqual({ previous: false, next: false });
+    expect(sentenceNavAvailability(0, Number.NaN, false)).toEqual({ previous: false, next: false });
+    expect(sentenceNavAvailability(0, Number.NaN, true)).toEqual({ previous: false, next: false });
+    expect(sentenceNavAvailability(Number.POSITIVE_INFINITY, 3, true)).toEqual({
+      previous: false,
+      next: false,
+    });
+    expect(sentenceNavAvailability(0, Number.POSITIVE_INFINITY, false)).toEqual({
+      previous: false,
+      next: false,
+    });
+  });
 });
 
 describe('queueFrom', () => {

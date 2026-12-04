@@ -47,13 +47,27 @@ const cardTitle = (page: Page, title: string) =>
 const playerOf = (page: Page) => page.getByRole('region', { name: 'Article player' });
 
 /**
- * Checks that every visible button in the player bar meets the 44×44 touch-target minimum and
- * sits on one horizontal line inside the bar without overflowing the viewport.
+ * Checks that every visible button in the player bar meets the 44×44 touch-target minimum, all
+ * controls sit left-to-right on one horizontal line inside the bar without overflowing the
+ * viewport, the slider keeps usable width, and the progress counter stays visible inside the track.
  */
-async function expectPlayerSingleLineLayout(page: Page) {
+async function expectPlayerSingleLineLayout(page: Page, { queued }: { queued: boolean }) {
   const bar = playerOf(page);
   await expect(bar).toBeVisible();
   const layout = await bar.evaluate((section) => {
+    const box = (element: Element | null) => {
+      if (!element) {
+        return null;
+      }
+      const rect = element.getBoundingClientRect();
+      return {
+        left: rect.left,
+        right: rect.right,
+        width: rect.width,
+        height: rect.height,
+        centerY: rect.top + rect.height / 2,
+      };
+    };
     const barRect = section.getBoundingClientRect();
     const buttons = Array.from(section.querySelectorAll('button')).map((button) => {
       const rect = button.getBoundingClientRect();
@@ -66,16 +80,44 @@ async function expectPlayerSingleLineLayout(page: Page) {
         centerY: rect.top + rect.height / 2,
       };
     });
+    const slider = section.querySelector<HTMLInputElement>(
+      'input[type="range"][aria-label="Article progress"]',
+    );
+    const metaSpans = slider?.previousElementSibling?.querySelectorAll('span');
+    const titleSpan = metaSpans?.[0] ?? null;
+    const counterSpan = metaSpans?.[1] ?? null;
     return {
       docOverflow: document.documentElement.scrollWidth > window.innerWidth,
       barOverflow: section.scrollWidth > section.clientWidth,
       barRect: { left: barRect.left, right: barRect.right },
       buttons,
+      play: box(
+        section.querySelector(
+          'button[aria-label="Play article"], button[aria-label="Pause article"], button[aria-label="Resume article"]',
+        ),
+      ),
+      previous: box(section.querySelector('button[aria-label="Previous sentence"]')),
+      slider: box(slider),
+      next: box(section.querySelector('button[aria-label="Next sentence"]')),
+      speed: box(section.querySelector('button[aria-label^="Playback speed,"]')),
+      nextArticle: box(section.querySelector('button[aria-label="Next article"]')),
+      title: titleSpan
+        ? {
+            truncated: titleSpan.scrollWidth > titleSpan.clientWidth,
+          }
+        : null,
+      counter: counterSpan
+        ? {
+            ...box(counterSpan)!,
+            text: counterSpan.textContent?.trim() ?? '',
+            overflow: counterSpan.scrollWidth > counterSpan.clientWidth + 1,
+          }
+        : null,
     };
   });
   expect(layout.docOverflow).toBe(false);
   expect(layout.barOverflow).toBe(false);
-  expect(layout.buttons.length).toBeGreaterThanOrEqual(4);
+  expect(layout.buttons).toHaveLength(queued ? 5 : 4);
   const firstCenterY = layout.buttons[0].centerY;
   for (const button of layout.buttons) {
     expect(button.width, `${button.label} width`).toBeGreaterThanOrEqual(44);
@@ -87,6 +129,32 @@ async function expectPlayerSingleLineLayout(page: Page) {
       `${button.label} single line`,
     ).toBeLessThanOrEqual(2);
   }
+
+  expect(layout.play).not.toBeNull();
+  expect(layout.previous).not.toBeNull();
+  expect(layout.slider).not.toBeNull();
+  expect(layout.next).not.toBeNull();
+  expect(layout.speed).not.toBeNull();
+  expect(layout.play!.right).toBeLessThanOrEqual(layout.previous!.left + 0.5);
+  expect(layout.previous!.right).toBeLessThanOrEqual(layout.slider!.left + 0.5);
+  expect(layout.slider!.width, 'Article progress slider width').toBeGreaterThanOrEqual(100);
+  expect(layout.slider!.right).toBeLessThanOrEqual(layout.next!.left + 0.5);
+  expect(layout.next!.right).toBeLessThanOrEqual(layout.speed!.left + 0.5);
+  if (queued) {
+    expect(layout.nextArticle).not.toBeNull();
+    expect(layout.speed!.right).toBeLessThanOrEqual(layout.nextArticle!.left + 0.5);
+  } else {
+    expect(layout.nextArticle).toBeNull();
+  }
+
+  expect(layout.title?.truncated).toBe(true);
+  expect(layout.counter).not.toBeNull();
+  expect(layout.counter!.text).toMatch(/^· \d+\/\d+$/);
+  expect(layout.counter!.width).toBeGreaterThan(0);
+  expect(layout.counter!.overflow).toBe(false);
+  expect(layout.counter!.left).toBeGreaterThanOrEqual(layout.slider!.left - 0.5);
+  expect(layout.counter!.right).toBeLessThanOrEqual(layout.slider!.right + 0.5);
+  expect(layout.counter!.right).toBeLessThanOrEqual(layout.next!.left + 0.5);
 }
 
 /**
@@ -270,7 +338,7 @@ test('player previous and next sentence buttons navigate sentences and advance a
   await expect(bar.getByText(`${newest.title} · 1/10`)).toBeVisible();
   await expect(slider).toHaveValue('0');
   await expect(page.locator('[data-sentence-row][data-active]')).toHaveCount(0);
-  await expectPlayerSingleLineLayout(page);
+  await expectPlayerSingleLineLayout(page, { queued: false });
 
   // Clicking Next and Previous while unplayed or paused updates sentence highlight, progress text,
   // and slider without starting playback.
@@ -358,7 +426,7 @@ test('player previous and next sentence buttons navigate sentences and advance a
   await expect(page).toHaveURL(new RegExp(`/articles/${newest.id}$`));
   await expectPlaying(page);
   await expect(bar.getByRole('button', { name: 'Next article' })).toBeVisible();
-  await expectPlayerSingleLineLayout(page);
+  await expectPlayerSingleLineLayout(page, { queued: true });
 
   await bar.getByRole('button', { name: 'Pause article' }).click();
   await expect(bar.getByRole('button', { name: 'Resume article' })).toBeVisible();

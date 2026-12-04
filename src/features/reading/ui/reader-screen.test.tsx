@@ -11,6 +11,7 @@ import { provideLookup } from '../../../lib/ui/lookup-bridge.ts';
 import { dragSelectWords, waitSelectionTurn } from '../../../lib/ui/testing.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import { open, stepSentence, toggle } from './player.ts';
+import { PlayerBar } from './player-bar.tsx';
 import { usePlayerStore } from './player-store.ts';
 import { ReaderScreen } from './reader-screen.tsx';
 import {
@@ -104,45 +105,6 @@ const row = (index: number) =>
 /** The play button of the article head; the player's own button comes after it. */
 const topButton = (name: string) => screen.getAllByRole('button', { name })[0];
 
-const PLAYER_LAYOUT_STYLES = `
-  *, *::before, *::after { box-sizing: border-box; }
-  body { margin: 0; font-size: 14px; line-height: 1.5; }
-  .px-3 { padding-inline: 12px; }
-  .pt-\\[15px\\] { padding-top: 15px; }
-  .border { border: 1px solid #d8dfe9; }
-  .border-b-0 { border-bottom-width: 0; }
-  .border-t { border-top: 1px solid #d8dfe9; }
-  .flex { display: flex; }
-  .inline-flex { display: inline-flex; }
-  .items-center { align-items: center; }
-  .items-baseline { align-items: baseline; }
-  .justify-center { justify-content: center; }
-  .flex-1 { flex: 1 1 0%; }
-  .flex-none { flex: none; }
-  .min-w-0 { min-width: 0; }
-  .min-h-\\[58px\\] { min-height: 58px; }
-  .min-h-11 { min-height: 44px; }
-  .min-w-11 { min-width: 44px; }
-  .w-11 { width: 44px; }
-  .w-full { width: 100%; }
-  .h-7 { height: 28px; }
-  .size-3\\.5 { width: 14px; height: 14px; }
-  .gap-0 { gap: 0; }
-  .gap-\\[2px\\] { gap: 2px; }
-  .gap-\\[3px\\] { gap: 3px; }
-  .px-\\[5px\\] { padding-inline: 5px; }
-  .pt-2 { padding-top: 8px; }
-  .pb-\\[calc\\(8px\\+env\\(safe-area-inset-bottom\\)\\)\\] { padding-bottom: 8px; }
-  .p-1 { padding: 4px; }
-  .px-1\\.5 { padding-inline: 6px; }
-  .py-1 { padding-block: 4px; }
-  .m-0 { margin: 0; }
-  .text-xs { font-size: 12px; line-height: 16px; }
-  .text-\\[10px\\] { font-size: 10px; }
-  .whitespace-nowrap { white-space: nowrap; }
-  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-`;
-
 function expectPlayerMeta(title: string, progress: string) {
   const titleNode = within(player()).getByText(title);
   const countNode = within(player()).getByText(`· ${progress}`);
@@ -187,65 +149,6 @@ describe('the article', () => {
     expect(screen.getAllByRole('button', { name: 'Play article' })).toHaveLength(2);
     expect(row(0)).not.toHaveAttribute('data-active');
     await waitFor(() => expect(requests).toContainEqual(visitRequest));
-  });
-
-  it('keeps all player buttons at least 44×44 on a single row at 390px width without overflowing', async () => {
-    const longTitle = 'Engineers test protective shields against sticky lunar dust in vacuum';
-    answer({ article: (id) => json(200, { data: readerArticle(id, { title: longTitle }) }) });
-    usePlayerStore.setState({ queue: ['a', 'b'], queueIndex: 0, speed: 1.25 });
-    renderScreen(
-      <>
-        <style>{PLAYER_LAYOUT_STYLES}</style>
-        <ReaderScreen articleId="a" />
-      </>,
-    );
-    await screen.findByRole('heading', { level: 1, name: longTitle });
-
-    expect(window.innerWidth).toBe(390);
-    const bar = player();
-    const barRect = bar.getBoundingClientRect();
-    expect(barRect.right).toBeLessThanOrEqual(390);
-    expect(barRect.height).toBeLessThanOrEqual(72);
-    expect(bar.scrollWidth).toBeLessThanOrEqual(bar.clientWidth + 1);
-
-    const buttons = within(bar).getAllByRole('button');
-    expect(buttons).toHaveLength(5);
-    const rects = buttons.map((button) => button.getBoundingClientRect());
-    const firstCenterY = rects[0].top + rects[0].height / 2;
-    for (const rect of rects) {
-      expect(rect.width).toBeGreaterThanOrEqual(44);
-      expect(rect.height).toBeGreaterThanOrEqual(44);
-      expect(Math.abs(rect.top + rect.height / 2 - firstCenterY)).toBeLessThanOrEqual(4);
-      expect(rect.left).toBeGreaterThanOrEqual(barRect.left - 0.5);
-      expect(rect.right).toBeLessThanOrEqual(barRect.right + 0.5);
-    }
-
-    const playRect = within(bar)
-      .getByRole('button', { name: 'Play article' })
-      .getBoundingClientRect();
-    const prevRect = prevSentenceButton().getBoundingClientRect();
-    const sliderRect = within(bar)
-      .getByRole('slider', { name: 'Article progress' })
-      .getBoundingClientRect();
-    const nextRect = nextSentenceButton().getBoundingClientRect();
-    const speedRect = within(bar)
-      .getByRole('button', { name: 'Playback speed, 1.25×' })
-      .getBoundingClientRect();
-    const nextArticleRect = within(bar)
-      .getByRole('button', { name: 'Next article' })
-      .getBoundingClientRect();
-
-    expect(playRect.right).toBeLessThanOrEqual(prevRect.left + 0.5);
-    expect(prevRect.right).toBeLessThanOrEqual(sliderRect.left + 0.5);
-    expect(sliderRect.width).toBeGreaterThan(60);
-    expect(sliderRect.right).toBeLessThanOrEqual(nextRect.left + 0.5);
-    expect(nextRect.right).toBeLessThanOrEqual(speedRect.left + 0.5);
-    expect(speedRect.right).toBeLessThanOrEqual(nextArticleRect.left + 0.5);
-
-    const titleNode = within(bar).getByText(longTitle);
-    const countNode = within(bar).getByText('· 1/3');
-    expect(titleNode.scrollWidth).toBeGreaterThan(titleNode.clientWidth);
-    expect(countNode.getBoundingClientRect().right).toBeLessThanOrEqual(nextRect.left + 0.5);
   });
 
   it('starts paragraphs after the first with more space', async () => {
@@ -528,6 +431,45 @@ describe('playing', () => {
     expect(router.push).toHaveBeenCalledWith('/');
     expect(await screen.findByText('Playback finished.')).toBeVisible();
     expect(usePlayerStore.getState().queue).toBeNull();
+  });
+
+  it('disables Next sentence at the last sentence and hides Next article once queueIndex moves past the current article', async () => {
+    usePlayerStore.setState({ queue: ['a', 'b'], queueIndex: 0, autoplay: 'a' });
+    await openReader('a');
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    act(() => audio.moveTo(5));
+    expect(usePlayerStore.getState().sentence).toBe(2);
+    expect(nextSentenceButton()).toBeEnabled();
+    expect(within(player()).getByRole('button', { name: 'Next article' })).toBeVisible();
+
+    act(() => usePlayerStore.setState({ queueIndex: 1 }));
+
+    expect(nextSentenceButton()).toBeDisabled();
+    expect(within(player()).queryByRole('button', { name: 'Next article' })).toBeNull();
+  });
+
+  it('does not step another article in the store when PlayerBar renders with current={false}', async () => {
+    act(() => {
+      open(readerArticle('other'));
+      usePlayerStore.setState({ status: 'paused', started: true, sentence: 1 });
+    });
+    renderScreen(<PlayerBar title="New article" sentenceCount={3} sentence={1} current={false} />);
+
+    await userEvent.click(nextSentenceButton());
+    expect(usePlayerStore.getState()).toMatchObject({
+      article: expect.objectContaining({ id: 'other' }),
+      status: 'paused',
+      started: true,
+      sentence: 1,
+    });
+
+    await userEvent.click(prevSentenceButton());
+    expect(usePlayerStore.getState()).toMatchObject({
+      article: expect.objectContaining({ id: 'other' }),
+      status: 'paused',
+      started: true,
+      sentence: 1,
+    });
   });
 
   it('blurs sentence and article play buttons on pointer click while keeping keyboard focus', async () => {

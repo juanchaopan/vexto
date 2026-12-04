@@ -54,7 +54,7 @@ export function sentenceNavAvailability(
   sentenceCount: number,
   queued: boolean,
 ): SentenceNavAvailability {
-  if (sentenceCount <= 0) {
+  if (!Number.isFinite(sentenceCount) || sentenceCount <= 0 || !Number.isFinite(sentence)) {
     return { previous: false, next: false };
   }
   return {

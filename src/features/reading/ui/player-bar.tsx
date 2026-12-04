@@ -71,7 +71,10 @@ function SpeedControl() {
 export function PlayerBar({ title, sentenceCount, sentence, current }: PlayerBarProps) {
   const status = usePlayerStore((state) => (current ? state.status : 'idle'));
   const started = usePlayerStore((state) => current && state.started);
-  const queued = usePlayerStore((state) => current && state.queue !== null);
+  const queued = usePlayerStore(
+    (state) =>
+      current && state.queue !== null && state.queue[state.queueIndex] === state.article?.id,
+  );
   const playing = isPlaying(status);
   const nav = sentenceNavAvailability(sentence, sentenceCount, queued);
   const bar = useRef<HTMLElement>(null);
@@ -107,6 +110,9 @@ export function PlayerBar({ title, sentenceCount, sentence, current }: PlayerBar
               disabled={!nav.previous}
               onClick={(event) => {
                 blurOnPointerClick(event);
+                if (!current) {
+                  return;
+                }
                 stepSentence(-1);
               }}
             >
@@ -136,6 +142,9 @@ export function PlayerBar({ title, sentenceCount, sentence, current }: PlayerBar
               disabled={!nav.next}
               onClick={(event) => {
                 blurOnPointerClick(event);
+                if (!current) {
+                  return;
+                }
                 stepSentence(1);
               }}
             >
