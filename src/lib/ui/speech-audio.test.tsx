@@ -4,8 +4,10 @@
 // URLs and stops playback on sign-out.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
+import { pauseAllAudio, takeAudioFocus } from './audio-focus.ts';
 import { runSignOutCleanups } from './sign-out-cleanup.ts';
 import {
   setSpeechElementFactory,
@@ -13,6 +15,7 @@ import {
   SPEECH_URL_EXPIRY_MARGIN_MS,
   speechQueryKey,
   useSpeech,
+  type Speech,
   type SpeechElement,
   type SpeechLocator,
 } from './speech-audio.ts';
@@ -40,7 +43,9 @@ class FakeSpeech extends EventTarget implements SpeechElement {
   src = '';
   plays: string[] = [];
   pauses = 0;
+  playing = false;
   rejectNextPlay: Error | null = null;
+  nextPlayPromise: Promise<void> | null = null;
 
   play(): Promise<void> {
     if (!this.src) {
@@ -50,18 +55,29 @@ class FakeSpeech extends EventTarget implements SpeechElement {
     if (this.rejectNextPlay) {
       const error = this.rejectNextPlay;
       this.rejectNextPlay = null;
+      this.playing = false;
       return Promise.reject(error);
+    }
+    this.playing = true;
+    if (this.nextPlayPromise) {
+      const pending = this.nextPlayPromise;
+      this.nextPlayPromise = null;
+      return pending;
     }
     return Promise.resolve();
   }
 
   pause(): void {
+    this.playing = false;
     this.pauses += 1;
   }
 }
 
-function Harness() {
+function Harness({ onSpeech }: { onSpeech?: (speech: Speech) => void }) {
   const speech = useSpeech();
+  useEffect(() => {
+    onSpeech?.(speech);
+  }, [onSpeech, speech]);
   return (
     <div>
       <button type="button" onClick={() => speech.play('word', WORD_LOCATOR)}>
@@ -105,23 +121,49 @@ function createQueryClient() {
   });
 }
 
+let latestSpeech: Speech | null = null;
+
+function setLatestSpeech(value: Speech) {
+  latestSpeech = value;
+}
+
 function renderHarness(client = queryClient) {
   return render(
     <QueryClientProvider client={client}>
-      <Harness />
+      <Harness onSpeech={setLatestSpeech} />
     </QueryClientProvider>,
   );
 }
 
+function abortablePendingResponse(signal?: AbortSignal | null) {
+  let resolve!: (response: Response) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<Response>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  const abort = () => reject(new DOMException('The operation was aborted.', 'AbortError'));
+  if (signal?.aborted) {
+    abort();
+  } else {
+    signal?.addEventListener('abort', abort, { once: true });
+  }
+  return { promise, resolve };
+}
+
 function mockPlayback(
-  respond: (locator: SpeechLocator, callNumber: number) => Response | Promise<Response>,
+  respond: (
+    locator: SpeechLocator,
+    callNumber: number,
+    signal?: AbortSignal | null,
+  ) => Response | Promise<Response>,
 ) {
   let count = 0;
   fetchMock.mockImplementation(async (_input, init) => {
     count += 1;
     const locator = JSON.parse(String(init?.body ?? '{}')) as SpeechLocator;
     sentLocators.push(locator);
-    return respond(locator, count);
+    return respond(locator, count, init?.signal);
   });
 }
 
@@ -148,6 +190,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  pauseAllAudio();
+  latestSpeech = null;
   queryClient.clear();
   nowSpy.mockRestore();
 });
@@ -412,5 +456,182 @@ describe('speech presigned URL cache', () => {
       runSignOutCleanups();
     });
     expect(removeSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps a valid cached URL when playback is stopped after a cache hit', async () => {
+    mockWordPlayback();
+    renderHarness();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
+    expect(speech.playing).toBe(true);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(speech.playing).toBe(false);
+    expect(queryClient.getQueryData(speechQueryKey(WORD_LOCATOR))).toBeDefined();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() =>
+      expect(speech.plays).toEqual([
+        'https://audio.test/word-1.mp3',
+        'https://audio.test/word-1.mp3',
+      ]),
+    );
+    expect(sentLocators).toHaveLength(1);
+  });
+
+  it('keeps a valid cached URL when stopped while a cached play() is still pending', async () => {
+    mockWordPlayback();
+    renderHarness();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
+
+    let resolvePlay!: () => void;
+    speech.nextPlayPromise = new Promise<void>((resolve) => {
+      resolvePlay = resolve;
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(speech.plays).toHaveLength(2));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    resolvePlay();
+
+    expect(speech.playing).toBe(false);
+    expect(queryClient.getQueryData(speechQueryKey(WORD_LOCATOR))).toBeDefined();
+    expect(sentLocators).toHaveLength(1);
+  });
+});
+
+describe('speech cancellation and audio focus', () => {
+  it('starts a fresh request when stop() and play() run in the same turn for an uncached locator', async () => {
+    const signals: Array<AbortSignal | null | undefined> = [];
+    mockPlayback((_locator, n, signal) => {
+      signals.push(signal);
+      if (n === 1) {
+        return abortablePendingResponse(signal).promise;
+      }
+      return json(200, {
+        data: {
+          url: 'https://audio.test/word-replay.mp3',
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+      });
+    });
+    renderHarness();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(sentLocators).toHaveLength(1));
+
+    act(() => {
+      latestSpeech?.stop();
+      latestSpeech?.play('word', WORD_LOCATOR);
+    });
+
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-replay.mp3']));
+    await waitFor(() => expect(screen.getByTestId('pending')).toHaveTextContent('none'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(sentLocators).toEqual([WORD_LOCATOR, WORD_LOCATOR]);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+  });
+
+  it('starts a fresh request when re-tapping an uncached locator while its first fetch is still in flight', async () => {
+    const signals: Array<AbortSignal | null | undefined> = [];
+    mockPlayback((_locator, n, signal) => {
+      signals.push(signal);
+      if (n === 1) {
+        return abortablePendingResponse(signal).promise;
+      }
+      return json(200, {
+        data: {
+          url: 'https://audio.test/word-second.mp3',
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+      });
+    });
+    renderHarness();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(sentLocators).toHaveLength(1));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-second.mp3']));
+    await waitFor(() => expect(screen.getByTestId('pending')).toHaveTextContent('none'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(sentLocators).toEqual([WORD_LOCATOR, WORD_LOCATOR]);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+  });
+
+  it('starts a fresh request when another audio holder interrupts an in-flight fetch and speech replays in the same turn', async () => {
+    mockPlayback((_locator, n, signal) => {
+      if (n === 1) {
+        return abortablePendingResponse(signal).promise;
+      }
+      return json(200, {
+        data: {
+          url: 'https://audio.test/word-after-focus.mp3',
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+      });
+    });
+    renderHarness();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(sentLocators).toHaveLength(1));
+
+    const articleHolder = { pause: vi.fn() };
+    act(() => {
+      takeAudioFocus(articleHolder);
+      latestSpeech?.play('word', WORD_LOCATOR);
+    });
+
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-after-focus.mp3']));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(articleHolder.pause).toHaveBeenCalledOnce();
+    expect(sentLocators).toEqual([WORD_LOCATOR, WORD_LOCATOR]);
+  });
+
+  it('pauses the currently playing audio when switching to an uncached locator that fails so subsequent article playback does not overlap', async () => {
+    mockPlayback((locator) => {
+      if (locator.kind === 'lookup-word') {
+        return json(200, {
+          data: {
+            url: 'https://audio.test/word-1.mp3',
+            expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+          },
+        });
+      }
+      return json(503, {
+        error: {
+          code: 'UNAVAILABLE',
+          message: 'Unavailable.',
+          retryable: true,
+          requestId: 'req_switch_fail',
+        },
+      });
+    });
+    renderHarness();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
+    expect(speech.playing).toBe(true);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play example 1' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('failure-code')).toHaveTextContent('UNAVAILABLE'),
+    );
+
+    expect(speech.playing).toBe(false);
+
+    const articleHolder = { pause: vi.fn() };
+    act(() => {
+      takeAudioFocus(articleHolder);
+    });
+    expect(speech.playing).toBe(false);
+    expect(articleHolder.pause).not.toHaveBeenCalled();
   });
 });
