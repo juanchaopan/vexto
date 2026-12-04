@@ -25,7 +25,7 @@ import {
 } from '../../../lib/ui/keyboard.ts';
 import { onSavedWord, provideLookup, useWordSaver } from '../../../lib/ui/lookup-bridge.ts';
 import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
-import { stopSpeech } from '../../../lib/ui/speech-audio.ts';
+import { clearSpeechCache, stopSpeech } from '../../../lib/ui/speech-audio.ts';
 import { showToast } from '../../../lib/ui/toast.tsx';
 import { LookupLayer } from './lookup-layer.tsx';
 import {
@@ -170,8 +170,9 @@ export function LookupHost() {
       onSignOut(() => {
         closeEverything();
         stopSpeech();
+        clearSpeechCache(queryClient);
       }),
-    [],
+    [queryClient],
   );
 
   useEffect(() => {

@@ -1,8 +1,8 @@
 // The web application's calls to the speech service vexto-tts (.docs/design/interfaces.md, 朗读
-// 服务 vexto-tts): `POST /synthesize` at TTS_SERVICE_URL with the identity token, waiting at most
-// 30 seconds, enough for a cold start that loads the model. A call that times out, or whose answer
-// cannot be read, may still have made the audio, so its outcome is unknown; a call the service
-// refused or never received failed.
+// 服务 vexto-tts): `GET /health` to warm up a cold instance and `POST /synthesize` to make speech
+// audio at TTS_SERVICE_URL with the identity token, waiting at most 30 seconds, enough for a cold
+// start that loads the model. A call that times out, or whose answer cannot be read, may still have
+// made the audio, so its outcome is unknown; a call the service refused or never received failed.
 import { speechAnswerSchema, type SpeechAnswer, type SpeechRequest } from '../../audio/index.ts';
 import { idTokenSourceFromEnv, type IdTokenSource } from './google-identity.ts';
 
@@ -30,6 +30,7 @@ export class SpeechServiceError extends Error {
 }
 
 export type SpeechServiceClient = {
+  warmUp(): Promise<void>;
   synthesize(request: SpeechRequest): Promise<SpeechAnswer>;
 };
 
@@ -59,14 +60,26 @@ function isTimeout(error: unknown) {
   return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
 }
 
-async function answerOf(response: Response, request: SpeechRequest): Promise<SpeechAnswer> {
-  if (!response.ok) {
-    throw new SpeechServiceError(
-      'failed',
-      `http_${response.status}`,
-      `The speech service answered ${response.status}.`,
-    );
+async function sendRequest(
+  send: typeof globalThis.fetch,
+  url: URL,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  try {
+    return await send(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (error) {
+    throw isTimeout(error)
+      ? new SpeechServiceError('unknown', 'timeout', 'The speech service timed out.', {
+          cause: error,
+        })
+      : new SpeechServiceError('failed', 'unreachable', 'The speech service is unreachable.', {
+          cause: error,
+        });
   }
+}
+
+async function answerOf(response: Response, request: SpeechRequest): Promise<SpeechAnswer> {
   const parsed = speechAnswerSchema.safeParse(await response.json().catch(() => null));
   if (!parsed.success || parsed.data.key !== request.key) {
     throw new SpeechServiceError(
@@ -81,30 +94,45 @@ async function answerOf(response: Response, request: SpeechRequest): Promise<Spe
 export function createSpeechServiceClient(settings: SpeechServiceSettings): SpeechServiceClient {
   const timeoutMs = settings.timeoutMs ?? SPEECH_SERVICE_TIMEOUT_MS;
   const send = settings.fetch ?? ((input, init) => globalThis.fetch(input, init));
+
+  async function request(
+    path: string,
+    init: { method: string; headers?: Record<string, string>; body?: string },
+  ): Promise<Response> {
+    const token = await tokenFor(settings.idToken);
+    const headers: Record<string, string> = {
+      ...init.headers,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
+    const response = await sendRequest(
+      send,
+      new URL(path, settings.serviceUrl),
+      { ...init, headers },
+      timeoutMs,
+    );
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new SpeechServiceError(
+        'failed',
+        `http_${response.status}`,
+        `The speech service answered ${response.status}.`,
+      );
+    }
+    return response;
+  }
+
   return {
-    async synthesize(request) {
-      const token = await tokenFor(settings.idToken);
-      let response: Response;
-      try {
-        response = await send(new URL('/synthesize', settings.serviceUrl), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify(request),
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-      } catch (error) {
-        throw isTimeout(error)
-          ? new SpeechServiceError('unknown', 'timeout', 'The speech service timed out.', {
-              cause: error,
-            })
-          : new SpeechServiceError('failed', 'unreachable', 'The speech service is unreachable.', {
-              cause: error,
-            });
-      }
-      return answerOf(response, request);
+    async warmUp() {
+      const response = await request('/health', { method: 'GET' });
+      await response.body?.cancel().catch(() => undefined);
+    },
+    async synthesize(speechRequest) {
+      const response = await request('/synthesize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(speechRequest),
+      });
+      return answerOf(response, speechRequest);
     },
   };
 }
@@ -115,11 +143,10 @@ type Env = Readonly<Record<string, string | undefined>>;
 export function speechServiceFromEnv(env: Env = process.env): SpeechServiceClient {
   const serviceUrl = env.TTS_SERVICE_URL;
   if (!serviceUrl) {
-    return {
-      async synthesize() {
-        throw new SpeechServiceError('failed', 'not_configured', 'TTS_SERVICE_URL is not set.');
-      },
+    const notConfigured = async (): Promise<never> => {
+      throw new SpeechServiceError('failed', 'not_configured', 'TTS_SERVICE_URL is not set.');
     };
+    return { warmUp: notConfigured, synthesize: notConfigured };
   }
   return createSpeechServiceClient({ serviceUrl, idToken: idTokenSourceFromEnv(serviceUrl, env) });
 }

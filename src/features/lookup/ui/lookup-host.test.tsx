@@ -14,6 +14,7 @@ import {
   type LookupTarget,
   type SelectionToolRequest,
 } from '../../../lib/ui/lookup-bridge.ts';
+import { runSignOutCleanups } from '../../../lib/ui/sign-out-cleanup.ts';
 import { setSpeechElementFactory, type SpeechElement } from '../../../lib/ui/speech-audio.ts';
 import { dragSelectWords, waitSelectionTurn } from '../../../lib/ui/testing.ts';
 import { dismissToast, ToastViewport } from '../../../lib/ui/toast.tsx';
@@ -448,6 +449,57 @@ describe('word and example audio', () => {
       lookupId: 'lookup-1',
       exampleId: 'example-1',
     });
+  });
+
+  it('reuses a cached word URL across repeated plays, fetches examples separately, and clears cache on sign-out', async () => {
+    let playbackCount = 0;
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    answer('/api/media/playback', (body) => {
+      playbackCount += 1;
+      const suffix = body.kind === 'lookup-word' ? 'word' : 'example';
+      return json(200, {
+        data: {
+          url: `https://audio.test/${suffix}-${playbackCount}.mp3`,
+          expiresAt,
+          durationMs: 600,
+        },
+      });
+    });
+    renderHost();
+    lookUp();
+    const ready = await explained();
+
+    await userEvent.click(within(ready).getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
+
+    await userEvent.click(within(ready).getByRole('button', { name: 'Play word' }));
+    await waitFor(() =>
+      expect(speech.plays).toEqual([
+        'https://audio.test/word-1.mp3',
+        'https://audio.test/word-1.mp3',
+      ]),
+    );
+
+    await userEvent.click(within(ready).getByRole('button', { name: 'Play example' }));
+    await waitFor(() =>
+      expect(speech.plays).toEqual([
+        'https://audio.test/word-1.mp3',
+        'https://audio.test/word-1.mp3',
+        'https://audio.test/example-2.mp3',
+      ]),
+    );
+    expect(sent.filter((r) => r.path === '/api/media/playback')).toHaveLength(2);
+
+    await userEvent.click(within(ready).getByRole('button', { name: 'Close this explanation' }));
+    noLayers();
+
+    act(() => runSignOutCleanups());
+
+    lookUp();
+    const reopened = await explained();
+    await userEvent.click(within(reopened).getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(speech.plays.at(-1)).toBe('https://audio.test/word-3.mp3'));
+    expect(sent.filter((r) => r.path === '/api/media/playback')).toHaveLength(3);
   });
 });
 

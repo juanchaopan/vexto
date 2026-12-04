@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { signInAsMember } from '../../../../../../../features/account/testing.ts';
+import { flushAfterTasks, signInAsMember } from '../../../../../../../features/account/testing.ts';
 import { examples, lookupEntries } from '../../../../../../../features/lookup/index.ts';
 import {
   fixedExplanation,
@@ -43,7 +43,8 @@ beforeAll(() => {
   openai.server.listen();
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await flushAfterTasks();
   openai.reset();
 });
 

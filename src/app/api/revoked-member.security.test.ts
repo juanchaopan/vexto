@@ -11,7 +11,7 @@ import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { memberDatabase } from '../../../scripts/lib/member-database.ts';
 import { revokeMember } from '../../../scripts/lib/members.ts';
-import { memberRow, signInAsMember } from '../../features/account/testing.ts';
+import { flushAfterTasks, memberRow, signInAsMember } from '../../features/account/testing.ts';
 import { examples } from '../../features/lookup/index.ts';
 import {
   openAiDouble,
@@ -60,7 +60,8 @@ beforeEach(async () => {
   member = await signInAsMember();
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await flushAfterTasks();
   openai.server.resetHandlers();
   openai.reset();
 });

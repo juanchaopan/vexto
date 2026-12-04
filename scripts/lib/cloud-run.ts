@@ -49,18 +49,18 @@ export const cloudRunDeployments: readonly CloudRunDeployment[] = [
   },
   {
     // The model takes about 400 MB on disk and somewhat more once loaded, so 2 GiB leaves room
-    // for the inference and lame; one vCPU synthesizes a word or a sentence in seconds. With
-    // 1 vCPU and 2 GiB the free 180,000 vCPU-seconds and 360,000 GiB-seconds of Cloud Run
-    // services both last 50 instance-hours a month. Cloud Storage volumes need the second
-    // generation execution environment.
+    // for inference and lame. Two vCPUs and startup CPU boost accelerate cold-start model loading
+    // and short-phrase synthesis; within Cloud Run services' free 180,000 vCPU-seconds and
+    // 360,000 GiB-seconds, 2 vCPU and 2 GiB provide 25 and 50 instance-hours a month. Cloud
+    // Storage volumes need the second generation execution environment.
     resource: 'vexto-tts',
     kind: 'service',
     entry: 'src/worker/tts.ts',
     reader: 'tts',
-    cpu: '1',
+    cpu: '2',
     memory: '2Gi',
     model: true,
-    settings: [...privateService, '--execution-environment=gen2'],
+    settings: [...privateService, '--cpu-boost', '--execution-environment=gen2'],
   },
   {
     // A small HTTP handler that makes one API call per notification.

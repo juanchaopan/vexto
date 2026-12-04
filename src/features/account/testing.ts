@@ -39,13 +39,31 @@ export const clerkServerStandIn = {
   }),
 };
 
+const pendingAfterTasks = new Set<Promise<unknown>>();
+
+function trackAfterTask(task: Promise<unknown> | (() => unknown)): void {
+  const promise = typeof task === 'function' ? Promise.resolve().then(task) : Promise.resolve(task);
+  const tracked = promise.catch(() => undefined);
+  pendingAfterTasks.add(tracked);
+  void tracked.finally(() => {
+    pendingAfterTasks.delete(tracked);
+  });
+}
+
+/** Waits for every background task scheduled through Next.js `after()` to settle. */
+export async function flushAfterTasks(): Promise<void> {
+  while (pendingAfterTasks.size > 0) {
+    await Promise.all([...pendingAfterTasks]);
+  }
+}
+
 /**
- * Stands in for `next/server`, with `connection()` resolving at once: outside the Next.js server
- * there is no request to wait for.
+ * Stands in for `next/server`, with `connection()` resolving at once and `after()` running
+ * background tasks without a Next.js request scope so tests can await them via `flushAfterTasks()`.
  */
 export async function nextServerStandIn() {
   const actual = await import('next/server');
-  return { ...actual, connection: async () => undefined };
+  return { ...actual, connection: async () => undefined, after: trackAfterTask };
 }
 
 export type TestEmail = { address: string; verified?: boolean };

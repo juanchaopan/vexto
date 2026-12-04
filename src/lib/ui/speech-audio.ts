@@ -1,12 +1,16 @@
-// Word and example audio (.docs/design/screens.md, 读音): a tap on Play word or Play example asks
-// `POST /api/media/playback` for the audio, which the server may first have to make, then plays
-// it. While the request runs, the tapped button spins; when it fails, the failure shows with Retry
-// when another try can help. The request goes through the query client, so a session that ended
-// is handled like on every other request. One audio element plays every word and example; it
-// takes the audio focus before it plays, which pauses the article, and gives the focus up when it
-// ends, so the article stays paused (.docs/design/rules.md, 文章列表、搜索和播放).
+// Word and example audio (.docs/design/screens.md, 读音, and .docs/design/rules.md, 朗读和存储上限):
+// a tap on Play word or Play example asks `POST /api/media/playback` for the audio, which the
+// server may first have to make, then plays it. Fetched presigned URLs are cached in the query
+// client per locator for up to five minutes (bounded by the server's `expiresAt` minus a safety
+// margin), so repeated taps reuse the URL without another request; request or playback failures
+// evict that locator's entry, and signing out stops playback and clears every cached URL. While a
+// request runs, the tapped button spins; when it fails, the failure shows with Retry when another
+// try can help. The request goes through the query client, so a session that ended is handled like
+// on every other request. One audio element plays every word and example; it takes the audio focus
+// before it plays, which pauses the article, and gives the focus up when it ends, so the article
+// stays paused (.docs/design/rules.md, 文章列表、搜索和播放).
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import {
   apiRequest,
@@ -16,6 +20,7 @@ import {
   type ClientErrorCode,
 } from '../api/client.ts';
 import { releaseAudioFocus, takeAudioFocus, type AudioHolder } from './audio-focus.ts';
+import { onSignOut } from './sign-out-cleanup.ts';
 
 /** What a word or example audio request names, as `POST /api/media/playback` takes it. */
 export type SpeechLocator =
@@ -29,16 +34,69 @@ export type SpeechElement = Pick<
   'src' | 'play' | 'pause' | 'addEventListener' | 'removeEventListener'
 >;
 
-const playbackSchema = dataBody(z.object({ url: z.string() }));
+/** Maximum client cache lifetime for a word or example presigned URL (shorter than the 10-minute server expiry). */
+export const SPEECH_URL_CACHE_MS = 5 * 60 * 1000;
+
+/** Safety margin subtracted from the server's `expiresAt` so an expiring URL is not reused. */
+export const SPEECH_URL_EXPIRY_MARGIN_MS = 60 * 1000;
+
+const SPEECH_QUERY_PREFIX = ['playback', 'speech'] as const;
+
+const playbackSchema = dataBody(
+  z.object({
+    url: z.string(),
+    expiresAt: z.string().optional(),
+  }),
+);
+
+type CachedSpeech = {
+  url: string;
+  validUntil: number;
+};
+
+type ActivePlayback = {
+  queryClient: QueryClient;
+  locator: SpeechLocator;
+  onError: () => void;
+};
+
+/** Query key for a cached word or example presigned URL. */
+export function speechQueryKey(locator: SpeechLocator) {
+  return [...SPEECH_QUERY_PREFIX, locator] as const;
+}
+
+/** Computes the timestamp until which a fetched speech URL may be reused from cache. */
+export function speechCacheValidUntil(nowMs: number, expiresAt?: string): number {
+  const cap = nowMs + SPEECH_URL_CACHE_MS;
+  if (expiresAt === undefined) {
+    return cap;
+  }
+  const parsed = Date.parse(expiresAt);
+  if (Number.isNaN(parsed)) {
+    return nowMs;
+  }
+  return Math.min(cap, parsed - SPEECH_URL_EXPIRY_MARGIN_MS);
+}
 
 let createElement: () => SpeechElement = () => new Audio();
 let element: SpeechElement | null = null;
 let unlocked = false;
 let playToken = 0;
 let cancelInFlight: (() => void) | null = null;
+let activePlayback: ActivePlayback | null = null;
+
+function evictSpeechUrl(queryClient: QueryClient, locator: SpeechLocator): void {
+  queryClient.removeQueries({ queryKey: speechQueryKey(locator), exact: true });
+}
+
+/** Removes every cached word and example playback URL from the query client. */
+export function clearSpeechCache(queryClient: QueryClient): void {
+  queryClient.removeQueries({ queryKey: SPEECH_QUERY_PREFIX });
+}
 
 function cancelSpeech(): void {
   playToken += 1;
+  activePlayback = null;
   const cancel = cancelInFlight;
   cancelInFlight = null;
   cancel?.();
@@ -51,10 +109,27 @@ const holder: AudioHolder = {
   },
 };
 
+function handleElementEnded(): void {
+  activePlayback = null;
+  releaseAudioFocus(holder);
+}
+
+function handleElementError(): void {
+  const current = activePlayback;
+  if (!current) {
+    return;
+  }
+  activePlayback = null;
+  evictSpeechUrl(current.queryClient, current.locator);
+  releaseAudioFocus(holder);
+  current.onError();
+}
+
 function speechElement(): SpeechElement {
   if (!element) {
     element = createElement();
-    element.addEventListener('ended', () => releaseAudioFocus(holder));
+    element.addEventListener('ended', handleElementEnded);
+    element.addEventListener('error', handleElementError);
   }
   return element;
 }
@@ -72,13 +147,22 @@ function unlock(): void {
   }
 }
 
-function fetchSpeechUrl(
+function cachedSpeechUrl(queryClient: QueryClient, locator: SpeechLocator): string | null {
+  const cached = queryClient.getQueryData<CachedSpeech>(speechQueryKey(locator));
+  return cached && cached.validUntil > Date.now() ? cached.url : null;
+}
+
+async function fetchSpeechUrl(
   queryClient: QueryClient,
   locator: SpeechLocator,
   controller: AbortController,
-): Promise<{ url: string }> {
-  return queryClient.fetchQuery({
-    queryKey: ['playback', 'speech', locator],
+): Promise<string> {
+  const cached = cachedSpeechUrl(queryClient, locator);
+  if (cached !== null) {
+    return cached;
+  }
+  const entry = await queryClient.fetchQuery<CachedSpeech>({
+    queryKey: speechQueryKey(locator),
     queryFn: async ({ signal }) => {
       if (signal.aborted) {
         controller.abort();
@@ -86,48 +170,54 @@ function fetchSpeechUrl(
       const onAbort = () => controller.abort();
       signal.addEventListener('abort', onAbort, { once: true });
       try {
-        return (
+        const { url, expiresAt } = (
           await apiRequest('/api/media/playback', playbackSchema, {
             method: 'POST',
             body: locator,
             signal: controller.signal,
           })
         ).data;
+        return { url, validUntil: speechCacheValidUntil(Date.now(), expiresAt) };
       } finally {
         signal.removeEventListener('abort', onAbort);
       }
     },
     staleTime: 0,
-    gcTime: 0,
+    gcTime: SPEECH_URL_CACHE_MS,
   });
+  return entry.url;
 }
 
 async function fetchAndPlay(
   queryClient: QueryClient,
   locator: SpeechLocator,
-  onCancelled: () => void,
+  callbacks: { onCancelled: () => void; onPlaybackError: () => void },
 ): Promise<void> {
   const token = ++playToken;
+  activePlayback = null;
   cancelInFlight?.();
   const controller = new AbortController();
   cancelInFlight = () => {
     controller.abort();
-    onCancelled();
+    callbacks.onCancelled();
   };
   takeAudioFocus(holder);
   try {
-    const { url } = await fetchSpeechUrl(queryClient, locator, controller);
+    const url = await fetchSpeechUrl(queryClient, locator, controller);
     if (playToken !== token) {
       return;
     }
     const target = speechElement();
     takeAudioFocus(holder);
+    activePlayback = { queryClient, locator, onError: callbacks.onPlaybackError };
     target.src = url;
     await target.play();
   } catch (error) {
     if (playToken !== token) {
       return;
     }
+    activePlayback = null;
+    evictSpeechUrl(queryClient, locator);
     releaseAudioFocus(holder);
     throw error;
   } finally {
@@ -147,6 +237,10 @@ export function stopSpeech(): void {
 export function setSpeechElementFactory(factory: () => SpeechElement): void {
   cancelSpeech();
   releaseAudioFocus(holder);
+  if (element) {
+    element.removeEventListener('ended', handleElementEnded);
+    element.removeEventListener('error', handleElementError);
+  }
   createElement = factory;
   element = null;
   unlocked = false;
@@ -173,6 +267,16 @@ export type Speech = {
   stop(): void;
 };
 
+function playbackFailure(key: string, locator: SpeechLocator, error?: unknown): SpeechFailure {
+  const apiError = error instanceof ApiRequestError ? error : null;
+  return {
+    key,
+    locator,
+    code: apiError ? apiError.code : null,
+    retryable: !apiError || offersRetry(apiError),
+  };
+}
+
 /** The audio state of a group of play buttons that share one failure row, such as a lookup's. */
 export function useSpeech(): Speech {
   const queryClient = useQueryClient();
@@ -180,36 +284,43 @@ export function useSpeech(): Speech {
   const [failure, setFailure] = useState<SpeechFailure | null>(null);
   const seqRef = useRef(0);
 
+  useEffect(() => {
+    const removeSignOut = onSignOut(() => {
+      seqRef.current += 1;
+      setPending(null);
+      setFailure(null);
+      stopSpeech();
+      clearSpeechCache(queryClient);
+    });
+    return () => {
+      seqRef.current += 1;
+      removeSignOut();
+    };
+  }, [queryClient]);
+
   const play = useCallback(
     (key: string, locator: SpeechLocator) => {
       const seq = seqRef.current + 1;
       seqRef.current = seq;
-      unlock();
-      setPending(key);
-      setFailure(null);
-      fetchAndPlay(queryClient, locator, () => {
+      const fail = (error?: unknown) => {
+        if (seqRef.current !== seq) {
+          return;
+        }
+        setPending(null);
+        setFailure(playbackFailure(key, locator, error));
+      };
+      const clearPending = () => {
         if (seqRef.current === seq) {
           setPending(null);
         }
-      }).then(
-        () => {
-          if (seqRef.current === seq) {
-            setPending(null);
-          }
-        },
-        (error: unknown) => {
-          if (seqRef.current !== seq) {
-            return;
-          }
-          setPending(null);
-          setFailure({
-            key,
-            locator,
-            code: error instanceof ApiRequestError ? error.code : null,
-            retryable: !(error instanceof ApiRequestError) || offersRetry(error),
-          });
-        },
-      );
+      };
+      unlock();
+      setPending(key);
+      setFailure(null);
+      fetchAndPlay(queryClient, locator, {
+        onCancelled: clearPending,
+        onPlaybackError: () => fail(),
+      }).then(clearPending, fail);
     },
     [queryClient],
   );

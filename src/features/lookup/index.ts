@@ -22,6 +22,7 @@ export {
   lookupResult,
   refreshExampleResult,
   type LookupDependencies,
+  type LookupSpeechHooks,
   type RequestMember,
 } from './server/lookup-api.ts';
 export { exampleTask } from './server/explanation-tasks.ts';
