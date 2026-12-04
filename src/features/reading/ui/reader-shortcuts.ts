@@ -27,10 +27,13 @@ function isSpaceForReader(target: EventTarget | null): boolean {
   return !isInteractiveTarget(target) || isRangeInput(target) || isSentencePlayButton(target);
 }
 
+const READER_KEYS = new Set([' ', 'ArrowUp', 'ArrowDown']);
+
 function shouldIgnoreShortcut(event: KeyboardEvent): boolean {
   return (
     event.defaultPrevented ||
     hasModifier(event) ||
+    !READER_KEYS.has(event.key) ||
     hasOpenOverlay() ||
     isTextEditableTarget(event.target)
   );
@@ -47,7 +50,7 @@ function handleSpace(event: KeyboardEvent): void {
 }
 
 /** Handles one document keydown event while the loaded reader is mounted. */
-export function handleReaderKeyDown(event: KeyboardEvent): void {
+function handleReaderKeyDown(event: KeyboardEvent): void {
   if (shouldIgnoreShortcut(event)) {
     return;
   }
@@ -55,10 +58,8 @@ export function handleReaderKeyDown(event: KeyboardEvent): void {
     handleSpace(event);
     return;
   }
-  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-    event.preventDefault();
-    stepSentence(event.key === 'ArrowUp' ? -1 : 1);
-  }
+  event.preventDefault();
+  stepSentence(event.key === 'ArrowUp' ? -1 : 1);
 }
 
 /** Registers reader keyboard shortcuts on document for as long as the reader is mounted. */

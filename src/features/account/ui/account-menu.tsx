@@ -5,10 +5,11 @@
 // panel right below the button. Opening moves focus to the first button; Tab/Shift+Tab and
 // ArrowUp/ArrowDown/Home/End cycle through the items; Escape closes and returns focus to the
 // avatar button; pressing outside closes without stealing focus.
-import { useCallback, useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useRef, type RefObject } from 'react';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import { focusableElements, trapTabKey } from '../../../lib/ui/keyboard.ts';
+import { usePopover } from '../../../lib/ui/popover.tsx';
 
 export type AccountMenuProps = {
   /** The letters on the avatar button. */
@@ -18,26 +19,53 @@ export type AccountMenuProps = {
   onLogOut: () => void;
 };
 
+const MENU_FOCUS_KEYS = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End']);
+
+function nextMenuIndex(key: string, index: number, length: number): number {
+  if (key === 'Home') {
+    return 0;
+  }
+  if (key === 'End') {
+    return length - 1;
+  }
+  if (key === 'ArrowDown') {
+    return index < 0 ? 0 : (index + 1) % length;
+  }
+  return index < 0 ? length - 1 : (index - 1 + length) % length;
+}
+
 function moveMenuFocus(event: KeyboardEvent, panel: HTMLElement): void {
+  if (!MENU_FOCUS_KEYS.has(event.key)) {
+    return;
+  }
   const items = focusableElements(panel);
   if (items.length === 0) {
     return;
   }
   const active = panel.ownerDocument.activeElement as HTMLElement | null;
   const index = active ? items.indexOf(active) : -1;
-  let next: number | null = null;
-  if (event.key === 'Home') {
-    next = 0;
-  } else if (event.key === 'End') {
-    next = items.length - 1;
-  } else if (event.key === 'ArrowDown') {
-    next = index < 0 ? 0 : (index + 1) % items.length;
-  } else if (event.key === 'ArrowUp') {
-    next = index < 0 ? items.length - 1 : (index - 1 + items.length) % items.length;
-  }
-  if (next !== null) {
+  event.preventDefault();
+  items[nextMenuIndex(event.key, index, items.length)].focus();
+}
+
+function handleMenuKeyDown(
+  event: KeyboardEvent,
+  panel: HTMLElement | null,
+  close: (returnFocus: boolean) => void,
+): void {
+  if (event.key === 'Escape') {
     event.preventDefault();
-    items[next].focus();
+    event.stopPropagation();
+    close(true);
+    return;
+  }
+  if (!panel) {
+    return;
+  }
+  if (event.key === 'Tab') {
+    trapTabKey(event, panel);
+  } else {
+    moveMenuFocus(event, panel);
   }
 }
 
@@ -62,17 +90,7 @@ function useMenuFocusAndDismiss(
         close(false);
       }
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        close(true);
-      } else if (event.key === 'Tab' && panel.current) {
-        trapTabKey(event, panel.current);
-      } else if (panel.current) {
-        moveMenuFocus(event, panel.current);
-      }
-    };
+    const onKeyDown = (event: KeyboardEvent) => handleMenuKeyDown(event, panel.current, close);
     document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
@@ -83,23 +101,16 @@ function useMenuFocusAndDismiss(
 }
 
 export function AccountMenu({ initials, onOpenTerms, onOpenLicense, onLogOut }: AccountMenuProps) {
-  const [open, setOpen] = useState(false);
   const panelId = useId();
   const container = useRef<HTMLDivElement>(null);
   const avatar = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
-
-  const close = useCallback((returnFocus: boolean) => {
-    setOpen(false);
-    if (returnFocus) {
-      avatar.current?.focus();
-    }
-  }, []);
+  const { open, toggle, close } = usePopover(avatar);
 
   useMenuFocusAndDismiss(open, container, panel, close);
 
   const choose = (action: () => void) => () => {
-    setOpen(false);
+    close(false);
     action();
   };
 
@@ -113,7 +124,7 @@ export function AccountMenu({ initials, onOpenTerms, onOpenLicense, onLogOut }: 
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggle}
       >
         {initials}
       </Button>

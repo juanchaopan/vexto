@@ -37,12 +37,7 @@ import {
   useLookupStore,
   type Layer,
 } from './lookup-store.ts';
-import {
-  closeSelectionTool,
-  isSelectionToolOpen,
-  openSelectionTool,
-  SelectionTool,
-} from './selection-tool.tsx';
+import { closeSelectionTool, openSelectionTool, SelectionTool } from './selection-tool.tsx';
 
 /** What pressing does not count as pressing a blank part of the screen. */
 const KEEPS_EXPLANATION =
@@ -86,7 +81,6 @@ function handleOutsidePointerDown(event: PointerEvent): void {
   const target = event.target;
   if (
     useLookupStore.getState().layers.length > 0 &&
-    !isSelectionToolOpen() &&
     !hasOpenModalOrPopover() &&
     target instanceof Element &&
     !target.closest(KEEPS_EXPLANATION)
@@ -96,7 +90,7 @@ function handleOutsidePointerDown(event: PointerEvent): void {
 }
 
 function handleLookupKeyDown(event: KeyboardEvent): void {
-  if (event.defaultPrevented || hasModifier(event) || hasOpenModalOrPopover()) {
+  if (event.defaultPrevented || hasModifier(event)) {
     return;
   }
   const top = useLookupStore.getState().layers.at(-1);
@@ -104,13 +98,15 @@ function handleLookupKeyDown(event: KeyboardEvent): void {
     return;
   }
   if (event.key === 'Escape') {
-    event.preventDefault();
-    event.stopPropagation();
-    closeTopLayer(true);
+    if (!hasOpenModalOrPopover()) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeTopLayer(true);
+    }
     return;
   }
   const delta = arrowDelta(event.key);
-  if (delta !== null) {
+  if (delta !== null && !hasOpenModalOrPopover()) {
     stepTopExample(top, delta, event);
   }
 }

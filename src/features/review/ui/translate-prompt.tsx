@@ -50,9 +50,9 @@ function optionIndexForKey(event: KeyboardEvent): number | null {
   if (
     event.defaultPrevented ||
     hasModifier(event) ||
+    !OPTION_KEYS.has(event.key) ||
     hasOpenOverlay() ||
-    isTextEditableTarget(event.target) ||
-    !OPTION_KEYS.has(event.key)
+    isTextEditableTarget(event.target)
   ) {
     return null;
   }

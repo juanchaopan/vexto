@@ -128,12 +128,7 @@ function Prompt({ question }: { question: Question }) {
   return <TranslatePrompt question={question} />;
 }
 
-const NON_INPUT_CONTROL_SELECTOR = 'button, a[href], select, textarea';
-const ANY_CONTROL_SELECTOR = 'button, a[href], input, select, textarea';
-
-function asElement(target: EventTarget | null): Element | null {
-  return target instanceof Element ? target : null;
-}
+const CONTROL_SELECTOR = 'button, a[href], input, select, textarea';
 
 /**
  * Controls that keep their own native Enter activation after an outcome is shown. A read-only
@@ -141,32 +136,26 @@ function asElement(target: EventTarget | null): Element | null {
  * retries immediately without tabbing away.
  */
 function isIndependentControlForOutcome(target: EventTarget | null): boolean {
-  const element = asElement(target);
-  if (!element) {
+  if (!(target instanceof Element)) {
     return false;
   }
-  if (element.closest(NON_INPUT_CONTROL_SELECTOR) !== null) {
-    return true;
+  if (target instanceof HTMLInputElement && target.readOnly && isTextEditableTarget(target)) {
+    return false;
   }
-  const input = element.closest('input');
-  if (input) {
-    return !isTextEditableTarget(input) || !input.readOnly;
-  }
-  return isTextEditableTarget(element);
+  return target.closest(CONTROL_SELECTOR) !== null || isTextEditableTarget(target);
 }
 
 function isIndependentControlForAnswer(mode: ReviewableMode, target: EventTarget | null): boolean {
-  const element = asElement(target);
-  if (!element) {
+  if (!(target instanceof Element)) {
     return false;
   }
   if (
     mode === 'translate' &&
-    element.closest('[data-translate-option][aria-pressed="true"]') !== null
+    target.closest('[data-translate-option][aria-pressed="true"]') !== null
   ) {
     return false;
   }
-  return element.closest(ANY_CONTROL_SELECTOR) !== null;
+  return target.closest(CONTROL_SELECTOR) !== null;
 }
 
 function shouldIgnoreEnter(event: KeyboardEvent): boolean {

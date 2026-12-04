@@ -30,10 +30,6 @@ export function closeSelectionTool(): void {
   useSelectionToolStore.setState({ open: null });
 }
 
-export function isSelectionToolOpen(): boolean {
-  return useSelectionToolStore.getState().open !== null;
-}
-
 /** A sentence or part to choose words from: its text and how a range of it is looked up. */
 type Choice = { text: string; target: (start: number, end: number) => LookupTarget };
 
