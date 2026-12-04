@@ -769,23 +769,39 @@
         z-index: 5;
         display: flex;
         align-items: center;
-        gap: 4px;
+        gap: 2px;
         min-height: 58px;
         padding: 8px 5px calc(8px + env(safe-area-inset-bottom));
         border-top: 1px solid var(--line);
         background: var(--surface);
       }
+      .player-nav {
+        display: flex;
+        flex: 1;
+        min-width: 0;
+        align-items: center;
+        gap: 0;
+      }
       .player-track {
         flex: 1;
         min-width: 0;
       }
-      .player-track > span {
-        display: block;
-        overflow: hidden;
+      .player-meta {
+        display: flex;
+        align-items: baseline;
+        gap: 3px;
         color: var(--muted);
         font-size: 10px;
+      }
+      .player-title {
+        min-width: 0;
+        overflow: hidden;
         white-space: nowrap;
         text-overflow: ellipsis;
+      }
+      .player-count {
+        flex: none;
+        white-space: nowrap;
       }
       .player input[type='range'] {
         width: 100%;
@@ -2787,6 +2803,8 @@
         function player(a, total) {
           const playingArticle = s.playing;
           const inQueue = s.queue.length > 0;
+          const atStart = s.sentence <= 0;
+          const atEnd = total <= 0 || s.sentence >= total - 1;
           const playLabel = playingArticle
             ? 'Pause article'
             : s.position
@@ -2794,7 +2812,7 @@
               : 'Play article';
           const middle = s.blocked
             ? '<button class="primary continue-button" data-action="continue">Tap to continue</button>'
-            : `<button class="primary icon" data-action="toggle" aria-label="${playLabel}">${icon(playingArticle ? 'pause' : 'play')}</button><div class="player-track"><span>${esc(a.title)} · ${s.sentence + 1}/${total}</span><input type="range" aria-label="Article progress" min="0" max="${total - 1}" value="${s.sentence}" data-seek></div>`;
+            : `<button class="primary icon" data-action="toggle" aria-label="${playLabel}">${icon(playingArticle ? 'pause' : 'play')}</button><div class="player-nav"><button class="icon flat" data-action="prev-sentence" aria-label="Previous sentence"${atStart ? ' disabled' : ''}>${icon('chevron-left')}</button><div class="player-track"><span class="player-meta"><span class="player-title">${esc(a.title)}</span><span class="player-count">· ${s.sentence + 1}/${total}</span></span><input type="range" aria-label="Article progress" min="0" max="${Math.max(0, total - 1)}" value="${s.sentence}" data-seek></div><button class="icon flat" data-action="next-sentence" aria-label="Next sentence"${!inQueue && atEnd ? ' disabled' : ''}>${icon('chevron-right')}</button></div>`;
           return `<footer class="player" aria-label="Article player">${middle}<button class="speed-button" data-action="speed" aria-label="Playback speed, ${fmtSpeed(s.speed)}" aria-haspopup="dialog" aria-expanded="${s.popover === 'speed'}">${fmtSpeed(s.speed)}</button>${inQueue ? `<button class="icon flat" data-action="next-article" aria-label="Next article">${icon('skip-forward')}</button>` : ''}</footer>`;
         }
 
@@ -3803,6 +3821,25 @@
             startArticle(s.position ? s.sentence : 0);
           },
           continue: () => startArticle(s.sentence),
+          'prev-sentence': () => {
+            if (s.sentence <= 0) return;
+            s.sentence -= 1;
+            s.position = true;
+            render();
+            schedule();
+          },
+          'next-sentence': () => {
+            const a = currentArticle();
+            const total = a ? sentencesOf(a).length : 0;
+            if (s.sentence + 1 < total) {
+              s.sentence += 1;
+              s.position = true;
+              render();
+              schedule();
+              return;
+            }
+            if (s.queue.length > 0) nextArticle();
+          },
           'next-article': () => nextArticle(),
           'close-article': () => {
             s.layers = [];
