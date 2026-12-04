@@ -2,7 +2,7 @@
 // question endpoint sends, answers of the submit endpoint, and routes for a fetch stand-in such
 // as the vocabulary tests' standIn(). Only test files import this module.
 import { act, fireEvent, screen } from '@testing-library/react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useReviewCounts } from '../../../lib/ui/review-counts.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import type {
@@ -178,12 +178,15 @@ export function deferredResponse(): {
   return { promise, resolve };
 }
 
-function LeaveableReview({ mode }: { mode: ReviewableMode }) {
+function LeaveableReview({ mode, destination }: { mode: ReviewableMode; destination?: ReactNode }) {
   const [left, setLeft] = useState(false);
   return (
     <>
       {left ? (
-        <div>Other page</div>
+        <>
+          <div>Other page</div>
+          {destination}
+        </>
       ) : (
         <>
           <ReviewScreen mode={mode} />
@@ -198,8 +201,8 @@ function LeaveableReview({ mode }: { mode: ReviewableMode }) {
 }
 
 /** A review screen the test can leave for another page while the cache, counts and notices stay. */
-export function leaveableReviewPage(mode: ReviewableMode) {
-  return <LeaveableReview mode={mode} />;
+export function leaveableReviewPage(mode: ReviewableMode, destination?: ReactNode) {
+  return <LeaveableReview mode={mode} destination={destination} />;
 }
 
 /** Leaves the review page, resolves the in-flight submit, and waits for async handlers to settle. */

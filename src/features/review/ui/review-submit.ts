@@ -15,10 +15,10 @@
 //     said, since the sign-in, no access or terms page takes the screen's place;
 //   - another failure: the server saved nothing, so the answer can be changed again, and
 //     `Couldn't save your answer.` offers Retry with the same answer when another try can help.
-// Whatever may have changed the progress asks for the review counts again and drops the loaded
-// Vocabulary lists and cards, whose rounds and due times are no longer right. A submit that ends
-// after the person moved on to another question or left the review screen changes nothing on
-// screen.
+// Whatever may have changed the progress asks for the review counts again, drops inactive
+// Vocabulary queries and refetches any active ones so their rounds and due times stay right. A
+// submit that ends after the person moved on to another question or left the review screen changes
+// nothing on screen.
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { leavesPage } from '../../../lib/api/access-handling.ts';
 import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
@@ -43,7 +43,8 @@ export const DELETED = 'This word was deleted.';
 
 function progressChanged(queryClient: QueryClient) {
   refreshReviewCounts(queryClient);
-  queryClient.removeQueries({ queryKey: ['vocabulary'] });
+  queryClient.removeQueries({ queryKey: ['vocabulary'], type: 'inactive' });
+  void queryClient.invalidateQueries({ queryKey: ['vocabulary'], refetchType: 'active' });
 }
 
 function buildSubmission(

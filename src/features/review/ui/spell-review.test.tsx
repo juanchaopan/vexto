@@ -3,6 +3,7 @@
 // right and wrong answers, the next question and the empty state, an answer sent without a
 // response, changed on another device, a deleted card, a failed submit with Retry, a failed load,
 // lookups beside the blank, the example audio and closing back to Vocabulary.
+import { useQuery } from '@tanstack/react-query';
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
@@ -100,6 +101,15 @@ async function openQuestion(...routes: Route[]) {
 async function answer(text: string) {
   await userEvent.fill(field(), text);
   await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+}
+
+function ActiveVocabularyView({ load }: { load: () => Promise<string> }) {
+  const { data } = useQuery({
+    queryKey: ['vocabulary', 'list'],
+    queryFn: load,
+    staleTime: Infinity,
+  });
+  return <div>{data ?? 'Loading vocabulary'}</div>;
 }
 
 describe('the Spell review', () => {
@@ -363,5 +373,36 @@ describe('the Spell review', () => {
     expect(screen.queryByText('This word was deleted.')).toBeNull();
     expect(nextRequests(sent)).toHaveLength(1);
     await waitFor(() => expect(countRequests(sent)).toHaveLength(2));
+  });
+
+  it('refetches an active vocabulary query on 404 after leaving instead of removing it', async () => {
+    const pendingSubmit = deferredResponse();
+    const loadVocabulary = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce('Stale vocabulary')
+      .mockResolvedValueOnce('Fresh vocabulary');
+    const sent = standIn(
+      fetchMock,
+      nextRoute(() => questionAnswer(spellQuestion())),
+      submitRoute(() => pendingSubmit.promise),
+    );
+    renderWithCache(leaveableReviewPage('spell', <ActiveVocabularyView load={loadVocabulary} />));
+    await screen.findByText(MEANING);
+
+    await answer('resilient');
+    await waitFor(() => expect(submits(sent)).toHaveLength(1));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Leave review' }));
+    expect(await screen.findByText('Stale vocabulary')).toBeVisible();
+    expect(loadVocabulary).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pendingSubmit.resolve(json(404, errorBody('NOT_FOUND')));
+      await new Promise((done) => setTimeout(done, 20));
+    });
+
+    expect(await screen.findByText('Fresh vocabulary')).toBeVisible();
+    expect(loadVocabulary).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('This word was deleted.')).toBeNull();
   });
 });
