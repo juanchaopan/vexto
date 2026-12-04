@@ -8,6 +8,7 @@ import {
   type CarouselExample,
   type TextRangeChoice,
 } from './example-carousel.tsx';
+import { dragSelectWords, waitSelectionTurn } from './testing.ts';
 import { dismissToast, ToastViewport } from './toast.tsx';
 
 vi.mock('next/navigation', () => ({ usePathname: () => '/' }));
@@ -50,21 +51,6 @@ function CarouselHarness({
       <ToastViewport />
     </>
   );
-}
-
-function dragSelectWords(container: HTMLElement, firstWord: string, lastWord: string) {
-  const startElement = within(container).getByText(firstWord);
-  const endElement = within(container).getByText(lastWord);
-  const startNode = startElement.firstChild as Text;
-  const endNode = endElement.firstChild as Text;
-  window.getSelection()?.setBaseAndExtent(startNode, 0, endNode, endNode.length);
-  endElement.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
-}
-
-function waitSelectionTurn() {
-  return new Promise<void>((resolve) => {
-    setTimeout(resolve, 50);
-  });
 }
 
 afterEach(() => {

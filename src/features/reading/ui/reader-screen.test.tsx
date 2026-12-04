@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { formatFullDateTime } from '../../../lib/format/time-text.ts';
 import { provideLookup } from '../../../lib/ui/lookup-bridge.ts';
+import { dragSelectWords, waitSelectionTurn } from '../../../lib/ui/testing.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import { open, stepSentence, toggle } from './player.ts';
 import { usePlayerStore } from './player-store.ts';
@@ -695,16 +696,8 @@ describe('looking words up', () => {
     try {
       await openReader();
       const articleText = document.querySelector('[data-lookup-text]') as HTMLElement;
-      const dragRange = (firstWord: string, lastWord: string) => {
-        const startElement = within(articleText).getByText(firstWord);
-        const endElement = within(articleText).getByText(lastWord);
-        const startNode = startElement.firstChild as Text;
-        const endNode = endElement.firstChild as Text;
-        window.getSelection()?.setBaseAndExtent(startNode, 0, endNode, endNode.length);
-        endElement.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
-      };
 
-      dragRange('sticky.', 'clings');
+      dragSelectWords(articleText, 'sticky.', 'clings');
       await waitFor(() => expect(bridge.lookUp).toHaveBeenCalledTimes(1));
       expect(bridge.lookUp).toHaveBeenNthCalledWith(1, {
         context: { kind: 'article', articleId: 'a', firstSentence: 0, lastSentence: 1 },
@@ -715,11 +708,11 @@ describe('looking words up', () => {
       // Clicking a sentence play button while the selection lingers plays without re-triggering lookup.
       await userEvent.click(screen.getByRole('button', { name: 'Play from sentence 2' }));
       await waitFor(() => expect(audio.paused).toBe(false));
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await waitSelectionTurn();
       expect(bridge.lookUp).toHaveBeenCalledTimes(1);
 
       // Adjusting the selection range and releasing triggers a new lookup with the updated bounds.
-      dragRange('sticky.', 'to');
+      dragSelectWords(articleText, 'sticky.', 'to');
       await waitFor(() => expect(bridge.lookUp).toHaveBeenCalledTimes(2));
       expect(bridge.lookUp).toHaveBeenNthCalledWith(2, {
         context: { kind: 'article', articleId: 'a', firstSentence: 0, lastSentence: 1 },

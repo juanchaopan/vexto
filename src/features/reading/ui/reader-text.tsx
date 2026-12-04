@@ -87,14 +87,11 @@ function useSelectionLookup(
   useTextSelectionRelease(
     container,
     bridge
-      ? (selection) => {
-          if (!selection.anchorNode || !selection.focusNode) {
-            return;
-          }
-          const anchor = pointOf(selection.anchorNode, selection.anchorOffset);
-          const focus = pointOf(selection.focusNode, selection.focusOffset);
-          if (anchor && focus) {
-            lookUpRange(bridge, articleId, sentences, anchor, focus);
+      ? (range) => {
+          const start = pointOf(range.startContainer, range.startOffset);
+          const end = pointOf(range.endContainer, range.endOffset);
+          if (start && end) {
+            lookUpRange(bridge, articleId, sentences, start, end);
           }
         }
       : undefined,

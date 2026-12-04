@@ -6,22 +6,20 @@ import { useEffect, useRef, type RefObject } from 'react';
 
 const INTERACTIVE_TARGET = 'button, input, select, textarea, a, label, [role="button"]';
 
-type SelectionInside = { selection: Selection; range: Range };
+export type TextSelectionRange = {
+  startContainer: Node;
+  startOffset: number;
+  endContainer: Node;
+  endOffset: number;
+};
 
-function rangeConnected(range: Range): boolean {
-  return range.startContainer.isConnected && range.endContainer.isConnected;
-}
-
-function sameRange(previous: Range | null, current: Range): boolean {
-  if (!previous || !rangeConnected(previous) || !rangeConnected(current)) {
-    return false;
-  }
-  if (previous.startContainer.getRootNode() !== current.startContainer.getRootNode()) {
-    return false;
-  }
+function sameSelection(previous: TextSelectionRange | null, current: TextSelectionRange): boolean {
   return (
-    previous.compareBoundaryPoints(Range.START_TO_START, current) === 0 &&
-    previous.compareBoundaryPoints(Range.END_TO_END, current) === 0
+    previous !== null &&
+    previous.startContainer === current.startContainer &&
+    previous.startOffset === current.startOffset &&
+    previous.endContainer === current.endContainer &&
+    previous.endOffset === current.endOffset
   );
 }
 
@@ -36,19 +34,21 @@ function isIgnoredGestureTarget(target: EventTarget | null, container: HTMLEleme
   return layer !== null && !layer.contains(container);
 }
 
-function selectionInside(container: HTMLElement): SelectionInside | null {
+function selectionInside(container: HTMLElement): TextSelectionRange | null {
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
     return null;
   }
-  const { anchorNode, focusNode } = selection;
-  if (!anchorNode || !focusNode) {
+  const range = selection.getRangeAt(0);
+  if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) {
     return null;
   }
-  if (!container.contains(anchorNode) || !container.contains(focusNode)) {
-    return null;
-  }
-  return { selection, range: selection.getRangeAt(0) };
+  return {
+    startContainer: range.startContainer,
+    startOffset: range.startOffset,
+    endContainer: range.endContainer,
+    endOffset: range.endOffset,
+  };
 }
 
 /**
@@ -57,10 +57,9 @@ function selectionInside(container: HTMLElement): SelectionInside | null {
  */
 export function useTextSelectionRelease(
   container: RefObject<HTMLElement | null>,
-  onSelect: ((selection: Selection) => void) | undefined,
+  onSelect: ((range: TextSelectionRange) => void) | undefined,
 ): void {
   const onSelectRef = useRef(onSelect);
-  const lastHandledRef = useRef<Range | null>(null);
   const enabled = Boolean(onSelect);
 
   useEffect(() => {
@@ -69,9 +68,9 @@ export function useTextSelectionRelease(
 
   useEffect(() => {
     if (!enabled) {
-      lastHandledRef.current = null;
       return;
     }
+    let lastHandled: TextSelectionRange | null = null;
     let ignored = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -85,10 +84,10 @@ export function useTextSelectionRelease(
       if (!container.current) {
         return;
       }
-      const inside = selectionInside(container.current);
-      if (!inside) {
-        lastHandledRef.current = null;
-      } else if (!sameRange(lastHandledRef.current, inside.range)) {
+      const current = selectionInside(container.current);
+      if (!current) {
+        lastHandled = null;
+      } else if (!sameSelection(lastHandled, current)) {
         ignored = false;
       }
     };
@@ -98,16 +97,16 @@ export function useTextSelectionRelease(
       if (!element || element.closest('[inert]')) {
         return;
       }
-      const inside = selectionInside(element);
-      if (!inside) {
-        lastHandledRef.current = null;
+      const current = selectionInside(element);
+      if (!current) {
+        lastHandled = null;
         return;
       }
-      if (sameRange(lastHandledRef.current, inside.range)) {
+      if (sameSelection(lastHandled, current)) {
         return;
       }
-      lastHandledRef.current = inside.range.cloneRange();
-      onSelectRef.current?.(inside.selection);
+      lastHandled = current;
+      onSelectRef.current?.(current);
     };
 
     // Wait a turn so the browser finishes updating the selection after the pointer or touch ends.

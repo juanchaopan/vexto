@@ -15,6 +15,7 @@ import {
   type SelectionToolRequest,
 } from '../../../lib/ui/lookup-bridge.ts';
 import { setSpeechElementFactory, type SpeechElement } from '../../../lib/ui/speech-audio.ts';
+import { dragSelectWords, waitSelectionTurn } from '../../../lib/ui/testing.ts';
 import { dismissToast, ToastViewport } from '../../../lib/ui/toast.tsx';
 import { ReaderText } from '../../reading/ui/reader-text.tsx';
 import { LookupHost } from './lookup-host.tsx';
@@ -805,34 +806,22 @@ describe('focus flow and keyboard navigation', () => {
 
 const READER_SENTENCES = [{ index: 0, paragraphIndex: 0, text: SENTENCE }];
 
-/** Creates a non-collapsed drag selection from the first word through the last word and releases. */
-function dragSelectWords(container: HTMLElement, firstWord: string, lastWord: string) {
-  const startElement = within(container).getByText(firstWord);
-  const endElement = within(container).getByText(lastWord);
-  const startNode = startElement.firstChild as Text;
-  const endNode = endElement.firstChild as Text;
-  window.getSelection()?.setBaseAndExtent(startNode, 0, endNode, endNode.length);
-  endElement.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
-}
-
-function waitSelectionTurn() {
-  return new Promise<void>((resolve) => {
-    setTimeout(resolve, 50);
-  });
+function renderReaderHost(): HTMLElement {
+  renderHost(
+    <ReaderText
+      articleId="article-1"
+      sentences={READER_SENTENCES}
+      active={null}
+      playing={false}
+      onPlaySentence={vi.fn()}
+    />,
+  );
+  return document.querySelector('[data-lookup-text]') as HTMLElement;
 }
 
 describe('lingering text selection after drag lookup', () => {
   it('stays closed when Close is clicked while the article selection remains', async () => {
-    renderHost(
-      <ReaderText
-        articleId="article-1"
-        sentences={READER_SENTENCES}
-        active={null}
-        playing={false}
-        onPlaySentence={vi.fn()}
-      />,
-    );
-    const articleText = document.querySelector('[data-lookup-text]') as HTMLElement;
+    const articleText = renderReaderHost();
 
     dragSelectWords(articleText, 'resilient', 'enough');
     const ready = await explained('resilient');
@@ -846,16 +835,7 @@ describe('lingering text selection after drag lookup', () => {
   });
 
   it('keeps the selected example when Next and Previous example are clicked while the article selection remains', async () => {
-    renderHost(
-      <ReaderText
-        articleId="article-1"
-        sentences={READER_SENTENCES}
-        active={null}
-        playing={false}
-        onPlaySentence={vi.fn()}
-      />,
-    );
-    const articleText = document.querySelector('[data-lookup-text]') as HTMLElement;
+    const articleText = renderReaderHost();
 
     dragSelectWords(articleText, 'resilient', 'enough');
     const ready = await explained('resilient');
@@ -922,16 +902,7 @@ describe('lingering text selection after drag lookup', () => {
           data: { id: 'example-3', position: 0, text: refreshedText, targetRanges: [[2, 11]] },
         }),
       );
-      renderHost(
-        <ReaderText
-          articleId="article-1"
-          sentences={READER_SENTENCES}
-          active={null}
-          playing={false}
-          onPlaySentence={vi.fn()}
-        />,
-      );
-      const articleText = document.querySelector('[data-lookup-text]') as HTMLElement;
+      const articleText = renderReaderHost();
 
       dragSelectWords(articleText, 'resilient', 'enough');
       const ready = await explained('resilient');
@@ -960,16 +931,7 @@ describe('lingering text selection after drag lookup', () => {
   });
 
   it('closes when blank space outside the popover is clicked and does not reopen', async () => {
-    renderHost(
-      <ReaderText
-        articleId="article-1"
-        sentences={READER_SENTENCES}
-        active={null}
-        playing={false}
-        onPlaySentence={vi.fn()}
-      />,
-    );
-    const articleText = document.querySelector('[data-lookup-text]') as HTMLElement;
+    const articleText = renderReaderHost();
 
     dragSelectWords(articleText, 'resilient', 'enough');
     await explained('resilient');
@@ -983,16 +945,7 @@ describe('lingering text selection after drag lookup', () => {
   });
 
   it('looks up again when the selection range is adjusted and released', async () => {
-    renderHost(
-      <ReaderText
-        articleId="article-1"
-        sentences={READER_SENTENCES}
-        active={null}
-        playing={false}
-        onPlaySentence={vi.fn()}
-      />,
-    );
-    const articleText = document.querySelector('[data-lookup-text]') as HTMLElement;
+    const articleText = renderReaderHost();
 
     dragSelectWords(articleText, 'resilient', 'enough');
     await explained('resilient');
@@ -1007,16 +960,7 @@ describe('lingering text selection after drag lookup', () => {
   });
 
   it('looks up a single tapped word normally after closing a drag-lookup explanation', async () => {
-    renderHost(
-      <ReaderText
-        articleId="article-1"
-        sentences={READER_SENTENCES}
-        active={null}
-        playing={false}
-        onPlaySentence={vi.fn()}
-      />,
-    );
-    const articleText = document.querySelector('[data-lookup-text]') as HTMLElement;
+    const articleText = renderReaderHost();
 
     dragSelectWords(articleText, 'resilient', 'enough');
     const ready = await explained('resilient');

@@ -117,15 +117,11 @@ function useSelectionRelease(
   useTextSelectionRelease(
     text,
     onRange
-      ? (selection) => {
-          const { anchorNode, focusNode } = selection;
-          if (!anchorNode || !focusNode) {
-            return;
-          }
-          const anchor = exampleOffset(anchorNode, selection.anchorOffset);
-          const focus = exampleOffset(focusNode, selection.focusOffset);
-          if (anchor !== null && focus !== null) {
-            onRange({ start: Math.min(anchor, focus), end: Math.max(anchor, focus) });
+      ? (range) => {
+          const start = exampleOffset(range.startContainer, range.startOffset);
+          const end = exampleOffset(range.endContainer, range.endOffset);
+          if (start !== null && end !== null && start <= end) {
+            onRange({ start, end });
           }
         }
       : undefined,
