@@ -12,6 +12,7 @@ import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
 import { formatFullDateTime } from '../../../lib/format/time-text.ts';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import { blurOnPointerClick } from '../../../lib/ui/keyboard.ts';
 import { useLookupBridge } from '../../../lib/ui/lookup-bridge.ts';
 import { useCloseTo } from '../../../lib/ui/navigation-history.tsx';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
@@ -21,7 +22,7 @@ import { restoreListOnReturn } from './article-list-store.ts';
 import { articleGone, open, playSentence, toggle } from './player.ts';
 import { PlayerBar } from './player-bar.tsx';
 import { ARTICLES_PATH } from './player-host.tsx';
-import { isPlaying, usePlayerStore, type PlayerStatus } from './player-store.ts';
+import { isPlaying, playButtonLabel, usePlayerStore, type PlayerStatus } from './player-store.ts';
 import { ReaderText } from './reader-text.tsx';
 import { categoryName, feedOf, SourceMark } from './source-mark.tsx';
 
@@ -49,10 +50,8 @@ type View = {
   /** Whether the player holds this article; until it does, the article shows as not played. */
   current: boolean;
   status: PlayerStatus;
-  mode: 'article' | 'sentence';
   sentence: number;
   started: boolean;
-  selected: number | null;
 };
 
 function usePlayerView(articleId: string): View {
@@ -62,23 +61,11 @@ function usePlayerView(articleId: string): View {
       return {
         current,
         status: current ? state.status : 'idle',
-        mode: state.mode,
         sentence: current ? state.sentence : 0,
         started: current && state.started,
-        selected: current ? state.selected : null,
       };
     }),
   );
-}
-
-function topButtonLabel(view: View) {
-  if (isPlaying(view.status) && view.mode === 'article') {
-    return 'Pause article';
-  }
-  if (view.selected !== null) {
-    return `Play article from sentence ${view.selected + 1}`;
-  }
-  return view.started ? 'Resume article' : 'Play article';
 }
 
 function Attribution({ article }: { article: ReaderArticle }) {
@@ -150,7 +137,7 @@ function SelectWordsButton({ article }: { article: ReaderArticle }) {
 
 function ArticleHead({ article, view }: { article: ReaderArticle; view: View }) {
   const words = countWords(article.sentences.map((sentence) => sentence.text));
-  const playing = isPlaying(view.status) && view.mode === 'article';
+  const playing = isPlaying(view.status);
   return (
     <header className="border-b border-line px-3 py-[15px]">
       <div className="flex flex-wrap items-center gap-[9px] text-[11px] text-muted">
@@ -164,7 +151,15 @@ function ArticleHead({ article, view }: { article: ReaderArticle; view: View }) 
         {words} words · {listeningMinutes(article.durationMs)} min listening
       </div>
       <div className="mt-3 flex items-center gap-[9px]">
-        <Button variant="primary" shape="icon" aria-label={topButtonLabel(view)} onClick={toggle}>
+        <Button
+          variant="primary"
+          shape="icon"
+          aria-label={playButtonLabel(view.status, view.started)}
+          onClick={(event) => {
+            blurOnPointerClick(event);
+            toggle();
+          }}
+        >
           <Icon name={playing ? 'pause' : 'play'} />
         </Button>
         <SelectWordsButton article={article} />
@@ -175,7 +170,7 @@ function ArticleHead({ article, view }: { article: ReaderArticle; view: View }) 
 
 function Reader({ article }: { article: ReaderArticle }) {
   const view = usePlayerView(article.id);
-  const highlighted = view.current && (view.status !== 'idle' || view.selected !== null);
+  const highlighted = view.current && (view.status !== 'idle' || view.started);
   return (
     <article className="relative rounded-t-[5px] border border-b-0 border-line bg-surface">
       <ArticleHead article={article} view={view} />
@@ -183,8 +178,7 @@ function Reader({ article }: { article: ReaderArticle }) {
         articleId={article.id}
         sentences={article.sentences}
         active={highlighted ? view.sentence : null}
-        selected={view.selected}
-        following={view.status === 'playing'}
+        playing={view.current && isPlaying(view.status)}
         onPlaySentence={playSentence}
       />
       <Attribution article={article} />

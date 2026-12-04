@@ -9,6 +9,7 @@ import { userEvent } from 'vitest/browser';
 import { formatFullDateTime } from '../../../lib/format/time-text.ts';
 import { provideLookup } from '../../../lib/ui/lookup-bridge.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
+import { stepSentence, toggle } from './player.ts';
 import { usePlayerStore } from './player-store.ts';
 import { ReaderScreen } from './reader-screen.tsx';
 import {
@@ -111,7 +112,8 @@ describe('the article', () => {
     expect(screen.getByText('Inside Adams', { selector: 'header span' })).toBeVisible();
     expect(screen.getByText('History')).toBeVisible();
     expect(screen.getByText('11 words · 1 min listening')).toBeVisible();
-    expect(screen.getAllByRole('button', { name: /^Play sentence \d$/ })).toHaveLength(3);
+    expect(screen.getAllByRole('button', { name: /^Play from sentence \d$/ })).toHaveLength(3);
+    expect(document.querySelectorAll('[data-sentence-play][data-inset-focus]')).toHaveLength(3);
     const source = screen.getByRole('contentinfo', { name: 'Source' });
     expect(
       within(source).getByText(
@@ -171,57 +173,177 @@ describe('playing', () => {
 
     await userEvent.click(within(player()).getByRole('button', { name: 'Pause article' }));
     expect(audio.paused).toBe(true);
-    expect(screen.getAllByRole('button', { name: 'Resume article' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Resume article' })).toHaveLength(2);
+    expect(row(1)).toHaveAttribute('data-active');
+    expect(screen.getByRole('button', { name: 'Resume from sentence 2' })).toBeVisible();
 
     await userEvent.click(topButton('Resume article'));
     await waitFor(() => expect(audio.paused).toBe(false));
     expect(audio.currentTime).toBe(2.3);
   });
 
-  it('plays one sentence from its own button and stops at its end', async () => {
+  it('plays continuously from any sentence button without stopping at its end', async () => {
     await openReader();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Play sentence 2' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Play from sentence 2' }));
     await waitFor(() => expect(audio.paused).toBe(false));
 
     expect(audio.currentTime).toBe(2.3);
     expect(row(1)).toHaveAttribute('data-active');
-    const stopButton = screen.getByRole('button', {
-      name: 'Stop sentence 2 and clear the selection',
+    expect(screen.getAllByRole('button', { name: 'Pause article' })).toHaveLength(2);
+    const activeSentenceButton = screen.getByRole('button', {
+      name: 'Pause article at sentence 2',
     });
-    expect(screen.getByRole('button', { name: 'Play article from sentence 2' })).toBeVisible();
+    expect(activeSentenceButton.querySelector('[data-icon="pause"]')).not.toBeNull();
+    expect(document.querySelector('[data-icon="square"]')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Stop sentence/ })).toBeNull();
 
-    act(() => audio.moveTo(4.5));
-    expect(audio.paused).toBe(true);
-    expect(row(1)).toHaveAttribute('data-active');
+    // Passing the end of sentence 2 continues into sentence 3 rather than pausing.
+    act(() => audio.moveTo(4.9));
+    expect(audio.paused).toBe(false);
+    expect(row(2)).toHaveAttribute('data-active');
+    expect(screen.getByRole('button', { name: 'Pause article at sentence 3' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Play from sentence 2' })).toBeVisible();
 
-    await userEvent.click(stopButton);
-    expect(row(1)).not.toHaveAttribute('data-active');
-    expect(screen.getByRole('button', { name: 'Play sentence 2' })).toBeVisible();
+    // Ending without a queue returns to unplayed idle state at sentence 1 with no highlight.
+    act(() => audio.end());
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'idle',
+      started: false,
+      sentence: 0,
+    });
+    expect(row(0)).not.toHaveAttribute('data-active');
+    expect(row(2)).not.toHaveAttribute('data-active');
+    expect(within(player()).getByText('Lunar dust shields a · 1/3')).toBeVisible();
     expect(screen.getAllByRole('button', { name: 'Play article' })).toHaveLength(2);
   });
 
-  it('plays from the selected sentence to the end with the top button', async () => {
+  it('pauses on the active sentence button while keeping position, and resumes from sentence or article buttons', async () => {
     await openReader();
-    await userEvent.click(screen.getByRole('button', { name: 'Play sentence 3' }));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play from sentence 2' }));
     await waitFor(() => expect(audio.paused).toBe(false));
 
-    await userEvent.click(topButton('Play article from sentence 3'));
+    // Clicking the playing sentence pauses and keeps sentence 2 highlighted.
+    await userEvent.click(screen.getByRole('button', { name: 'Pause article at sentence 2' }));
+    expect(audio.paused).toBe(true);
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'paused',
+      sentence: 1,
+      started: true,
+    });
+    expect(row(1)).toHaveAttribute('data-active');
+    expect(within(player()).getByText('Lunar dust shields a · 2/3')).toBeVisible();
+    expect(screen.getAllByRole('button', { name: 'Resume article' })).toHaveLength(2);
+    const resumeSentence = screen.getByRole('button', { name: 'Resume from sentence 2' });
+    expect(resumeSentence.querySelector('[data-icon="play"]')).not.toBeNull();
 
-    await waitFor(() => expect(usePlayerStore.getState().mode).toBe('article'));
-    expect(audio.currentTime).toBe(4.8);
-    expect(screen.getAllByRole('button', { name: 'Pause article' })).toHaveLength(2);
+    // Clicking that sentence button again resumes from sentence 2.
+    await userEvent.click(resumeSentence);
+    await waitFor(() => expect(audio.paused).toBe(false));
+    expect(audio.currentTime).toBe(2.3);
+
+    // Pausing again and clicking the bottom player's Resume article button resumes from sentence 2.
+    await userEvent.click(screen.getByRole('button', { name: 'Pause article at sentence 2' }));
+    expect(audio.paused).toBe(true);
+    await userEvent.click(within(player()).getByRole('button', { name: 'Resume article' }));
+    await waitFor(() => expect(audio.paused).toBe(false));
+    expect(audio.currentTime).toBe(2.3);
   });
 
-  it('moves to a sentence with the progress slider', async () => {
+  it('seeks while unplayed or paused without auto-playing, and keeps playing when active', async () => {
     await openReader();
-    await play();
 
     const slider = within(player()).getByRole('slider', { name: 'Article progress' });
     await userEvent.fill(slider, '2');
 
-    await waitFor(() => expect(audio.currentTime).toBe(4.8));
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'paused',
+      sentence: 2,
+      started: true,
+    });
+    expect(audio.paused).toBe(true);
     expect(row(2)).toHaveAttribute('data-active');
+    expect(screen.getAllByRole('button', { name: 'Resume article' })).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Resume from sentence 3' })).toBeVisible();
+
+    await userEvent.click(topButton('Resume article'));
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    expect(audio.currentTime).toBe(4.8);
+
+    await userEvent.fill(slider, '1');
+    await waitFor(() => expect(audio.currentTime).toBe(2.3));
+    expect(usePlayerStore.getState().status).toBe('playing');
+    expect(row(1)).toHaveAttribute('data-active');
+  });
+
+  it('steps sentences with boundaries when unqueued and advances when queued', async () => {
+    await openReader();
+    const step = (delta: -1 | 1) => {
+      let moved = false;
+      act(() => {
+        moved = stepSentence(delta);
+      });
+      return moved;
+    };
+
+    // Unplayed at sentence 1: stepping back is a no-op and stays unplayed.
+    expect(step(-1)).toBe(false);
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'idle',
+      started: false,
+      sentence: 0,
+    });
+    expect(row(0)).not.toHaveAttribute('data-active');
+
+    // Stepping forward highlights sentence 2 without auto-playing.
+    expect(step(1)).toBe(true);
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'paused',
+      started: true,
+      sentence: 1,
+    });
+    expect(row(1)).toHaveAttribute('data-active');
+
+    expect(step(1)).toBe(true);
+    expect(usePlayerStore.getState().sentence).toBe(2);
+    // At the last sentence without a queue: stepping forward is a no-op.
+    expect(step(1)).toBe(false);
+    expect(usePlayerStore.getState().sentence).toBe(2);
+
+    // With a queue, stepping past the last sentence advances to the next article.
+    act(() => usePlayerStore.setState({ queue: ['a', 'b'], queueIndex: 0 }));
+    expect(step(1)).toBe(true);
+    expect(router.push).toHaveBeenCalledWith('/');
+    await waitFor(() => expect(router.push).toHaveBeenLastCalledWith('/articles/b'), {
+      timeout: 2_000,
+    });
+  });
+
+  it('blurs sentence and article play buttons on pointer click while keeping keyboard focus', async () => {
+    await openReader();
+
+    const sentence2 = screen.getByRole('button', { name: 'Play from sentence 2' });
+    await userEvent.click(sentence2);
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    expect(document.activeElement).not.toBe(sentence2);
+
+    const topPause = topButton('Pause article');
+    await userEvent.click(topPause);
+    expect(usePlayerStore.getState().status).toBe('paused');
+    expect(document.activeElement).not.toBe(topPause);
+
+    const bottomResume = within(player()).getByRole('button', { name: 'Resume article' });
+    await userEvent.click(bottomResume);
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    expect(document.activeElement).not.toBe(bottomResume);
+
+    // Keyboard activation (detail === 0) keeps focus on the activated button.
+    const sentence3 = screen.getByRole('button', { name: 'Play from sentence 3' });
+    sentence3.focus();
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(usePlayerStore.getState().sentence).toBe(2));
+    expect(document.activeElement).toBe(sentence3);
   });
 
   it('changes the speed from the speed panel and keeps it on the device', async () => {
@@ -251,25 +373,39 @@ describe('playing', () => {
     await userEvent.click(tap);
     await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
     expect(within(player()).getByRole('button', { name: 'Pause article' })).toBeVisible();
+
+    // Toggling while blocked also resumes playback from the current sentence.
+    act(() => usePlayerStore.setState({ status: 'blocked', sentence: 1, started: true }));
+    act(() => toggle());
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    expect(audio.currentTime).toBe(2.3);
   });
 
-  it('says the article could not play and stays unplayed, and plays it on Retry', async () => {
+  it('says the article could not play and stays unplayed at sentence 1, and plays it on Retry', async () => {
     let refuse = true;
     answer({
       playback: () => (refuse ? json(503, errorBody('UNAVAILABLE', true)) : playbackAddress('a')),
     });
     await openReader();
 
-    await userEvent.click(topButton('Play article'));
+    await userEvent.click(screen.getByRole('button', { name: 'Play from sentence 2' }));
 
     const notice = await screen.findByRole('status');
     await waitFor(() => expect(notice).toHaveTextContent("Couldn't play this article.Retry"));
-    expect(usePlayerStore.getState()).toMatchObject({ status: 'idle', started: false });
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'idle',
+      started: false,
+      sentence: 0,
+    });
     expect(row(0)).not.toHaveAttribute('data-active');
+    expect(row(1)).not.toHaveAttribute('data-active');
+    expect(within(player()).getByText('Lunar dust shields a · 1/3')).toBeVisible();
     expect(screen.getAllByRole('button', { name: 'Play article' })).toHaveLength(2);
     refuse = false;
     await userEvent.click(within(notice).getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    expect(audio.currentTime).toBe(2.3);
+    expect(row(1)).toHaveAttribute('data-active');
   });
 
   it('stops at the current sentence when the audio fails while it plays, and plays on with Retry', async () => {
@@ -299,6 +435,11 @@ describe('a continuous play', () => {
     await openReader('a');
     await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
     expect(within(player()).getByRole('button', { name: 'Next article' })).toBeVisible();
+
+    // Starting from a middle sentence keeps the queue and still advances when the article ends.
+    await userEvent.click(screen.getByRole('button', { name: 'Play from sentence 2' }));
+    await waitFor(() => expect(usePlayerStore.getState().sentence).toBe(1));
+    expect(usePlayerStore.getState().queue).toEqual(['a', 'b']);
 
     act(() => audio.end());
 
