@@ -59,6 +59,7 @@ let removeBridge: () => void = () => undefined;
 beforeEach(() => {
   fetchMock.mockReset();
   router.replace.mockReset();
+  router.back.mockReset();
   lookUp.mockReset();
   clearVocabularyReturn();
   removeBridge = provideLookup({ lookUp, openSelectionTool: vi.fn() });
@@ -295,6 +296,9 @@ describe('the Spell review', () => {
     const before = within(group).getByText('A').firstChild as Node;
     const after = within(group).getByText('city').firstChild as Node;
 
+    // Blurring mimics the pointerdown on the example text that leaves the auto-focused input in
+    // WebKit before the browser creates a document selection.
+    field().blur();
     window.getSelection()?.setBaseAndExtent(before, 0, after, 4);
     document.dispatchEvent(new PointerEvent('pointerup'));
 
@@ -404,5 +408,98 @@ describe('the Spell review', () => {
     expect(await screen.findByText('Fresh vocabulary')).toBeVisible();
     expect(loadVocabulary).toHaveBeenCalledTimes(2);
     expect(screen.queryByText('This word was deleted.')).toBeNull();
+  });
+
+  it('auto-focuses Your answer on fine-pointer devices and skips auto-focus on coarse pointers', async () => {
+    const fineSpy = vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query) =>
+        ({
+          matches: query === '(pointer: fine)',
+          media: query,
+        }) as MediaQueryList,
+    );
+    try {
+      await openQuestion();
+      expect(field()).toHaveFocus();
+    } finally {
+      fineSpy.mockRestore();
+      cleanup();
+    }
+
+    const coarseSpy = vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query) =>
+        ({
+          matches: false,
+          media: query,
+        }) as MediaQueryList,
+    );
+    try {
+      await openQuestion();
+      expect(field()).not.toHaveFocus();
+    } finally {
+      coarseSpy.mockRestore();
+    }
+  });
+
+  it('submits and advances Next with Enter even while focus stays on the read-only input, and ignores Escape', async () => {
+    const sent = await openSpell(
+      nextRoute(
+        () => questionAnswer(spellQuestion()),
+        () => noQuestionAnswer(null),
+      ),
+      submitRoute(() => resultAnswer({ round: 3 })),
+    );
+    await screen.findByText(MEANING);
+
+    await userEvent.keyboard('{Escape}');
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(router.back).not.toHaveBeenCalled();
+
+    await userEvent.fill(field(), 'resilient');
+    field().focus();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(field()).toHaveAttribute('readonly');
+    expect(field()).toHaveFocus();
+
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('No reviews due.')).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(2);
+  });
+
+  it('triggers Retry with Enter when offline from the read-only input and suppresses Enter while a lookup layer is open', async () => {
+    const sent = await openQuestion(submitRoute(failingOnce(noResponse, () => resultAnswer())));
+
+    await userEvent.fill(field(), 'resilient');
+    const lookupLayer = document.createElement('div');
+    lookupLayer.setAttribute('data-lookup-layer', '');
+    document.body.append(lookupLayer);
+    try {
+      (document.activeElement as HTMLElement | null)?.blur();
+      await userEvent.keyboard('{Enter}');
+      expect(submits(sent)).toHaveLength(0);
+    } finally {
+      lookupLayer.remove();
+    }
+
+    field().focus();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Not saved. Reconnect to check the result.')).toBeVisible();
+    expect(field()).toHaveFocus();
+
+    const lookupDuringOutcome = document.createElement('div');
+    lookupDuringOutcome.setAttribute('data-lookup-layer', '');
+    document.body.append(lookupDuringOutcome);
+    try {
+      await userEvent.keyboard('{Enter}');
+      expect(submits(sent)).toHaveLength(1);
+    } finally {
+      lookupDuringOutcome.remove();
+    }
+
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    const [first, second] = submits(sent);
+    expect(second.body).toEqual(first.body);
   });
 });

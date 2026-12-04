@@ -13,8 +13,16 @@
 // (350 ms) or a long press does not open the card. In selection mode a checkbox stands left of the
 // lemma, a press chooses the card, and there is no swipe. A touch stays with the card it started
 // on, so the swipe follows the finger even when it leaves the card.
-import { useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react';
+import {
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+} from 'react';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import { hasModifier, hasOpenOverlay } from '../../../lib/ui/keyboard.ts';
 import { ProgressGroups } from './progress-groups.tsx';
 import type { CardListItem } from './vocabulary-api.ts';
 
@@ -198,6 +206,16 @@ function DeleteButton({ lemma, uncovered, onPress }: DeleteButtonProps) {
   );
 }
 
+function isDeleteShortcut(event: KeyboardEvent<HTMLButtonElement>, selecting: boolean): boolean {
+  return (
+    !selecting &&
+    (event.key === 'Delete' || event.key === 'Backspace') &&
+    !event.defaultPrevented &&
+    !hasModifier(event) &&
+    !hasOpenOverlay()
+  );
+}
+
 export function WordCard(props: WordCardProps) {
   const { card, now, selecting, selected, open, onActivate, onDelete } = props;
   const swipeOpen = open && !selecting;
@@ -215,10 +233,17 @@ export function WordCard(props: WordCardProps) {
     }
   };
 
+  const onTitleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (isDeleteShortcut(event, selecting)) {
+      event.preventDefault();
+      onDelete(card);
+    }
+  };
+
   return (
     <article
       data-card-id={card.id}
-      className="relative touch-pan-y overflow-hidden border-b border-line bg-surface select-none [-webkit-touch-callout:none]"
+      className="relative cursor-pointer touch-pan-y overflow-hidden border-b border-line bg-surface select-none [-webkit-touch-callout:none]"
       onClick={onClick}
       {...handlers}
     >
@@ -242,6 +267,7 @@ export function WordCard(props: WordCardProps) {
               type="button"
               data-card-title
               className="block min-h-7 max-w-full truncate p-0 text-left text-sm leading-normal font-medium text-accent"
+              onKeyDown={onTitleKeyDown}
             >
               {card.lemma}
             </button>

@@ -10,9 +10,12 @@
 //   - invalid (Speak): `Couldn't hear a word. Try again.` in yellow;
 //   - no response: `Not saved. Reconnect to check the result.` in red;
 //   - changed elsewhere: `This word changed on another device.` in yellow.
-// Return on the keyboard submits as the Submit button does.
+// Enter on the keyboard submits while answering, advances on Next, or retries when offline,
+// unless focus is on an independent control or an overlay is open.
+import { useEffect } from 'react';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import { hasModifier, hasOpenOverlay, isTextEditableTarget } from '../../../lib/ui/keyboard.ts';
 import { CHANGED_ELSEWHERE } from '../../../lib/ui/messages.ts';
 import {
   RETRY_WAIT_MINUTES,
@@ -21,8 +24,8 @@ import {
   type Wait,
 } from '../domain/schedule.ts';
 import type { Question } from './review-api.ts';
-import { askNext, useSession, type Outcome } from './review-session.ts';
-import { useAnswering } from './review-submit.ts';
+import { askNext, sessionOf, useSession, type Outcome } from './review-session.ts';
+import { useAnswering, type Answering } from './review-submit.ts';
 import { SpeakPrompt } from './speak-prompt.tsx';
 import { SpellPrompt } from './spell-prompt.tsx';
 import { TranslatePrompt } from './translate-prompt.tsx';
@@ -125,8 +128,108 @@ function Prompt({ question }: { question: Question }) {
   return <TranslatePrompt question={question} />;
 }
 
+const NON_INPUT_CONTROL_SELECTOR = 'button, a[href], select, textarea';
+const ANY_CONTROL_SELECTOR = 'button, a[href], input, select, textarea';
+
+function asElement(target: EventTarget | null): Element | null {
+  return target instanceof Element ? target : null;
+}
+
+/**
+ * Controls that keep their own native Enter activation after an outcome is shown. A read-only
+ * text input (such as Spell's locked answer field) is excluded so pressing Enter advances or
+ * retries immediately without tabbing away.
+ */
+function isIndependentControlForOutcome(target: EventTarget | null): boolean {
+  const element = asElement(target);
+  if (!element) {
+    return false;
+  }
+  if (element.closest(NON_INPUT_CONTROL_SELECTOR) !== null) {
+    return true;
+  }
+  const input = element.closest('input');
+  if (input) {
+    return !isTextEditableTarget(input) || !input.readOnly;
+  }
+  return isTextEditableTarget(element);
+}
+
+function isIndependentControlForAnswer(mode: ReviewableMode, target: EventTarget | null): boolean {
+  const element = asElement(target);
+  if (!element) {
+    return false;
+  }
+  if (
+    mode === 'translate' &&
+    element.closest('[data-translate-option][aria-pressed="true"]') !== null
+  ) {
+    return false;
+  }
+  return element.closest(ANY_CONTROL_SELECTOR) !== null;
+}
+
+function shouldIgnoreEnter(event: KeyboardEvent): boolean {
+  return (
+    event.key !== 'Enter' ||
+    event.defaultPrevented ||
+    event.repeat ||
+    hasModifier(event) ||
+    hasOpenOverlay()
+  );
+}
+
+function handleOutcomeEnter(
+  event: KeyboardEvent,
+  mode: ReviewableMode,
+  answering: Answering,
+): boolean {
+  const { outcome, sending } = sessionOf(mode).getState();
+  if (!outcome || outcome.kind === 'invalid') {
+    return false;
+  }
+  if (isIndependentControlForOutcome(event.target)) {
+    return true;
+  }
+  if (outcome.kind === 'offline') {
+    if (!sending) {
+      event.preventDefault();
+      answering.retry();
+    }
+    return true;
+  }
+  event.preventDefault();
+  askNext(mode);
+  return true;
+}
+
+function handleAnswerEnter(event: KeyboardEvent, mode: ReviewableMode, answering: Answering): void {
+  const { sending, recording } = sessionOf(mode).getState();
+  if (sending || recording || isIndependentControlForAnswer(mode, event.target)) {
+    return;
+  }
+  event.preventDefault();
+  answering.submit();
+}
+
+function useReviewEnterShortcut(mode: ReviewableMode, answering: Answering): void {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (shouldIgnoreEnter(event)) {
+        return;
+      }
+      if (!handleOutcomeEnter(event, mode, answering)) {
+        handleAnswerEnter(event, mode, answering);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [answering, mode]);
+}
+
 export function ReviewQuestion({ mode, question }: { mode: ReviewableMode; question: Question }) {
   const answering = useAnswering(mode, question);
+  useReviewEnterShortcut(mode, answering);
   return (
     <form
       className="flex min-h-0 flex-1 flex-col"

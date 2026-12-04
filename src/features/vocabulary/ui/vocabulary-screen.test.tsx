@@ -162,7 +162,7 @@ describe('the list', () => {
     const sent = await openScreen(listRoute(() => listAnswer(three)));
     await screen.findByRole('button', { name: 'word01' });
 
-    await userEvent.click(screen.getByRole('button', { name: 'Ongoing' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Ongoing' }));
     await waitFor(() => expect(lists(sent).at(-1)?.params.get('state')).toBe('ongoing'));
 
     await userEvent.fill(
@@ -197,7 +197,7 @@ describe('the list', () => {
     ).toBeVisible();
     expect(screen.getByText('0 words')).toBeVisible();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Archived' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Archived' }));
     expect(await screen.findByText('No words match.')).toBeVisible();
   });
 
@@ -503,5 +503,110 @@ describe('a swipe', () => {
 
     await waitFor(() => expect(screen.queryByRole('button', { name: 'word01' })).toBeNull());
     expect(screen.queryByText('1 word deleted.')).toBeNull();
+  });
+});
+
+describe('keyboard and pointer interactions', () => {
+  it('navigates Word state tabs with roving tabIndex, ArrowRight, ArrowLeft, Home and End', async () => {
+    const sent = await openScreen(listRoute(() => listAnswer(three)));
+    const tablist = screen.getByRole('tablist', { name: 'Word state' });
+    const all = within(tablist).getByRole('tab', { name: 'All' });
+    const fresh = within(tablist).getByRole('tab', { name: 'New' });
+    const ongoing = within(tablist).getByRole('tab', { name: 'Ongoing' });
+    const archived = within(tablist).getByRole('tab', { name: 'Archived' });
+
+    expect(all).toHaveAttribute('aria-selected', 'true');
+    expect(all).toHaveAttribute('tabindex', '0');
+    expect(fresh).toHaveAttribute('tabindex', '-1');
+    expect(ongoing).toHaveAttribute('tabindex', '-1');
+    expect(archived).toHaveAttribute('tabindex', '-1');
+
+    all.focus();
+    await userEvent.keyboard('{ArrowRight}');
+    expect(fresh).toHaveFocus();
+    expect(fresh).toHaveAttribute('aria-selected', 'true');
+    expect(fresh).toHaveAttribute('tabindex', '0');
+    expect(all).toHaveAttribute('tabindex', '-1');
+    await waitFor(() => expect(lists(sent).at(-1)?.params.get('state')).toBe('new'));
+
+    await userEvent.keyboard('{End}');
+    expect(archived).toHaveFocus();
+    expect(archived).toHaveAttribute('aria-selected', 'true');
+    await waitFor(() => expect(lists(sent).at(-1)?.params.get('state')).toBe('archived'));
+
+    await userEvent.keyboard('{ArrowRight}');
+    expect(all).toHaveFocus();
+    expect(all).toHaveAttribute('aria-selected', 'true');
+    expect(useVocabularyStore.getState().query.state).toBe('all');
+    await waitFor(() => expect(lists(sent).at(-1)?.params.get('state')).toBeNull());
+
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(archived).toHaveFocus();
+    expect(archived).toHaveAttribute('aria-selected', 'true');
+    await waitFor(() => expect(lists(sent).at(-1)?.params.get('state')).toBe('archived'));
+
+    await userEvent.keyboard('{Home}');
+    expect(all).toHaveFocus();
+    expect(all).toHaveAttribute('aria-selected', 'true');
+    expect(useVocabularyStore.getState().query.state).toBe('all');
+    await waitFor(() => expect(lists(sent).at(-1)?.params.get('state')).toBeNull());
+  });
+
+  it('gives cards a pointer cursor and opens Delete word? on Delete or Backspace from a focused title', async () => {
+    await openScreen(
+      listRoute(() => listAnswer(three)),
+      (request) => (request.method === 'DELETE' ? json(204) : undefined),
+    );
+    const word = await card('word02');
+    expect(word.className).toContain('cursor-pointer');
+
+    const title = screen.getByRole('button', { name: 'word02' });
+    title.focus();
+    await userEvent.keyboard('{Delete}');
+    const dialog = screen.getByRole('dialog', { name: 'Delete word?' });
+    expect(within(dialog).getByText('word02. Review progress will also be deleted.')).toBeVisible();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(title).toHaveFocus();
+
+    await userEvent.keyboard('{Backspace}');
+    const secondDialog = screen.getByRole('dialog', { name: 'Delete word?' });
+    await userEvent.click(within(secondDialog).getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByText('1 word deleted.')).toBeVisible();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'word03' })).toHaveFocus());
+  });
+
+  it('suppresses card title Delete and Backspace in selection mode or when a popover is open', async () => {
+    await openScreen(listRoute(() => listAnswer(three)));
+    const title = await screen.findByRole('button', { name: 'word01' });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Select words' }));
+    title.focus();
+    const deleteInSelect = new KeyboardEvent('keydown', {
+      key: 'Delete',
+      bubbles: true,
+      cancelable: true,
+    });
+    const backspaceInSelect = new KeyboardEvent('keydown', {
+      key: 'Backspace',
+      bubbles: true,
+      cancelable: true,
+    });
+    title.dispatchEvent(deleteInSelect);
+    title.dispatchEvent(backspaceInSelect);
+    expect(deleteInSelect.defaultPrevented).toBe(false);
+    expect(backspaceInSelect.defaultPrevented).toBe(false);
+    expect(screen.queryByRole('dialog', { name: 'Delete word?' })).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Finish selecting' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Sort by Word, ascending' }));
+    expect(screen.getByRole('dialog', { name: 'Sort' })).toBeVisible();
+    title.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }),
+    );
+    title.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }),
+    );
+    expect(screen.queryByRole('dialog', { name: 'Delete word?' })).toBeNull();
   });
 });
