@@ -132,26 +132,51 @@ export async function startTestServices(options: { onNetwork?: boolean } = {}) {
   let postgres: StartedPostgreSqlContainer | undefined;
   let s3: StartedTestContainer | undefined;
   const stop = async () => {
-    await Promise.all([postgres?.stop(), s3?.stop()]);
-    await network?.stop();
+    // Stop every started container before removing the network so Docker never rejects network
+    // teardown for active endpoints, and attempt all teardown steps even when one fails.
+    const containerResults = await Promise.allSettled([
+      Promise.resolve().then(() => postgres?.stop()),
+      Promise.resolve().then(() => s3?.stop()),
+    ]);
+    const networkResults = await Promise.allSettled([
+      Promise.resolve().then(() => network?.stop()),
+    ]);
+    const failure = [...containerResults, ...networkResults].find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    if (failure) throw failure.reason;
   };
   try {
-    [postgres, s3] = await Promise.all([startPostgres(network), startS3Mock(network)]);
+    // Wait for both containers to settle so any container that succeeds is recorded and stopped
+    // when the other fails to start.
+    const [postgresResult, s3Result] = await Promise.allSettled([
+      Promise.resolve().then(() => startPostgres(network)),
+      Promise.resolve().then(() => startS3Mock(network)),
+    ]);
+    if (postgresResult.status === 'fulfilled') postgres = postgresResult.value;
+    if (s3Result.status === 'fulfilled') s3 = s3Result.value;
+    if (postgresResult.status === 'rejected') throw postgresResult.reason;
+    if (s3Result.status === 'rejected') throw s3Result.reason;
+
     const env = serviceEnv(
-      postgres.getConnectionUri(),
-      `http://${s3.getHost()}:${s3.getMappedPort(S3MOCK_PORT)}`,
+      postgresResult.value.getConnectionUri(),
+      `http://${s3Result.value.getHost()}:${s3Result.value.getMappedPort(S3MOCK_PORT)}`,
     );
     await migrateTestDatabase(env.DATABASE_URL);
     await createTemplateDatabase(env.DATABASE_URL);
     const services: TestServices = {
       env,
-      networkEnv: networkEnvOf(postgres),
+      networkEnv: networkEnvOf(postgresResult.value),
       network: network?.getName(),
       stop,
     };
     return services;
   } catch (error) {
-    await stop();
+    try {
+      await stop();
+    } catch {
+      // Teardown errors must not mask the startup or migration failure that triggered cleanup.
+    }
     throw error;
   }
 }
