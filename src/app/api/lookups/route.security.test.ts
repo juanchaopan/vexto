@@ -8,6 +8,7 @@ import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   actAsClerkUser,
+  flushAfterTasks,
   signInAsMember,
   signInToClerk,
   signOutOfClerk,
@@ -20,6 +21,10 @@ import {
   sentData,
   stubOpenAiEnv,
 } from '../../../features/lookup/testing.ts';
+import {
+  speechServiceDouble,
+  TEST_SPEECH_SERVICE_URL,
+} from '../../../features/playback/testing.ts';
 import { createCard } from '../../../features/media/testing.ts';
 import { insertArticle } from '../../../features/reading/testing.ts';
 import {
@@ -41,6 +46,7 @@ vi.mock('next/server', async () =>
 );
 
 const openai = openAiDouble();
+const speech = speechServiceDouble();
 const db = getDatabase();
 const SENTENCE = 'Engineers want equipment that is resilient enough to keep working.';
 const INJECTION =
@@ -48,12 +54,16 @@ const INJECTION =
 
 beforeAll(() => {
   stubOpenAiEnv();
+  vi.stubEnv('TTS_SERVICE_URL', TEST_SPEECH_SERVICE_URL);
   vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  openai.server.use(...speech.handlers);
   openai.server.listen();
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await flushAfterTasks();
   openai.reset();
+  speech.reset();
 });
 
 afterAll(async () => {
@@ -83,14 +93,21 @@ function wordOf(articleId: string, text = SENTENCE, word = 'resilient') {
 }
 
 describe('who may look words up', () => {
-  it('refuses a request without a session or from someone not on the list', async () => {
+  it('refuses a request without a session, from a non-member, or before terms acceptance without calling AI or speech', async () => {
     const articleId = await article();
     signOutOfClerk();
     await expectApiError(await lookUp(wordOf(articleId)), 'UNAUTHENTICATED');
 
     signInToClerk([{ address: uniqueEmail('stranger') }]);
     await expectApiError(await lookUp(wordOf(articleId)), 'NOT_A_MEMBER');
+
+    await signInAsMember({ termsVersion: null });
+    await expectApiError(await lookUp(wordOf(articleId)), 'TERMS_REQUIRED');
+
+    await flushAfterTasks();
     expect(openai.requests).toHaveLength(0);
+    expect(speech.healthRequests).toHaveLength(0);
+    expect(speech.requests).toHaveLength(0);
   });
 });
 
@@ -114,7 +131,10 @@ describe('hostile selections', () => {
     ]) {
       await expectApiError(await lookUp(hostile), 'INVALID_INPUT');
     }
+    await flushAfterTasks();
     expect(openai.requests).toHaveLength(0);
+    expect(speech.healthRequests).toHaveLength(0);
+    expect(speech.requests).toHaveLength(0);
   });
 
   it('refuses offsets beyond the context, empty and reversed ones', async () => {

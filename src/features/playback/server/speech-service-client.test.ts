@@ -109,11 +109,85 @@ describe('createSpeechServiceClient', () => {
 
     expect(await failure(speech.synthesize(request))).toMatchObject({ code: 'no_token' });
   });
+
+  describe('warmUp', () => {
+    it('sends GET /health with the identity token and resolves on 200 OK', async () => {
+      const { speech, sent } = client(async () => Response.json({ status: 'ok' }));
+
+      await expect(speech.warmUp()).resolves.toBeUndefined();
+      expect(sent).toHaveLength(1);
+      expect(sent[0].url).toBe('https://tts.example.test/health');
+      expect(sent[0].init.method).toBe('GET');
+      expect(sent[0].init.headers).toMatchObject({ Authorization: 'Bearer id-token' });
+    });
+
+    it('sends no Authorization header without a token', async () => {
+      const { speech, sent } = client(async () => Response.json({ status: 'ok' }), null);
+
+      await speech.warmUp();
+
+      expect(sent[0].init.headers).not.toHaveProperty('Authorization');
+    });
+
+    it('reports a non-2xx response as failed with its status', async () => {
+      const { speech } = client(async () => Response.json({ error: {} }, { status: 503 }));
+
+      expect(await failure(speech.warmUp())).toMatchObject({
+        outcome: 'failed',
+        code: 'http_503',
+      });
+    });
+
+    it('reports a timeout as an unknown outcome', async () => {
+      const { speech } = client(
+        ({ init }) =>
+          new Promise((_, reject) =>
+            init.signal!.addEventListener('abort', () => reject(init.signal!.reason)),
+          ),
+      );
+
+      expect(await failure(speech.warmUp())).toMatchObject({
+        outcome: 'unknown',
+        code: 'timeout',
+      });
+    });
+
+    it('reports an unreachable service as failed', async () => {
+      const { speech } = client(async () => {
+        throw new TypeError('fetch failed');
+      });
+
+      expect(await failure(speech.warmUp())).toMatchObject({
+        outcome: 'failed',
+        code: 'unreachable',
+      });
+    });
+
+    it('fails without calling when no identity token can be had', async () => {
+      const speech = createSpeechServiceClient({
+        serviceUrl: 'https://tts.example.test',
+        idToken: async () => {
+          throw new Error('STS refused the token.');
+        },
+      });
+
+      expect(await failure(speech.warmUp())).toMatchObject({
+        outcome: 'failed',
+        code: 'no_token',
+      });
+    });
+  });
 });
 
 describe('speechServiceFromEnv', () => {
   it('fails every call when TTS_SERVICE_URL is not set', async () => {
-    expect(await failure(speechServiceFromEnv({}).synthesize(request))).toMatchObject({
+    const speech = speechServiceFromEnv({});
+
+    expect(await failure(speech.synthesize(request))).toMatchObject({
+      outcome: 'failed',
+      code: 'not_configured',
+    });
+    expect(await failure(speech.warmUp())).toMatchObject({
       outcome: 'failed',
       code: 'not_configured',
     });

@@ -54,9 +54,23 @@ export type PlaybackServices = {
   now: () => Date;
 };
 
-type Remote = Pick<PlaybackServices, 'speechService' | 'urls' | 'storage'>;
+type BucketClients = Pick<PlaybackServices, 'urls' | 'storage'>;
 
-let remote: Remote | undefined;
+let cachedSpeechService: SpeechServiceClient | undefined;
+let cachedBucketClients: BucketClients | undefined;
+
+function sharedSpeechService(): SpeechServiceClient {
+  cachedSpeechService ??= speechServiceFromEnv();
+  return cachedSpeechService;
+}
+
+function sharedBucketClients(): BucketClients {
+  cachedBucketClients ??= {
+    urls: objectUrlsFromEnv(),
+    storage: objectStorageFromEnv(),
+  };
+  return cachedBucketClients;
+}
 
 /**
  * The shared database, the speech service and bucket of the runtime values, and the clock. The
@@ -64,12 +78,13 @@ let remote: Remote | undefined;
  * token and the bucket's connections are reused across requests.
  */
 export function playbackServices(): PlaybackServices {
-  remote ??= {
-    speechService: speechServiceFromEnv(),
-    urls: objectUrlsFromEnv(),
-    storage: objectStorageFromEnv(),
+  return {
+    speechService: sharedSpeechService(),
+    ...sharedBucketClients(),
+    database: getDatabase(),
+    config: speechConfig,
+    now: () => new Date(),
   };
-  return { ...remote, database: getDatabase(), config: speechConfig, now: () => new Date() };
 }
 
 export type SpeechToPlay = {
@@ -147,6 +162,8 @@ async function deleteRetiredObject(services: PlaybackServices, row: LiveAudioRow
   }
 }
 
+const loggedSpeechErrors = new WeakSet<Error>();
+
 async function synthesizedAudio(
   services: PlaybackServices,
   row: LiveAudioRow,
@@ -161,7 +178,9 @@ async function synthesizedAudio(
       audioId: row.id,
       ...errorFields(error),
     });
-    throw new ApiError('UNAVAILABLE', 'The speech service is not available.');
+    const unavailable = new ApiError('UNAVAILABLE', 'The speech service is not available.');
+    loggedSpeechErrors.add(unavailable);
+    throw unavailable;
   }
   if (await markAudioReady(services.database, row.id, answer)) {
     return { objectKey: row.objectKey, durationMs: answer.durationMs };
@@ -201,4 +220,43 @@ export async function signedPlayback(
   const expiresAt = playbackExpiry(services.now());
   const url = await services.urls.getUrl(audio.objectKey, PLAYBACK_URL_SECONDS);
   return { url, expiresAt, durationMs: audio.durationMs };
+}
+
+/**
+ * Sends a warmup request to the speech service so a cold instance can start loading the model
+ * before the member plays audio. Failures are logged without lookup content and never propagate;
+ * no usage record is written.
+ */
+export async function warmUpSpeechService(
+  services?: Pick<PlaybackServices, 'speechService'>,
+): Promise<void> {
+  try {
+    const speechService = services?.speechService ?? sharedSpeechService();
+    await speechService.warmUp();
+  } catch (error) {
+    log('WARNING', 'Warming up the speech service failed.', errorFields(error));
+  }
+}
+
+/**
+ * Ensures the site-wide speech audio of a looked-up lemma is ready in the background. When a
+ * ready row already exists for its cache key, nothing is synthesized and no usage record is
+ * written; failures are logged without the word text and never propagate.
+ */
+export async function preSynthesizeWordSpeech(
+  speech: { text: string; ownerId: string },
+  services?: PlaybackServices,
+): Promise<void> {
+  try {
+    await readySpeechAudio(services ?? playbackServices(), {
+      text: speech.text,
+      usageKind: 'word_tts',
+      ownerId: speech.ownerId,
+    });
+  } catch (error) {
+    if (error instanceof Error && loggedSpeechErrors.has(error)) {
+      return;
+    }
+    log('WARNING', 'Pre-synthesizing word speech failed.', errorFields(error));
+  }
 }

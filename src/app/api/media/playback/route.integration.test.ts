@@ -257,6 +257,9 @@ describe('readySpeechAudio', () => {
   function writingService(before: (request: SpeechRequest) => Promise<void>) {
     const written: string[] = [];
     const service: SpeechServiceClient = {
+      async warmUp() {
+        return undefined;
+      },
       async synthesize(request) {
         await before(request);
         await bucket.put(request.key);

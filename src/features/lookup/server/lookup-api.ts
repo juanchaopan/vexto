@@ -43,11 +43,22 @@ import {
 } from './lookup-store.ts';
 import { modelServices, runModelTask, type ModelServices } from './model-call.ts';
 
+export type LookupSpeechHooks = {
+  /** Registers background work to stay alive after the response is sent. */
+  schedule(task: () => Promise<void>): void;
+  /** Warms up the speech service in parallel with the lookup. */
+  warmUp(): Promise<void>;
+  /** Pre-synthesizes speech for the looked-up lemma in the background. */
+  preSynthesizeWord(text: string, ownerId: string): Promise<void>;
+};
+
 export type LookupDependencies = {
   /** The vocabulary cards' part: card examples as contexts and the card saved from a lookup. */
   cards: CardSources;
   /** The AI client and parameters, made only when a call is needed. */
   model?: () => ModelServices;
+  /** Speech service warmup and background lemma pre-synthesis hooks. */
+  speech?: LookupSpeechHooks;
 };
 
 /** Who asks: the member and the request's ID, which a stored error answer carries. */
@@ -104,12 +115,45 @@ function answerFrom(
   };
 }
 
+function lemmaOfResult(result: ApiResult): string | null {
+  if (result.status < 200 || result.status >= 300) {
+    return null;
+  }
+  const body = result.body as { data?: { lemma?: unknown } } | undefined;
+  const lemma = body?.data?.lemma;
+  return typeof lemma === 'string' && lemma !== '' ? lemma : null;
+}
+
+function startWarmUp(speech: LookupSpeechHooks | undefined): void {
+  if (!speech) {
+    return;
+  }
+  const warmUpTask = speech.warmUp().catch(() => undefined);
+  speech.schedule(() => warmUpTask);
+}
+
+function scheduleLemmaPreSynthesis(
+  speech: LookupSpeechHooks | undefined,
+  result: ApiResult,
+  ownerId: string,
+): void {
+  if (!speech) {
+    return;
+  }
+  const lemma = lemmaOfResult(result);
+  if (!lemma) {
+    return;
+  }
+  speech.schedule(() => speech.preSynthesizeWord(lemma, ownerId).catch(() => undefined));
+}
+
 /** `POST /api/lookups` for the member. */
 export async function lookupResult(
   member: RequestMember,
   body: LookupRequest,
-  { cards, model = modelServices }: LookupDependencies,
+  { cards, model = modelServices, speech }: LookupDependencies,
 ): Promise<ApiResult> {
+  startWarmUp(speech);
   const { ownerId, requestId } = member;
   const database = getDatabase();
   const operation: Operation = {
@@ -120,6 +164,7 @@ export async function lookupResult(
   };
   const replayed = await findOperationResult(database, operation);
   if (replayed) {
+    scheduleLemmaPreSynthesis(speech, replayed, ownerId);
     return replayed;
   }
   const context = await lookupContextText(database, ownerId, body.context, cards);
@@ -134,9 +179,11 @@ export async function lookupResult(
           explanationTask({ ownerId, context: key.contextText, selection: key.selection }),
         ),
       };
-  return inTransaction((tx) =>
+  const result = await inTransaction((tx) =>
     runOperation(tx, { ...operation, requestId }, answerFrom(key, found, cards)),
   );
+  scheduleLemmaPreSynthesis(speech, result, ownerId);
+  return result;
 }
 
 export type RefreshTarget = { lookupId: string; exampleId: string; operationId: string };
