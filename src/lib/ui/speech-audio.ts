@@ -94,13 +94,14 @@ export function clearSpeechCache(queryClient: QueryClient): void {
   queryClient.removeQueries({ queryKey: SPEECH_QUERY_PREFIX });
 }
 
-function cancelSpeech(): void {
+function cancelSpeech(): number {
   playToken += 1;
   activePlayback = null;
   const cancel = cancelInFlight;
   cancelInFlight = null;
   cancel?.();
   element?.pause();
+  return playToken;
 }
 
 const holder: AudioHolder = {
@@ -110,6 +111,9 @@ const holder: AudioHolder = {
 };
 
 function handleElementEnded(): void {
+  if (!activePlayback) {
+    return;
+  }
   activePlayback = null;
   releaseAudioFocus(holder);
 }
@@ -152,35 +156,18 @@ function cachedSpeechUrl(queryClient: QueryClient, locator: SpeechLocator): stri
   return cached && cached.validUntil > Date.now() ? cached.url : null;
 }
 
-async function fetchSpeechUrl(
-  queryClient: QueryClient,
-  locator: SpeechLocator,
-  controller: AbortController,
-): Promise<string> {
-  const cached = cachedSpeechUrl(queryClient, locator);
-  if (cached !== null) {
-    return cached;
-  }
+async function fetchSpeechUrl(queryClient: QueryClient, locator: SpeechLocator): Promise<string> {
   const entry = await queryClient.fetchQuery<CachedSpeech>({
     queryKey: speechQueryKey(locator),
     queryFn: async ({ signal }) => {
-      if (signal.aborted) {
-        controller.abort();
-      }
-      const onAbort = () => controller.abort();
-      signal.addEventListener('abort', onAbort, { once: true });
-      try {
-        const { url, expiresAt } = (
-          await apiRequest('/api/media/playback', playbackSchema, {
-            method: 'POST',
-            body: locator,
-            signal: controller.signal,
-          })
-        ).data;
-        return { url, validUntil: speechCacheValidUntil(Date.now(), expiresAt) };
-      } finally {
-        signal.removeEventListener('abort', onAbort);
-      }
+      const { url, expiresAt } = (
+        await apiRequest('/api/media/playback', playbackSchema, {
+          method: 'POST',
+          body: locator,
+          signal,
+        })
+      ).data;
+      return { url, validUntil: speechCacheValidUntil(Date.now(), expiresAt) };
     },
     staleTime: 0,
     gcTime: SPEECH_URL_CACHE_MS,
@@ -193,22 +180,27 @@ async function fetchAndPlay(
   locator: SpeechLocator,
   callbacks: { onCancelled: () => void; onPlaybackError: () => void },
 ): Promise<void> {
-  const token = ++playToken;
-  activePlayback = null;
-  cancelInFlight?.();
-  const controller = new AbortController();
+  const token = cancelSpeech();
+  const cached = cachedSpeechUrl(queryClient, locator);
+  let fetching = cached === null;
   cancelInFlight = () => {
-    controller.abort();
+    if (fetching) {
+      fetching = false;
+      // Removing the in-flight query synchronously aborts its signal and detaches it from the
+      // cache so a same-turn replay for the same locator starts a fresh fetch instead of joining
+      // the cancelled promise.
+      evictSpeechUrl(queryClient, locator);
+    }
     callbacks.onCancelled();
   };
   takeAudioFocus(holder);
   try {
-    const url = await fetchSpeechUrl(queryClient, locator, controller);
+    const url = cached ?? (await fetchSpeechUrl(queryClient, locator));
+    fetching = false;
     if (playToken !== token) {
       return;
     }
     const target = speechElement();
-    takeAudioFocus(holder);
     activePlayback = { queryClient, locator, onError: callbacks.onPlaybackError };
     target.src = url;
     await target.play();
@@ -218,6 +210,7 @@ async function fetchAndPlay(
     }
     activePlayback = null;
     evictSpeechUrl(queryClient, locator);
+    element?.pause();
     releaseAudioFocus(holder);
     throw error;
   } finally {
