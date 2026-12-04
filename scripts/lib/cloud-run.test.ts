@@ -63,6 +63,9 @@ describe('deployArgs', () => {
       expect.arrayContaining([
         '--service-account=vexto-tts@vexto-staging.iam.gserviceaccount.com',
         '--args=src/worker/tts.ts',
+        '--cpu=2',
+        '--memory=2Gi',
+        '--cpu-boost',
         '--min-instances=0',
         '--max-instances=1',
         '--no-allow-unauthenticated',
