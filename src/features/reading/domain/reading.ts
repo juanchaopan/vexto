@@ -1,6 +1,7 @@
 // Rules of the reader and its player (.docs/design/screens.md, 阅读页和播放器): the length shown in
-// the article head, which sentence the audio is in, the queue of a continuous play, and where a
-// tapped word or a dragged selection sits in the text a lookup explains.
+// the article head, which sentence the audio is in, sentence navigation boundaries, the queue of a
+// continuous play, and where a tapped word or a dragged selection sits in the text a lookup
+// explains.
 
 export type SentenceTiming = { startMs: number; endMs: number };
 
@@ -36,6 +37,30 @@ export function sentenceAt(timings: readonly SentenceTiming[], ms: number): numb
     }
   }
   return found;
+}
+
+export type SentenceNavAvailability = {
+  previous: boolean;
+  next: boolean;
+};
+
+/**
+ * Whether the player's previous- and next-sentence controls are enabled for the current sentence.
+ * At the last sentence, next stays enabled while a continuous play queue is active so stepping
+ * forward advances to the next queued article or finishes the queue.
+ */
+export function sentenceNavAvailability(
+  sentence: number,
+  sentenceCount: number,
+  queued: boolean,
+): SentenceNavAvailability {
+  if (sentenceCount <= 0) {
+    return { previous: false, next: false };
+  }
+  return {
+    previous: sentence > 0,
+    next: queued || sentence < sentenceCount - 1,
+  };
 }
 
 /**

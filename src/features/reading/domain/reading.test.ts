@@ -6,6 +6,7 @@ import {
   queueFrom,
   sentenceAt,
   sentenceContext,
+  sentenceNavAvailability,
   wordPieces,
   type ReadingSentence,
 } from './reading.ts';
@@ -53,6 +54,40 @@ describe('sentenceAt', () => {
 
   it('puts a moment before the first sentence in the first', () => {
     expect(sentenceAt([{ startMs: 200, endMs: 900 }], 0)).toBe(0);
+  });
+});
+
+describe('sentenceNavAvailability', () => {
+  it('disables previous at sentence 1 and enables next when more sentences follow', () => {
+    expect(sentenceNavAvailability(0, 3, false)).toEqual({ previous: false, next: true });
+    expect(sentenceNavAvailability(0, 3, true)).toEqual({ previous: false, next: true });
+  });
+
+  it('enables both controls in the middle of an article', () => {
+    expect(sentenceNavAvailability(1, 3, false)).toEqual({ previous: true, next: true });
+    expect(sentenceNavAvailability(1, 3, true)).toEqual({ previous: true, next: true });
+  });
+
+  it('disables next at the last sentence without a queue, and keeps it enabled with a queue', () => {
+    expect(sentenceNavAvailability(2, 3, false)).toEqual({ previous: true, next: false });
+    expect(sentenceNavAvailability(2, 3, true)).toEqual({ previous: true, next: true });
+  });
+
+  it('handles single-sentence articles with and without a queue', () => {
+    expect(sentenceNavAvailability(0, 1, false)).toEqual({ previous: false, next: false });
+    expect(sentenceNavAvailability(0, 1, true)).toEqual({ previous: false, next: true });
+  });
+
+  it('disables both controls when there are no sentences', () => {
+    expect(sentenceNavAvailability(0, 0, false)).toEqual({ previous: false, next: false });
+    expect(sentenceNavAvailability(0, 0, true)).toEqual({ previous: false, next: false });
+    expect(sentenceNavAvailability(2, -1, true)).toEqual({ previous: false, next: false });
+  });
+
+  it('handles out-of-range sentence indices safely', () => {
+    expect(sentenceNavAvailability(-1, 3, false)).toEqual({ previous: false, next: true });
+    expect(sentenceNavAvailability(3, 3, false)).toEqual({ previous: true, next: false });
+    expect(sentenceNavAvailability(3, 3, true)).toEqual({ previous: true, next: true });
   });
 });
 
