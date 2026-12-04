@@ -63,7 +63,7 @@ flowchart LR
 - Speak 判定运行在 Web 应用的 Route Handler 里：调用 OpenAI `gpt-transcribe` 盲听转写，经规范化精确匹配，未精确命中时再调用 `gpt-6-luna` 做严格同音词判定（见 0024）。原始录音只在请求内存中流转，判定完成后立即丢弃，不落盘、不入库、不传对象存储，不新增组件、库或密钥。
 
 - 收集任务做完一篇文章的全部工作：读 RSS、需要时抓原网页、整理正文、切分句子、去重、逐句合成朗读、拼成整篇 MP3、上传、写入时间轴，最后把文章标成可读。Web 应用不收集，也不合成文章。
-- 朗读服务只做一件事：收到一段文字，合成 MP3，写进 Neon 存储桶，返回对象键、大小、时长和用量。是否需要合成、记录音频和用量由 Web 应用负责。它和收集任务各自运行在不同的实例上，文章合成不会挡住单词读音。
+- 朗读服务只做一件事：收到一段文字，合成 MP3，写进 Neon 存储桶，返回对象键、大小、时长和用量；启动后立即在后台加载模型，提供 `GET /health` 供健康检查和查词时的异步预热。是否需要合成、记录音频和用量由 Web 应用负责。它和收集任务各自运行在不同的实例上，文章合成不会挡住单词读音。
 - 朗读用 Supertonic 3 的 F1 声音。模型没有时间戳，所以逐句合成，按每句的长度算出时间轴，再拼成整篇。
 
 ## 技术选择和决策点
@@ -88,7 +88,7 @@ flowchart LR
 | 朗读合成     | onnxruntime-node 运行 Supertonic 3；推理代码取自 Supertonic 官方仓库的 Node.js 版本（MIT，仓库已归档），复制进项目自己维护，保留原版权声明并标明改动。推理的线程数按容器可用的 CPU 数设定，否则 onnxruntime 按宿主机的核数开线程，在 1 vCPU 上慢很多倍；镜像设 `ORT_DISABLE_TELEMETRY=1`，关掉 onnxruntime 的 Linux 版本向微软发送的遥测                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | 朗读模型     | Hugging Face `supertone-oss-archive/supertonic-3`，固定在提交 `aafc6e32416a594460b32413efc49d7fe4ce6d46`，按校验和核对后复制到自己的 Cloud Storage 存储桶                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | MP3 编码     | 镜像里装的 lame 命令（libmp3lame，单声道，32 kbps）；它是系统程序，不是 npm 依赖                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| 调用朗读服务 | Web 应用用 Vercel 的 OIDC 令牌经 Google 身份联合换取朗读服务的身份令牌（google-auth-library、@vercel/oidc）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 调用朗读服务 | Web 应用用 Vercel 的 OIDC 令牌经 Google 身份联合换取朗读服务的身份令牌（google-auth-library、@vercel/oidc）。查词接口入口（`src/app/api/lookups/route.ts`）通过 Next.js 内置的 `after()`（`next/server`，Vercel 上由平台 `waitUntil` 托管）异步向 `vexto-tts` 发送 `GET /health` 提前触发冷启动与模型加载，并在查词完成后于后台非阻塞预合成词条读音，不新增队列或第三方依赖                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | 费用估算     | 用量记录的金额按随版本发布的价格表 `config/prices.json` 估算：表有版本号，每个模型一项，写明价格的出处和核对日期。`gpt-6-luna` 每百万输入 token 0.10 美元、输出 0.50 美元（OpenAI 价格页，2026-11-23 核对，标准档、短上下文；输入都按完整输入价算，所以是上限）；`gpt-transcribe` 每分钟音频 0.0045 美元（OpenAI 价格页，2026-12-02 核对，`unit: "audio-minutes"`，按响应返回的 `usage.seconds` 换算 `audio_ms` 并以整数算术估算，未返回时留空不当作 0）；`supertonic-3` 每 CPU 秒 0 美元（在 Cloud Run 的免费额度里）。换模型或调价时在表里加一项、改版本号                                                                                                                                                                                                                                     |
 | 观测         | Web 应用用 `@vercel/otel` 做链路追踪：`src/instrumentation.ts` 在服务器启动时按 `src/lib/tracing.ts` 注册它，只在有地方接收 span 时打开，即在 Vercel 上（`VERCEL=1`，进 Vercel 免费的 Tracing），或者设了 `OTEL_EXPORTER_OTLP_ENDPOINT`、`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`；本机开发和端到端测试的容器里不追踪。按 trace ID 采样，同一条链路的 span 判定一致；比例要低，写在 `config/observability.json`（`traceSampleRatio` 是 0.05，`serviceName` 是 `vexto-web`，由 `src/lib/config/observability-config.ts` 校验）；设了 `OTEL_TRACES_SAMPLER` 时按它采样。span 的名字和属性里，每个地址的查询串和片段在导出前去掉，因为搜索框把搜的词放在那里；代码不给 span 加自己的属性，所以邮箱、选区和密钥不会进 span。Cloud Run 的日志进 Cloud Logging（免费额度内），日志里不写文章正文和查词内容 |
 | 任务运行器   | Task（`Taskfile.yml`），在 Windows、macOS 和 Linux 上都能直接运行                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -179,7 +179,7 @@ worker.Dockerfile         Cloud Run 镜像
 | `collection`    | 收集流水线：读订阅源、整理正文、合成预算、存储上限、合成文章                         | 收集任务                                              |
 | `speech`        | Supertonic 3 的推理、lame 编码、朗读服务的 `POST /synthesize`                        | 收集任务、朗读服务                                    |
 | `audio`         | 音频的表、缓存键和对象键、朗读服务的请求和响应格式                                   | Web 应用、收集任务、朗读服务                          |
-| `playback`      | 单词和例句读音的生成（调用朗读服务）、签发播放地址                                   | Web 应用（经 `media`）                                |
+| `playback`      | 单词和例句读音的生成（调用朗读服务）、异步预热与词条预合成、签发播放地址             | Web 应用（经 `media` 与查词路由入口）                 |
 | `media`         | 播放地址接口 `POST /api/media/playback`：按定位找到音频并核对所有者                  | Web 应用；没有功能引用它                              |
 | `lookup`        | 查词的表、接口和浮窗；所有 OpenAI 调用（Responses API 与音频转写）都经过它的调用模块 | Web 应用                                              |
 | `vocabulary`    | 生词本的表（含复习进度）、接口和画面、保存时的 AI 任务                               | Web 应用                                              |
@@ -188,7 +188,7 @@ worker.Dockerfile         Cloud Run 镜像
 | `billing-guard` | 收到预算通知后停用结算                                                               | 结算保护                                              |
 | `health`        | 健康检查                                                                             | Web 应用                                              |
 
-功能之间的引用方向：`lookup` 不引用 `vocabulary` 和 `review`，`vocabulary` 不引用 `review`，`review` 引用 `vocabulary` 和 `lookup`，`playback` 不引用 `media`；`media` 引用 `articles`、`lookup`、`vocabulary` 和 `playback`。收集任务能引到的功能（`collection`、`articles`、`audio`、`usage`、`speech`）不引用 `account` 的 `index.ts`，因为它带着 Clerk 和页面组件；所以 `members` 表定义在 `lib/db/schema.ts`。表归哪个功能见 `.docs/design/data.md`。
+功能之间的引用方向：`lookup` 不引用 `vocabulary`、`review` 和 `playback`（查词路由入口 `src/app/api/lookups/route.ts` 注入词卡上下文与预热/词条预合成回调），`vocabulary` 不引用 `review`，`review` 引用 `vocabulary` 和 `lookup`，`playback` 不引用 `media`；`media` 引用 `articles`、`lookup`、`vocabulary` 和 `playback`。收集任务能引到的功能（`collection`、`articles`、`audio`、`usage`、`speech`）不引用 `account` 的 `index.ts`，因为它带着 Clerk 和页面组件；所以 `members` 表定义在 `lib/db/schema.ts`。表归哪个功能见 `.docs/design/data.md`。
 
 依赖规则（由 dependency-cruiser 检查，分析到 0 个模块时直接失败）：
 
@@ -283,7 +283,7 @@ Google Cloud 必须绑定结算账户才能使用。正常使用全部在免费�
 
 限量和保护：
 
-- 收集任务每次执行用 2 vCPU、2 GiB 内存，最长 60 分钟，失败不自动重试；一次只运行 1 个，并行度为 1。朗读服务最多 1 个实例，没人用时缩到 0；结算保护最多 1 个实例。
+- 收集任务每次执行用 2 vCPU、2 GiB 内存，最长 60 分钟，失败不自动重试；一次只运行 1 个，并行度为 1。朗读服务用 2 vCPU、2 GiB 内存并开启启动 CPU 加速（`--cpu-boost`），最多 1 个实例，没人用时缩到 0（18 万免费 vCPU 秒约合每月 25 实例小时，36 万 GiB 秒约合 50 实例小时，正常规模仍在免费额度内）；结算保护用 1 vCPU、256 MiB 内存，最多 1 个实例。
 - 文章合成按月记账：收集任务记录本月（UTC 日历月）文章合成的运行时间，折算成 vCPU 秒和 GiB 秒，任何一项到 Cloud Run 任务免费额度的 80% 就不再开始合成新文章，已收集的文章等到下个月再合成。订阅源配置的校验按配置里的平均文章长度估算每月用量，超过同一个 80% 就失败（见 0019）。
 - 预算：费用一旦大于 0，就给项目所有者发邮件，同时通知结算保护，由它停用项目的结算。停用之后 Cloud Run、Cloud Scheduler 和模型存储桶都会停下来，新文章和单词读音不再生成，Web 应用里已有的内容照常可用。Google 的费用数据有几小时延迟，所以最多可能产生几美分。
 - 手动停用结算：Google Cloud 控制台 → 结算（Billing）→ 我的项目（My projects）→ `vexto-staging` 那一行的「⋮」→ 停用结算（Disable billing）。恢复时在同一个页面重新关联结算账户。
@@ -487,4 +487,4 @@ Vercel 项目 `vexto-staging` 的 Production 环境里只有部署写进去的�
 
 - 生产环境的搭建：包括改名、地址、GitHub 环境 `production` 和它的密钥、生产的 Google Cloud 项目、生产用的 Clerk 应用（沿用 lingocurrent 现有的 `lingocurrent-production-auth`，还是在 Clerk 应用 `vexto` 里建生产实例），以及 Clerk 生产实例的邮件问题。
 
-Last changed: #25 (2026-12-03)
+Last changed: #28 (2026-12-04)
