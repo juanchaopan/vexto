@@ -42,7 +42,7 @@ export const clerkServerStandIn = {
 const pendingAfterTasks = new Set<Promise<unknown>>();
 
 function trackAfterTask(task: Promise<unknown> | (() => unknown)): void {
-  const promise = Promise.resolve().then(() => (typeof task === 'function' ? task() : task));
+  const promise = typeof task === 'function' ? Promise.resolve().then(task) : Promise.resolve(task);
   const tracked = promise.catch(() => undefined);
   pendingAfterTasks.add(tracked);
   void tracked.finally(() => {

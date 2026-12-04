@@ -237,6 +237,10 @@ export function stopSpeech(): void {
 export function setSpeechElementFactory(factory: () => SpeechElement): void {
   cancelSpeech();
   releaseAudioFocus(holder);
+  if (element) {
+    element.removeEventListener('ended', handleElementEnded);
+    element.removeEventListener('error', handleElementError);
+  }
   createElement = factory;
   element = null;
   unlocked = false;
