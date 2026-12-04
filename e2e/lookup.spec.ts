@@ -149,15 +149,30 @@ test('drag-selecting multiple words keeps example navigation and Close working o
   await parent.getByRole('button', { name: 'Previous example' }).click();
   await expect(parent.getByText('1 / 2')).toBeVisible();
 
+  await parent.getByRole('button', { name: 'Close this explanation' }).click();
+  await expect(parent).toHaveCount(0);
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  await expect(page.getByRole('region', { name: /^Explanation/ })).toHaveCount(0);
+
   await dragSelectPhrase(
     page,
-    parent.locator('[data-lookup-text] span', { hasText: /^useful$/ }),
-    parent.locator('[data-lookup-text] span', { hasText: /^word$/ }),
+    sentence.locator('span', { hasText: /^keep$/ }),
+    sentence.locator('span', { hasText: /^working$/ }),
+  );
+
+  const secondParent = explanation(page, 'keep working');
+  await expect(secondParent.getByText('所选词语在当前句子中的含义')).toBeVisible();
+  await expect(secondParent.getByText('1 / 2')).toBeVisible();
+
+  await dragSelectPhrase(
+    page,
+    secondParent.locator('[data-lookup-text] span', { hasText: /^useful$/ }),
+    secondParent.locator('[data-lookup-text] span', { hasText: /^word$/ }),
   );
 
   const nested = explanation(page, 'useful word');
   await expect(nested.getByText('所选词语在当前句子中的含义')).toBeVisible();
-  await expect(parent).toHaveAttribute('inert', '');
+  await expect(secondParent).toHaveAttribute('inert', '');
   await expect(nested.getByText('1 / 2')).toBeVisible();
 
   await nested.getByRole('button', { name: 'Next example' }).click();
@@ -165,11 +180,11 @@ test('drag-selecting multiple words keeps example navigation and Close working o
 
   await nested.getByRole('button', { name: 'Close this explanation' }).click();
   await expect(nested).toHaveCount(0);
-  await expect(parent).not.toHaveAttribute('inert');
-  await expect(parent).toBeVisible();
+  await expect(secondParent).not.toHaveAttribute('inert');
+  await expect(secondParent).toBeVisible();
 
-  await parent.getByRole('button', { name: 'Close this explanation' }).click();
-  await expect(parent).toHaveCount(0);
+  await secondParent.getByRole('button', { name: 'Close this explanation' }).click();
+  await expect(secondParent).toHaveCount(0);
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
   await expect(page.getByRole('region', { name: /^Explanation/ })).toHaveCount(0);
 });

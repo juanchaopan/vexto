@@ -26,10 +26,25 @@ const EXAMPLES: readonly CarouselExample[] = [
   },
 ];
 
+const SHARED_PREFIX_EXAMPLES: readonly CarouselExample[] = [
+  {
+    id: 'shared-1',
+    text: 'The new coating keeps the camera resilient.',
+    targetRanges: [[33, 42]],
+  },
+  {
+    id: 'shared-2',
+    text: 'The old bridge stays resilient in winter.',
+    targetRanges: [[21, 30]],
+  },
+];
+
 function CarouselHarness({
+  examples = EXAMPLES,
   onLookUp,
   onControlClick = vi.fn(),
 }: {
+  examples?: readonly CarouselExample[];
   onLookUp: (example: CarouselExample, range: TextRangeChoice) => void;
   onControlClick?: () => void;
 }) {
@@ -37,7 +52,7 @@ function CarouselHarness({
   return (
     <>
       <ExampleCarousel
-        examples={EXAMPLES}
+        examples={examples}
         index={index}
         onIndexChange={setIndex}
         onLookUp={onLookUp}
@@ -155,6 +170,82 @@ describe('ExampleCarousel', () => {
     dragSelectWords(text, 'new', 'coating');
     await waitSelectionTurn();
 
+    expect(onLookUp).not.toHaveBeenCalled();
+  });
+
+  it('drops the selection when switching between examples that both start with non-target text', async () => {
+    const onLookUp = vi.fn();
+    render(<CarouselHarness examples={SHARED_PREFIX_EXAMPLES} onLookUp={onLookUp} />);
+    const group = screen.getByRole('group', { name: 'Examples' });
+
+    dragSelectWords(group, 'new', 'coating');
+    await waitFor(() => expect(onLookUp).toHaveBeenCalledTimes(1));
+    expect(onLookUp).toHaveBeenCalledWith(SHARED_PREFIX_EXAMPLES[0], { start: 4, end: 15 });
+
+    await userEvent.click(within(group).getByRole('button', { name: 'Next example' }));
+    await waitSelectionTurn();
+    expect(within(group).getByText('2 / 2')).toBeVisible();
+    expect(onLookUp).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(within(group).getByText('2 / 2'));
+    await waitSelectionTurn();
+    expect(onLookUp).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a touch gesture on a button text node followed by pointercancel and touchend while an unhandled selection exists', async () => {
+    const onLookUp = vi.fn();
+    render(<CarouselHarness onLookUp={onLookUp} />);
+    const group = screen.getByRole('group', { name: 'Examples' });
+
+    const startNode = within(group).getByText('new').firstChild as Text;
+    const endNode = within(group).getByText('coating').firstChild as Text;
+    window.getSelection()?.setBaseAndExtent(startNode, 0, endNode, endNode.length);
+    await waitSelectionTurn();
+    expect(onLookUp).not.toHaveBeenCalled();
+
+    const button = within(group).getByRole('button', { name: 'Refresh example' });
+    const buttonText = button.firstChild as Text;
+    expect(buttonText.nodeType).toBe(Node.TEXT_NODE);
+    button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    buttonText.dispatchEvent(new Event('touchstart', { bubbles: true }));
+    button.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true }));
+    buttonText.dispatchEvent(new Event('touchend', { bubbles: true }));
+    await waitSelectionTurn();
+
+    expect(onLookUp).not.toHaveBeenCalled();
+  });
+
+  it('ignores clicks on heading or padding inside an external dialog while an unhandled selection exists', async () => {
+    const onLookUp = vi.fn();
+    render(
+      <>
+        <CarouselHarness onLookUp={onLookUp} />
+        <div
+          role="dialog"
+          aria-label="External dialog"
+          style={{ padding: 16 }}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <h2>Dialog heading</h2>
+        </div>
+      </>,
+    );
+    const group = screen.getByRole('group', { name: 'Examples' });
+
+    const startNode = within(group).getByText('new').firstChild as Text;
+    const endNode = within(group).getByText('coating').firstChild as Text;
+    window.getSelection()?.setBaseAndExtent(startNode, 0, endNode, endNode.length);
+    await waitSelectionTurn();
+    expect(onLookUp).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole('heading', { name: 'Dialog heading' }));
+    await waitSelectionTurn();
+    expect(window.getSelection()?.isCollapsed).toBe(false);
+    expect(onLookUp).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole('dialog', { name: 'External dialog' }));
+    await waitSelectionTurn();
+    expect(window.getSelection()?.isCollapsed).toBe(false);
     expect(onLookUp).not.toHaveBeenCalled();
   });
 });

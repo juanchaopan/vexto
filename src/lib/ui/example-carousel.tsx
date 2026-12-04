@@ -120,7 +120,7 @@ function useSelectionRelease(
       ? (range) => {
           const start = exampleOffset(range.startContainer, range.startOffset);
           const end = exampleOffset(range.endContainer, range.endOffset);
-          if (start !== null && end !== null && start <= end) {
+          if (start !== null && end !== null && start < end) {
             onRange({ start, end });
           }
         }
@@ -202,9 +202,9 @@ function ExampleText({ example, lastSwipeAt, onLookUp }: ExampleTextProps) {
       onClick={onTap}
     >
       {example.segments ? (
-        <SegmentedText segments={example.segments} />
+        <SegmentedText key={example.id} segments={example.segments} />
       ) : (
-        <WholeText example={example} />
+        <WholeText key={example.id} example={example} />
       )}
     </p>
   );

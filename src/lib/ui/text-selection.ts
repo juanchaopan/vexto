@@ -1,10 +1,11 @@
 // Reports a finished non-collapsed text selection inside a container when a pointer or touch
-// gesture ends. Gestures started on interactive controls or inside another lookup layer are
-// ignored, and an unchanged selection that lingers from an earlier release is not reported again
-// until the user adjusts its range or clears and selects again.
-import { useEffect, useRef, type RefObject } from 'react';
+// gesture ends. Gestures started on interactive controls or inside an external overlay (another
+// lookup layer or dialog) are ignored, and an unchanged selection that lingers from an earlier
+// release is not reported again until the user adjusts its range or clears and selects again.
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 
 const INTERACTIVE_TARGET = 'button, input, select, textarea, a, label, [role="button"]';
+const OVERLAY_TARGET = '[data-lookup-layer], dialog, [role="dialog"]';
 
 export type TextSelectionRange = {
   startContainer: Node;
@@ -24,14 +25,16 @@ function sameSelection(previous: TextSelectionRange | null, current: TextSelecti
 }
 
 function isIgnoredGestureTarget(target: EventTarget | null, container: HTMLElement): boolean {
-  if (!(target instanceof Element)) {
+  const element =
+    target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  if (!element) {
     return false;
   }
-  if (target.closest(INTERACTIVE_TARGET) !== null) {
+  if (element.closest(INTERACTIVE_TARGET) !== null) {
     return true;
   }
-  const layer = target.closest('[data-lookup-layer]');
-  return layer !== null && !layer.contains(container);
+  const overlay = element.closest(OVERLAY_TARGET);
+  return overlay !== null && !overlay.contains(container);
 }
 
 function selectionInside(container: HTMLElement): TextSelectionRange | null {
@@ -62,7 +65,7 @@ export function useTextSelectionRelease(
   const onSelectRef = useRef(onSelect);
   const enabled = Boolean(onSelect);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onSelectRef.current = onSelect;
   }, [onSelect]);
 
@@ -71,24 +74,27 @@ export function useTextSelectionRelease(
       return;
     }
     let lastHandled: TextSelectionRange | null = null;
-    let ignored = false;
+    let gestureSeq = 0;
+    let gestureIgnored = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const onGestureStart = (event: Event) => {
       if (container.current) {
-        ignored = isIgnoredGestureTarget(event.target, container.current);
+        gestureSeq += 1;
+        gestureIgnored = isIgnoredGestureTarget(event.target, container.current);
       }
     };
 
     const onSelectionChange = () => {
-      if (!container.current) {
+      const element = container.current;
+      if (!element) {
         return;
       }
-      const current = selectionInside(container.current);
+      const current = selectionInside(element);
       if (!current) {
         lastHandled = null;
       } else if (!sameSelection(lastHandled, current)) {
-        ignored = false;
+        gestureIgnored = false;
       }
     };
 
@@ -111,21 +117,18 @@ export function useTextSelectionRelease(
 
     // Wait a turn so the browser finishes updating the selection after the pointer or touch ends.
     const onRelease = () => {
+      const releaseSeq = gestureSeq;
+      const wasIgnored = gestureIgnored;
       if (timer !== null) {
         clearTimeout(timer);
       }
       timer = setTimeout(() => {
         timer = null;
-        const skip = ignored;
-        ignored = false;
+        const skip = gestureSeq === releaseSeq ? gestureIgnored : wasIgnored;
         if (!skip) {
           readSelection();
         }
       }, 0);
-    };
-
-    const onCancel = () => {
-      ignored = false;
     };
 
     const listeners: readonly [keyof DocumentEventMap, EventListener][] = [
@@ -134,8 +137,6 @@ export function useTextSelectionRelease(
       ['selectionchange', onSelectionChange],
       ['pointerup', onRelease],
       ['touchend', onRelease],
-      ['pointercancel', onCancel],
-      ['touchcancel', onCancel],
     ];
     for (const [type, listener] of listeners) {
       document.addEventListener(type, listener);
