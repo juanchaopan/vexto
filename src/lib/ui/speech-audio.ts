@@ -2,13 +2,14 @@
 // a tap on Play word or Play example asks `POST /api/media/playback` for the audio, which the
 // server may first have to make, then plays it. Fetched presigned URLs are cached in the query
 // client per locator for up to five minutes (bounded by the server's `expiresAt` minus a safety
-// margin), so repeated taps reuse the URL without another request; request or playback failures
-// evict that locator's entry, and signing out stops playback and clears every cached URL. While a
-// request runs, the tapped button spins; when it fails, the failure shows with Retry when another
-// try can help. The request goes through the query client, so a session that ended is handled like
-// on every other request. One audio element plays every word and example; it takes the audio focus
-// before it plays, which pauses the article, and gives the focus up when it ends, so the article
-// stays paused (.docs/design/rules.md, 文章列表、搜索和播放).
+// margin), so repeated taps reuse the URL without another request; non-access request or playback
+// failures evict that locator's entry, and signing out stops playback and clears every cached URL.
+// While a request runs, the tapped button spins; when a non-access failure occurs, the failure
+// shows with Retry when another try can help. The request goes through the query client, so access
+// errors keep their query entry for the client's renewal/redirect handling and show no local
+// failure row. One audio element plays every word and example; it takes the audio focus before it
+// plays, which pauses the article, and gives the focus up when it ends, so the article stays
+// paused (.docs/design/rules.md, 文章列表、搜索和播放).
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
@@ -16,6 +17,7 @@ import {
   apiRequest,
   ApiRequestError,
   dataBody,
+  isAccessError,
   offersRetry,
   type ClientErrorCode,
 } from '../api/client.ts';
@@ -209,7 +211,11 @@ async function fetchAndPlay(
       return;
     }
     activePlayback = null;
-    evictSpeechUrl(queryClient, locator);
+    // Keep the query instance on access errors so the query client's access handling can retry it
+    // after session renewal and preserve its per-query retry throttle.
+    if (!isAccessError(error)) {
+      evictSpeechUrl(queryClient, locator);
+    }
     element?.pause();
     releaseAudioFocus(holder);
     throw error;
@@ -300,6 +306,9 @@ export function useSpeech(): Speech {
           return;
         }
         setPending(null);
+        if (isAccessError(error)) {
+          return;
+        }
         setFailure(playbackFailure(key, locator, error));
       };
       const clearPending = () => {
