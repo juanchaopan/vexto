@@ -23,6 +23,7 @@ import { articleGone, open, playSentence, toggle } from './player.ts';
 import { PlayerBar } from './player-bar.tsx';
 import { ARTICLES_PATH } from './player-host.tsx';
 import { isPlaying, playButtonLabel, usePlayerStore, type PlayerStatus } from './player-store.ts';
+import { useReaderShortcuts } from './reader-shortcuts.ts';
 import { ReaderText } from './reader-text.tsx';
 import { categoryName, feedOf, SourceMark } from './source-mark.tsx';
 
@@ -170,6 +171,7 @@ function ArticleHead({ article, view }: { article: ReaderArticle; view: View }) 
 
 function Reader({ article }: { article: ReaderArticle }) {
   const view = usePlayerView(article.id);
+  useReaderShortcuts();
   const highlighted = view.current && (view.status !== 'idle' || view.started);
   return (
     <article className="relative rounded-t-[5px] border border-b-0 border-line bg-surface">

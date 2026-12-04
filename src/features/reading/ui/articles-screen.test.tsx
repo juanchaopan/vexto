@@ -331,9 +331,30 @@ describe('playing from the list', () => {
     usePlayerStore.setState({ queue: ['article-1', 'article-2'], queueIndex: 0 });
     await openList();
 
-    await userEvent.click(await screen.findByText('First sentence of article 2.'));
+    const card = (await screen.findByText('First sentence of article 2.')).closest(
+      'article',
+    ) as HTMLElement;
+    expect(card.className).toContain('cursor-pointer');
+    await userEvent.click(within(card).getByText('First sentence of article 2.'));
 
     expect(router.push).toHaveBeenCalledWith('/articles/article-2');
     expect(usePlayerStore.getState().queue).toBeNull();
+  });
+
+  it('opens a card or starts continuous playback from the keyboard', async () => {
+    answer(() => batch({ items: items(1, 2) }), ['article-1', 'article-2']);
+    await openList();
+
+    const title = await screen.findByRole('button', { name: 'Article title 1' });
+    title.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(router.push).toHaveBeenCalledWith('/articles/article-1');
+
+    router.push.mockClear();
+    const play = screen.getByRole('button', { name: 'Play Article title 2' });
+    play.focus();
+    await userEvent.keyboard(' ');
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith('/articles/article-2'));
+    expect(usePlayerStore.getState().queue).toEqual(['article-2']);
   });
 });

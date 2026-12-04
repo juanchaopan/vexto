@@ -626,3 +626,304 @@ describe('looking words up', () => {
     expect(screen.getByRole('button', { name: 'Select words for lookup' })).toBeDisabled();
   });
 });
+
+function fiveSentenceArticle(id = 'a') {
+  return readerArticle(id, {
+    durationMs: 12_000,
+    sentences: [
+      { index: 0, paragraphIndex: 0, text: 'First sentence.', startMs: 0, endMs: 2_000 },
+      { index: 1, paragraphIndex: 0, text: 'Second sentence.', startMs: 2_000, endMs: 4_000 },
+      { index: 2, paragraphIndex: 0, text: 'Third sentence.', startMs: 4_000, endMs: 6_000 },
+      { index: 3, paragraphIndex: 1, text: 'Fourth sentence.', startMs: 6_000, endMs: 8_000 },
+      { index: 4, paragraphIndex: 1, text: 'Fifth sentence.', startMs: 8_000, endMs: 11_000 },
+    ],
+  });
+}
+
+describe('keyboard shortcuts', () => {
+  it('toggles play, pause, resume and Tap to continue with Space when focus is on the page', async () => {
+    await openReader();
+
+    await userEvent.keyboard(' ');
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    expect(row(0)).toHaveAttribute('data-active');
+
+    act(() => audio.moveTo(2.5));
+    expect(usePlayerStore.getState().sentence).toBe(1);
+
+    // Holding Space repeats keydown: prevent scroll without toggling again.
+    const repeated = new KeyboardEvent('keydown', {
+      key: ' ',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      document.body.dispatchEvent(repeated);
+    });
+    expect(repeated.defaultPrevented).toBe(true);
+    expect(usePlayerStore.getState().status).toBe('playing');
+
+    await userEvent.keyboard(' ');
+    expect(usePlayerStore.getState()).toMatchObject({ status: 'paused', sentence: 1 });
+    expect(audio.paused).toBe(true);
+
+    await userEvent.keyboard(' ');
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    expect(audio.currentTime).toBe(2.3);
+
+    // Pressing Space while blocked resumes from the current sentence.
+    act(() => usePlayerStore.setState({ status: 'blocked', sentence: 1, started: true }));
+    await userEvent.keyboard(' ');
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    expect(audio.currentTime).toBe(2.3);
+  });
+
+  it('pauses at the current sentence on Space after mouse-clicking an earlier sentence button', async () => {
+    answer({ article: (id) => json(200, { data: fiveSentenceArticle(id) }) });
+    await openReader();
+
+    const sentence2 = screen.getByRole('button', { name: 'Play from sentence 2' });
+    await userEvent.click(sentence2);
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    expect(document.activeElement).not.toBe(sentence2);
+
+    act(() => audio.moveTo(6.5));
+    expect(usePlayerStore.getState().sentence).toBe(3);
+
+    await userEvent.keyboard(' ');
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'paused',
+      sentence: 3,
+      started: true,
+    });
+    expect(audio.paused).toBe(true);
+    expect(row(3)).toHaveAttribute('data-active');
+  });
+
+  it('keeps Enter on a sentence button for that sentence while Space toggles whole-article playback', async () => {
+    answer({ article: (id) => json(200, { data: fiveSentenceArticle(id) }) });
+    await openReader();
+
+    const sentence3 = screen.getByRole('button', { name: 'Play from sentence 3' });
+    sentence3.focus();
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    expect(usePlayerStore.getState().sentence).toBe(2);
+    expect(document.activeElement).toBe(sentence3);
+
+    // Playback advances to sentence 5 while keyboard focus remains on sentence 3.
+    act(() => audio.moveTo(9));
+    expect(usePlayerStore.getState().sentence).toBe(4);
+    expect(document.activeElement).toBe(sentence3);
+
+    // Space pauses whole-article playback at sentence 5 instead of restarting sentence 3.
+    await userEvent.keyboard(' ');
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'paused',
+      sentence: 4,
+      started: true,
+    });
+    expect(audio.paused).toBe(true);
+    expect(document.activeElement).toBe(sentence3);
+
+    // Pressing Space again resumes from sentence 5.
+    await userEvent.keyboard(' ');
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    expect(usePlayerStore.getState().sentence).toBe(4);
+    expect(audio.currentTime).toBe(8);
+
+    // Enter still activates sentence 3 directly.
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(usePlayerStore.getState().sentence).toBe(2));
+    expect(audio.currentTime).toBe(4);
+  });
+
+  it('lets Space activate non-sentence buttons natively and toggles playback from the progress slider', async () => {
+    await openReader();
+
+    const speedButton = screen.getByRole('button', { name: 'Playback speed, 1×' });
+    speedButton.focus();
+    await userEvent.keyboard(' ');
+    expect(screen.getByRole('dialog', { name: 'Playback speed' })).toBeVisible();
+    expect(usePlayerStore.getState().status).toBe('idle');
+    await userEvent.keyboard('{Escape}');
+
+    const backButton = screen.getByRole('button', { name: 'Articles' });
+    backButton.focus();
+    await userEvent.keyboard(' ');
+    expect(router.replace).toHaveBeenCalledWith('/');
+    expect(usePlayerStore.getState().status).toBe('idle');
+
+    const slider = within(player()).getByRole('slider', { name: 'Article progress' });
+    slider.focus();
+    await userEvent.keyboard(' ');
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+
+    await userEvent.keyboard(' ');
+    expect(usePlayerStore.getState().status).toBe('paused');
+  });
+
+  it('steps sentences with ArrowUp and ArrowDown, including on the slider while keeping ArrowLeft and ArrowRight native', async () => {
+    await openReader();
+
+    // At sentence 1 while unplayed, ArrowUp is a no-op.
+    await userEvent.keyboard('{ArrowUp}');
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'idle',
+      started: false,
+      sentence: 0,
+    });
+    expect(row(0)).not.toHaveAttribute('data-active');
+
+    // ArrowDown highlights sentence 2 without auto-playing.
+    await userEvent.keyboard('{ArrowDown}');
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'paused',
+      started: true,
+      sentence: 1,
+    });
+    expect(audio.paused).toBe(true);
+    expect(row(1)).toHaveAttribute('data-active');
+
+    // While playing, ArrowDown and ArrowUp continue playback from the target sentence.
+    await userEvent.keyboard(' ');
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    await userEvent.keyboard('{ArrowDown}');
+    expect(usePlayerStore.getState()).toMatchObject({ status: 'playing', sentence: 2 });
+    expect(audio.currentTime).toBe(4.8);
+
+    // At the last sentence without a queue, ArrowDown is a no-op.
+    await userEvent.keyboard('{ArrowDown}');
+    expect(usePlayerStore.getState()).toMatchObject({ status: 'playing', sentence: 2 });
+
+    await userEvent.keyboard('{ArrowUp}');
+    expect(usePlayerStore.getState()).toMatchObject({ status: 'playing', sentence: 1 });
+    expect(audio.currentTime).toBe(2.3);
+
+    // On the progress slider, ArrowDown/ArrowUp step visually and ArrowRight/ArrowLeft adjust natively.
+    await userEvent.keyboard(' ');
+    expect(usePlayerStore.getState().status).toBe('paused');
+    const slider = within(player()).getByRole('slider', { name: 'Article progress' });
+    slider.focus();
+    await userEvent.keyboard('{ArrowDown}');
+    expect(usePlayerStore.getState().sentence).toBe(2);
+    await userEvent.keyboard('{ArrowUp}');
+    expect(usePlayerStore.getState().sentence).toBe(1);
+    await userEvent.keyboard('{ArrowRight}');
+    expect(usePlayerStore.getState().sentence).toBe(2);
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(usePlayerStore.getState().sentence).toBe(1);
+
+    // With a queue, ArrowDown past the last sentence advances to the next article.
+    act(() => usePlayerStore.setState({ queue: ['a', 'b'], queueIndex: 0 }));
+    await userEvent.keyboard('{ArrowDown}');
+    expect(usePlayerStore.getState().sentence).toBe(2);
+    await userEvent.keyboard('{ArrowDown}');
+    expect(router.push).toHaveBeenCalledWith('/');
+    await waitFor(() => expect(router.push).toHaveBeenLastCalledWith('/articles/b'), {
+      timeout: 2_000,
+    });
+  });
+
+  it('suppresses shortcuts when an overlay is open, a modifier is held, or a text input has focus', async () => {
+    await openReader();
+
+    const assertSuppressed = async () => {
+      await userEvent.keyboard(' ');
+      await userEvent.keyboard('{ArrowDown}');
+      await userEvent.keyboard('{ArrowUp}');
+      expect(usePlayerStore.getState()).toMatchObject({
+        status: 'idle',
+        started: false,
+        sentence: 0,
+      });
+    };
+
+    // Speed popover open: focus enters the popover and reader shortcuts stay suppressed.
+    await userEvent.click(screen.getByRole('button', { name: 'Playback speed, 1×' }));
+    const speedDialog = screen.getByRole('dialog', { name: 'Playback speed' });
+    expect(speedDialog).toBeVisible();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(speedDialog).getByRole('radio', { name: '1×' })),
+    );
+    await userEvent.keyboard(' ');
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'idle',
+      started: false,
+      sentence: 0,
+    });
+    // Move focus off the radio group so ArrowDown/ArrowUp do not select a speed and close it.
+    within(speedDialog).getByRole('button', { name: 'Close speed' }).focus();
+    await userEvent.keyboard('{ArrowDown}');
+    await userEvent.keyboard('{ArrowUp}');
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'idle',
+      started: false,
+      sentence: 0,
+    });
+    await userEvent.keyboard('{Escape}');
+
+    // Select words popover, Account menu, and lookup floating card overlays.
+    const overlays = [
+      () => {
+        const panel = document.createElement('section');
+        panel.setAttribute('role', 'dialog');
+        panel.setAttribute('aria-label', 'Select words');
+        return panel;
+      },
+      () => {
+        const menu = document.createElement('section');
+        menu.setAttribute('role', 'dialog');
+        menu.setAttribute('aria-label', 'Account');
+        return menu;
+      },
+      () => {
+        const layer = document.createElement('div');
+        layer.setAttribute('data-lookup-layer', '0');
+        return layer;
+      },
+    ];
+    for (const makeOverlay of overlays) {
+      const node = makeOverlay();
+      document.body.append(node);
+      try {
+        await assertSuppressed();
+      } finally {
+        node.remove();
+      }
+    }
+
+    // Modifier keys suppress Space, ArrowDown and ArrowUp.
+    for (const init of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      for (const key of [' ', 'ArrowDown', 'ArrowUp']) {
+        const event = new KeyboardEvent('keydown', {
+          key,
+          ...init,
+          bubbles: true,
+          cancelable: true,
+        });
+        act(() => {
+          document.body.dispatchEvent(event);
+        });
+        expect(event.defaultPrevented).toBe(false);
+      }
+    }
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'idle',
+      started: false,
+      sentence: 0,
+    });
+
+    // Focused text input suppresses Space, ArrowDown and ArrowUp.
+    const input = document.createElement('input');
+    input.type = 'text';
+    document.body.append(input);
+    try {
+      input.focus();
+      await assertSuppressed();
+    } finally {
+      input.remove();
+    }
+  });
+});

@@ -97,12 +97,14 @@ function usePlace(
 export function Popover({ anchor, label, width, onClose, className = '', children }: PopoverProps) {
   const panel = useRef<HTMLElement>(null);
   const place = usePlace(anchor, panel, width);
+  const focused = useRef(false);
 
   useEffect(() => {
-    if (panel.current) {
+    if (place && !focused.current && panel.current) {
+      focused.current = true;
       firstControl(panel.current)?.focus();
     }
-  }, []);
+  }, [place]);
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
