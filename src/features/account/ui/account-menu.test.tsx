@@ -115,4 +115,43 @@ describe('AccountMenu', () => {
       document.removeEventListener('keydown', onKeyDown);
     }
   });
+
+  it('ignores modified keys and yields keyboard control to an open modal dialog', async () => {
+    renderMenu();
+    await userEvent.click(avatar());
+    const terms = screen.getByRole('button', { name: 'Terms' });
+    expect(document.activeElement).toBe(terms);
+
+    for (const init of [
+      { key: 'ArrowDown', altKey: true },
+      { key: 'End', ctrlKey: true },
+    ]) {
+      const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true });
+      terms.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(terms);
+    }
+
+    const dialog = document.createElement('dialog');
+    const modalButton = document.createElement('button');
+    modalButton.type = 'button';
+    modalButton.textContent = 'Confirm';
+    dialog.append(modalButton);
+    document.body.append(dialog);
+    try {
+      dialog.showModal();
+      modalButton.focus();
+
+      for (const key of ['ArrowDown', 'Tab', 'Escape']) {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        modalButton.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+      }
+      expect(document.activeElement).toBe(modalButton);
+      expect(menu()).not.toBeNull();
+    } finally {
+      dialog.close();
+      dialog.remove();
+    }
+  });
 });

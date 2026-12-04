@@ -113,6 +113,44 @@ describe('FilterControl', () => {
     await userEvent.keyboard('{Shift>}{Tab}{/Shift}');
     expect(document.activeElement).toBe(applyButton);
   });
+
+  it('yields Escape and Tab to an open modal dialog above the popover', async () => {
+    render(<Filter onApply={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Filter Source' }));
+    expect(panel()).not.toBeNull();
+
+    const dialog = document.createElement('dialog');
+    const modalButton = document.createElement('button');
+    modalButton.type = 'button';
+    modalButton.textContent = 'Modal cancel';
+    dialog.append(modalButton);
+    document.body.append(dialog);
+    try {
+      dialog.showModal();
+      modalButton.focus();
+
+      const tabEvent = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        bubbles: true,
+        cancelable: true,
+      });
+      modalButton.dispatchEvent(tabEvent);
+      expect(tabEvent.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(modalButton);
+
+      const escapeEvent = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      modalButton.dispatchEvent(escapeEvent);
+      expect(escapeEvent.defaultPrevented).toBe(false);
+      expect(panel()).not.toBeNull();
+    } finally {
+      dialog.close();
+      dialog.remove();
+    }
+  });
 });
 
 const fields = [

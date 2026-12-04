@@ -4,9 +4,11 @@ import {
   blurOnPointerClick,
   focusableElements,
   hasModifier,
+  hasOpenModal,
   hasOpenModalOrPopover,
   hasOpenOverlay,
   isInteractiveTarget,
+  isRangeInput,
   isTextEditableTarget,
   trapTabKey,
 } from './keyboard.ts';
@@ -82,25 +84,45 @@ describe('isInteractiveTarget', () => {
   });
 });
 
-describe('hasOpenModalOrPopover and hasOpenOverlay', () => {
-  it('detects open dialogs, popovers and lookup layers separately', () => {
+describe('isRangeInput', () => {
+  it('matches only <input type="range">', () => {
+    const { document } = dom(`
+      <input id="range" type="range" />
+      <input id="text" type="text" />
+      <button id="button">Go</button>
+    `);
+
+    expect(isRangeInput(null)).toBe(false);
+    expect(isRangeInput(document.getElementById('range'))).toBe(true);
+    expect(isRangeInput(document.getElementById('text'))).toBe(false);
+    expect(isRangeInput(document.getElementById('button'))).toBe(false);
+  });
+});
+
+describe('hasOpenModal, hasOpenModalOrPopover and hasOpenOverlay', () => {
+  it('detects open modal dialogs, popovers and lookup layers separately', () => {
     const empty = dom('<p>Plain</p>').document;
+    expect(hasOpenModal(empty)).toBe(false);
     expect(hasOpenModalOrPopover(empty)).toBe(false);
     expect(hasOpenOverlay(empty)).toBe(false);
 
     const closedDialog = dom('<dialog></dialog>').document;
+    expect(hasOpenModal(closedDialog)).toBe(false);
     expect(hasOpenModalOrPopover(closedDialog)).toBe(false);
     expect(hasOpenOverlay(closedDialog)).toBe(false);
 
     const openDialog = dom('<dialog open></dialog>').document;
+    expect(hasOpenModal(openDialog)).toBe(true);
     expect(hasOpenModalOrPopover(openDialog)).toBe(true);
     expect(hasOpenOverlay(openDialog)).toBe(true);
 
     const popover = dom('<section role="dialog"></section>').document;
+    expect(hasOpenModal(popover)).toBe(false);
     expect(hasOpenModalOrPopover(popover)).toBe(true);
     expect(hasOpenOverlay(popover)).toBe(true);
 
     const lookup = dom('<section data-lookup-layer="true"></section>').document;
+    expect(hasOpenModal(lookup)).toBe(false);
     expect(hasOpenModalOrPopover(lookup)).toBe(false);
     expect(hasOpenOverlay(lookup)).toBe(true);
   });

@@ -37,17 +37,6 @@
     -webkit-text-size-adjust: 100%;
   }
 
-  :focus-visible {
-    outline: 2px solid var(--color-focus);
-    outline-offset: 2px;
-    box-shadow: 0 0 0 2px var(--color-surface);
-  }
-
-  [data-inset-focus]:focus-visible {
-    outline-offset: -2px;
-    box-shadow: none;
-  }
-
   button:not(:disabled),
   a[href],
   select:not(:disabled),
@@ -64,6 +53,22 @@
   textarea {
     font-size: 16px;
   }
+}
+
+/* Unlayered so the double-ring focus halo wins over @layer utilities box-shadow classes. */
+:focus-visible:not([data-focus-ring='none']) {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--color-surface);
+}
+
+[data-focus-ring='none']:focus-visible {
+  outline: none;
+}
+
+[data-inset-focus]:focus-visible {
+  outline-offset: -2px;
+  box-shadow: none;
 }
 
 @keyframes record-pulse {

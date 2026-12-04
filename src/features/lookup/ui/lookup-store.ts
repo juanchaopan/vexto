@@ -85,10 +85,19 @@ function changeLayer(key: number, change: (layer: Layer) => Partial<Layer>) {
 }
 
 function removeLayer(key: number) {
-  useLookupStore.setState((state) => {
-    const layers = state.layers.filter((layer) => layer.key !== key);
-    return { layers, returnFocusTo: layers.length > 0 ? state.returnFocusTo : null };
-  });
+  const { layers, returnFocusTo } = useLookupStore.getState();
+  const remaining = layers.filter((layer) => layer.key !== key);
+  if (remaining.length === layers.length) {
+    return;
+  }
+  if (remaining.length > 0) {
+    useLookupStore.setState({ layers: remaining });
+    return;
+  }
+  useLookupStore.setState({ layers: [], returnFocusTo: null });
+  if (returnFocusTo?.isConnected) {
+    returnFocusTo.focus();
+  }
 }
 
 function client(): QueryClient {
@@ -128,23 +137,24 @@ async function fetchExplanation(layer: Layer) {
  * Explains the target: in a layer on top of the explanation it was chosen in when `nested`,
  * otherwise in place of every explanation on screen. Opening a new root stack records
  * `options.returnFocusTo`; opening a nested layer preserves the root stack's return target.
+ * Returns whether a layer was opened (false when the selection is invalid or too long).
  */
-export function lookUp(target: LookupTarget, nested = false, options?: LookUpOptions): void {
+export function lookUp(target: LookupTarget, nested = false, options?: LookUpOptions): boolean {
   if (!isRangeOf(target.contextText, target.selection)) {
-    return;
+    return false;
   }
   const extent = selectionExtent(target.contextText, target.selection);
   if (!extent) {
-    return;
+    return false;
   }
   const title = target.contextText.slice(extent.start, extent.end);
   const problem = selectionProblem(title);
   if (problem === 'too-long') {
     showToast(TOO_LONG);
-    return;
+    return false;
   }
   if (problem) {
-    return;
+    return false;
   }
   lastKey += 1;
   const layer: Layer = {
@@ -167,6 +177,7 @@ export function lookUp(target: LookupTarget, nested = false, options?: LookUpOpt
     };
   });
   void fetchExplanation(layer);
+  return true;
 }
 
 function layerOf(key: number): Layer | undefined {

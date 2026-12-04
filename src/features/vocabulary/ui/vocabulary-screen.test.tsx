@@ -550,6 +550,19 @@ describe('keyboard and pointer interactions', () => {
     expect(all).toHaveAttribute('aria-selected', 'true');
     expect(useVocabularyStore.getState().query.state).toBe('all');
     await waitFor(() => expect(lists(sent).at(-1)?.params.get('state')).toBeNull());
+
+    // Pressing Home while already on All or End while already on Archived does not refetch.
+    const countOnAll = lists(sent).length;
+    await userEvent.keyboard('{Home}');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(lists(sent)).toHaveLength(countOnAll);
+
+    await userEvent.keyboard('{End}');
+    await waitFor(() => expect(lists(sent).at(-1)?.params.get('state')).toBe('archived'));
+    const countOnArchived = lists(sent).length;
+    await userEvent.keyboard('{End}');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(lists(sent)).toHaveLength(countOnArchived);
   });
 
   it('gives cards a pointer cursor and opens Delete word? on Delete or Backspace from a focused title', async () => {

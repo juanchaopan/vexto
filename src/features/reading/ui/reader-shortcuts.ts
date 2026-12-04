@@ -11,13 +11,10 @@ import {
   hasModifier,
   hasOpenOverlay,
   isInteractiveTarget,
+  isRangeInput,
   isTextEditableTarget,
 } from '../../../lib/ui/keyboard.ts';
 import { stepSentence, toggle } from './player.ts';
-
-function isRangeInput(target: EventTarget | null): boolean {
-  return target instanceof HTMLInputElement && target.type === 'range';
-}
 
 function isSentencePlayButton(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest('[data-sentence-play]') !== null;
@@ -59,7 +56,7 @@ function handleReaderKeyDown(event: KeyboardEvent): void {
     return;
   }
   event.preventDefault();
-  stepSentence(event.key === 'ArrowUp' ? -1 : 1);
+  stepSentence(event.key === 'ArrowUp' ? -1 : 1, { allowAdvance: !event.repeat });
 }
 
 /** Registers reader keyboard shortcuts on document for as long as the reader is mounted. */

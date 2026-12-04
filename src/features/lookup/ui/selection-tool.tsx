@@ -87,11 +87,16 @@ function Tool({ request }: { request: SelectionToolRequest }) {
   const lookUpChosen = () => {
     const first = words[from];
     const last = words[to];
+    if (!first || !last) {
+      close(true);
+      return;
+    }
     closeSelectionTool();
-    if (first && last) {
-      lookUp(choices[choice].target(first.start, last.end), nested, {
-        returnFocusTo: nested ? undefined : request.anchor,
-      });
+    const opened = lookUp(choices[choice].target(first.start, last.end), nested, {
+      returnFocusTo: nested ? undefined : request.anchor,
+    });
+    if (!opened && request.anchor.isConnected) {
+      request.anchor.focus();
     }
   };
 

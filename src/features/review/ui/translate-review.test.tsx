@@ -299,4 +299,29 @@ describe('the Translate review', () => {
     expect(screen.getByText('2 / 2')).toBeVisible();
     expect(submits(sent)).toHaveLength(0);
   });
+
+  it('does not let a synchronous digit key overwrite the option after Enter starts submitting', async () => {
+    const pending = deferredResponse();
+    const sent = await openTranslate(submitRoute(() => pending.promise));
+
+    await userEvent.keyboard('1');
+    expect(option('持久的；持续很久的')).toHaveAttribute('aria-pressed', 'true');
+
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }),
+      );
+    });
+
+    await waitFor(() => expect(submits(sent)).toHaveLength(1));
+    expect(submits(sent)[0].body).toMatchObject({ answer: { optionId: 'option-1' } });
+    expect(option('持久的；持续很久的')).toHaveAttribute('aria-pressed', 'true');
+    expect(option(MEANING)).toHaveAttribute('aria-pressed', 'false');
+
+    pending.resolve(resultAnswer({ result: 'incorrect', answer: MEANING, round: 2 }));
+    expect(await screen.findByText(`${MEANING} · Try again in 10 mins`)).toBeVisible();
+  });
 });

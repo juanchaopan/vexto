@@ -20,6 +20,7 @@ import { useBottomBarHeight } from '../../../lib/ui/bottom-bar.ts';
 import {
   hasModifier,
   hasOpenModalOrPopover,
+  isRangeInput,
   isTextEditableTarget,
 } from '../../../lib/ui/keyboard.ts';
 import { onSavedWord, provideLookup, useWordSaver } from '../../../lib/ui/lookup-bridge.ts';
@@ -61,19 +62,18 @@ function arrowDelta(key: string): -1 | 1 | null {
 }
 
 function stepTopExample(top: Layer, delta: -1 | 1, event: KeyboardEvent): void {
-  if (
-    isTextEditableTarget(event.target) ||
-    top.status !== 'ready' ||
-    !top.result ||
-    top.result.examples.length <= 1
-  ) {
+  if (isTextEditableTarget(event.target) || isRangeInput(event.target)) {
+    return;
+  }
+  const examples = top.status === 'ready' ? top.result?.examples : undefined;
+  if (!examples || examples.length <= 1) {
     return;
   }
   event.preventDefault();
   const next = top.exampleIndex + delta;
-  if (next >= 0 && next < top.result.examples.length) {
+  if (next >= 0 && next < examples.length) {
     showExample(top.key, next);
-    showToast(`Example ${next + 1} of ${top.result.examples.length}`);
+    showToast(`Example ${next + 1} of ${examples.length}`);
   }
 }
 

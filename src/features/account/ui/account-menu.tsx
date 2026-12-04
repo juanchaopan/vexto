@@ -8,7 +8,12 @@
 import { useEffect, useId, useRef, type RefObject } from 'react';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
-import { focusableElements, trapTabKey } from '../../../lib/ui/keyboard.ts';
+import {
+  focusableElements,
+  hasModifier,
+  hasOpenModal,
+  trapTabKey,
+} from '../../../lib/ui/keyboard.ts';
 import { usePopover } from '../../../lib/ui/popover.tsx';
 
 export type AccountMenuProps = {
@@ -53,6 +58,9 @@ function handleMenuKeyDown(
   panel: HTMLElement | null,
   close: (returnFocus: boolean) => void,
 ): void {
+  if (hasOpenModal() || hasModifier(event)) {
+    return;
+  }
   if (event.key === 'Escape') {
     event.preventDefault();
     event.stopPropagation();

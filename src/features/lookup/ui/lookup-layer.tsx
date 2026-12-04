@@ -238,6 +238,7 @@ export function LookupLayer({ layer, depth, order, saver }: LookupLayerProps) {
     <section
       ref={sectionRef}
       data-lookup-layer
+      data-focus-ring="none"
       aria-label={`Explanation of ${layer.result?.lemma ?? layer.title}`}
       inert={back}
       tabIndex={back ? undefined : -1}

@@ -10,6 +10,7 @@ const INTERACTIVE_SELECTOR =
 const FOCUSABLE_SELECTOR =
   'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
+const MODAL_SELECTOR = 'dialog[open]';
 const MODAL_OR_POPOVER_SELECTOR = 'dialog[open], [role="dialog"]';
 const OVERLAY_SELECTOR = 'dialog[open], [role="dialog"], [data-lookup-layer]';
 
@@ -54,6 +55,16 @@ export function isTextEditableTarget(target: EventTarget | null): boolean {
   return isEditableContent(element);
 }
 
+/** Whether an event target is a range slider (`<input type="range">`). */
+export function isRangeInput(target: EventTarget | null): boolean {
+  const element = asElement(target);
+  return (
+    element !== null &&
+    element.tagName.toUpperCase() === 'INPUT' &&
+    ((element as HTMLInputElement).type || '').toLowerCase() === 'range'
+  );
+}
+
 /** Whether an event target sits inside a natively interactive or focusable control. */
 export function isInteractiveTarget(target: EventTarget | null): boolean {
   const element = asElement(target);
@@ -67,6 +78,11 @@ export function isInteractiveTarget(target: EventTarget | null): boolean {
 function matchesAny(selector: string, root?: ParentNode): boolean {
   const scope = root ?? (typeof document === 'undefined' ? null : document);
   return scope !== null && scope.querySelector(selector) !== null;
+}
+
+/** Whether an open modal dialog is currently mounted. */
+export function hasOpenModal(root?: ParentNode): boolean {
+  return matchesAny(MODAL_SELECTOR, root);
 }
 
 /** Whether an open modal dialog or popover is currently mounted. */

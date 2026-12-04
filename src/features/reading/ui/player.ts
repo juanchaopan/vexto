@@ -83,6 +83,7 @@ let address: { articleId: string; url: string; expiresAt: number } | null = null
 let frame = 0;
 let playToken = 0;
 let pendingStep: ReturnType<typeof setTimeout> | undefined;
+let loadingFromUnplayed = false;
 
 const state = () => usePlayerStore.getState();
 const set = usePlayerStore.setState;
@@ -146,6 +147,7 @@ function follow() {
 }
 
 function halt() {
+  loadingFromUnplayed = false;
   stopFrames();
   audio?.pause();
 }
@@ -177,13 +179,22 @@ export function preparePlayback(): void {
   }
 }
 
-async function ensureAddress(articleId: string, target: PlayerAudio, queryClient: QueryClient) {
+async function ensureAddress(
+  articleId: string,
+  token: number,
+  target: PlayerAudio,
+  queryClient: QueryClient,
+): Promise<boolean> {
   if (address?.articleId === articleId && address.expiresAt - ADDRESS_MARGIN_MS > Date.now()) {
-    return;
+    return stillLoading(articleId, token);
   }
   const fresh = await fetchPlaybackAddress(queryClient, articleId);
+  if (!stillLoading(articleId, token)) {
+    return false;
+  }
   address = { articleId, url: fresh.url, expiresAt: Date.parse(fresh.expiresAt) };
   target.src = fresh.url;
+  return true;
 }
 
 /** The player stops where it is and says the article could not play. */
@@ -216,6 +227,7 @@ async function startAudio(
       return;
     }
     if (error instanceof DOMException && error.name === 'NotAllowedError') {
+      loadingFromUnplayed = false;
       set({ status: 'blocked' });
     } else {
       failed(error, retry, unplayed);
@@ -223,25 +235,30 @@ async function startAudio(
     return;
   }
   if (stillLoading(articleId, token)) {
+    loadingFromUnplayed = false;
     set({ status: 'playing' });
     runFrames();
   }
 }
 
 async function playFrom(index: number): Promise<void> {
-  const { article, speed, started } = state();
+  const { article, speed, started, status } = state();
   if (!article || !connection) {
     return;
   }
   const token = ++playToken;
   const retry = () => void playFrom(index);
-  const unplayed = !started;
+  const unplayed = status === 'loading' ? loadingFromUnplayed : !started;
+  loadingFromUnplayed = unplayed;
   cancelStep();
   takeAudioFocus(holder);
   set({ status: 'loading', sentence: index, started: true });
   const target = element();
   try {
-    await ensureAddress(article.id, target, connection.queryClient);
+    const ready = await ensureAddress(article.id, token, target, connection.queryClient);
+    if (!ready) {
+      return;
+    }
   } catch (error) {
     if (stillLoading(article.id, token)) {
       failed(error, retry, unplayed);
@@ -348,9 +365,16 @@ export function seek(index: number): void {
   }
 }
 
+function canAdvanceFrom(articleId: string, allowAdvance: boolean): boolean {
+  const { queue, queueIndex } = state();
+  return (
+    allowAdvance && queue !== null && pendingStep === undefined && queue[queueIndex] === articleId
+  );
+}
+
 /** Steps by one sentence following seek rules, or advances the queue past the last sentence. */
-export function stepSentence(delta: -1 | 1): boolean {
-  const { article, sentence, queue } = state();
+export function stepSentence(delta: -1 | 1, options?: { allowAdvance?: boolean }): boolean {
+  const { article, sentence } = state();
   if (!article || article.timings.length === 0) {
     return false;
   }
@@ -359,7 +383,7 @@ export function stepSentence(delta: -1 | 1): boolean {
     return false;
   }
   if (next >= article.timings.length) {
-    if (queue !== null) {
+    if (canAdvanceFrom(article.id, options?.allowAdvance ?? true)) {
       void advance();
       return true;
     }

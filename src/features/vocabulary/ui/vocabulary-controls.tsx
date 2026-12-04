@@ -131,6 +131,9 @@ function Tabs({
       return;
     }
     event.preventDefault();
+    if (nextIndex === index) {
+      return;
+    }
     tabRefs.current[nextIndex]?.focus();
     onChange(tabs[nextIndex].value);
   };

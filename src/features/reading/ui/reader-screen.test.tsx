@@ -9,7 +9,7 @@ import { userEvent } from 'vitest/browser';
 import { formatFullDateTime } from '../../../lib/format/time-text.ts';
 import { provideLookup } from '../../../lib/ui/lookup-bridge.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
-import { stepSentence, toggle } from './player.ts';
+import { open, stepSentence, toggle } from './player.ts';
 import { usePlayerStore } from './player-store.ts';
 import { ReaderScreen } from './reader-screen.tsx';
 import {
@@ -32,7 +32,7 @@ const fetchMock = vi.spyOn(window, 'fetch');
 
 type Answers = {
   article?: (id: string) => Response;
-  playback?: () => Response;
+  playback?: (articleId: string) => Response | Promise<Response>;
   visit?: () => Response;
 };
 
@@ -55,7 +55,8 @@ function answer(answers: Answers = {}) {
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
     requests.push({ method, path: url.pathname, body });
     if (url.pathname === '/api/media/playback') {
-      return answers.playback?.() ?? playbackAddress((body as { articleId: string }).articleId);
+      const articleId = (body as { articleId: string }).articleId;
+      return answers.playback?.(articleId) ?? playbackAddress(articleId);
     }
     if (/^\/api\/articles\/[^/]+\/visit$/.test(url.pathname)) {
       return (
@@ -426,6 +427,67 @@ describe('playing', () => {
 
     await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
     expect(audio.currentTime).toBe(2.3);
+  });
+
+  it('ignores a stale playback address for an earlier article after switching and playing another', async () => {
+    let resolveA: (response: Response) => void = () => undefined;
+    const pendingA = new Promise<Response>((resolve) => {
+      resolveA = resolve;
+    });
+    answer({
+      playback: (articleId) => (articleId === 'a' ? pendingA : playbackAddress(articleId)),
+    });
+    await openReader('a');
+    await userEvent.click(topButton('Play article'));
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('loading'));
+
+    act(() => open(readerArticle('b')));
+    await userEvent.click(topButton('Play article'));
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    expect(audio.src).toBe('https://audio.test/b.mp3');
+    expect(audio.paused).toBe(false);
+
+    await act(async () => {
+      resolveA(playbackAddress('a'));
+      await pendingA;
+    });
+    expect(audio.src).toBe('https://audio.test/b.mp3');
+    expect(audio.paused).toBe(false);
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'playing',
+      article: expect.objectContaining({ id: 'b' }),
+    });
+  });
+
+  it('stays unplayed at sentence 1 when switching sentences during initial load and the request fails', async () => {
+    let settlePlayback: (response: Response) => void = () => undefined;
+    const pendingPlayback = new Promise<Response>((resolve) => {
+      settlePlayback = resolve;
+    });
+    answer({ playback: () => pendingPlayback });
+    await openReader();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play from sentence 1' }));
+    await waitFor(() =>
+      expect(usePlayerStore.getState()).toMatchObject({ status: 'loading', sentence: 0 }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Play from sentence 3' }));
+    await waitFor(() =>
+      expect(usePlayerStore.getState()).toMatchObject({ status: 'loading', sentence: 2 }),
+    );
+
+    act(() => settlePlayback(json(503, errorBody('UNAVAILABLE', true))));
+
+    const notice = await screen.findByRole('status');
+    await waitFor(() => expect(notice).toHaveTextContent("Couldn't play this article.Retry"));
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'idle',
+      started: false,
+      sentence: 0,
+    });
+    expect(row(0)).not.toHaveAttribute('data-active');
+    expect(row(2)).not.toHaveAttribute('data-active');
+    expect(screen.getAllByRole('button', { name: 'Play article' })).toHaveLength(2);
   });
 });
 
@@ -824,6 +886,41 @@ describe('keyboard shortcuts', () => {
     await waitFor(() => expect(router.push).toHaveBeenLastCalledWith('/articles/b'), {
       timeout: 2_000,
     });
+  });
+
+  it('does not advance on repeated ArrowDown or double-advance on rapid ArrowDown at the last sentence', async () => {
+    await openReader('a');
+    act(() => usePlayerStore.setState({ queue: ['a', 'b', 'c'], queueIndex: 0, sentence: 2 }));
+
+    const repeated = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      document.body.dispatchEvent(repeated);
+    });
+    expect(repeated.defaultPrevented).toBe(true);
+    expect(usePlayerStore.getState().queueIndex).toBe(0);
+    expect(router.push).not.toHaveBeenCalled();
+
+    act(() => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+      );
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(usePlayerStore.getState().queueIndex).toBe(1);
+    expect(router.push).toHaveBeenCalledTimes(1);
+    expect(router.push).toHaveBeenCalledWith('/');
+    await waitFor(() => expect(router.push).toHaveBeenLastCalledWith('/articles/b'), {
+      timeout: 2_000,
+    });
+    expect(router.push).not.toHaveBeenCalledWith('/articles/c');
+    expect(usePlayerStore.getState().queueIndex).toBe(1);
   });
 
   it('suppresses shortcuts when an overlay is open, a modifier is held, or a text input has focus', async () => {

@@ -19,7 +19,7 @@ import {
 import { createPortal } from 'react-dom';
 import { Button } from './button.tsx';
 import { Icon } from './icon.tsx';
-import { focusableElements, trapTabKey } from './keyboard.ts';
+import { focusableElements, hasModifier, hasOpenModal, trapTabKey } from './keyboard.ts';
 
 const SCREEN_MARGIN = 12;
 const GAP = 6;
@@ -114,6 +114,9 @@ export function Popover({ anchor, label, width, onClose, className = '', childre
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (hasOpenModal() || hasModifier(event)) {
+        return;
+      }
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();

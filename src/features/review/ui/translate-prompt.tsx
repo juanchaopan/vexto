@@ -20,6 +20,7 @@ import type { TranslateOption, TranslateQuestion } from './review-api.ts';
 import {
   chooseOption,
   isLocked,
+  sessionOf,
   showExample,
   useSession,
   type ReviewSession,
@@ -69,6 +70,9 @@ function Options({ options }: { options: TranslateOption[] }) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isLocked(sessionOf('translate').getState())) {
+        return;
+      }
       const index = optionIndexForKey(event);
       const option = index === null ? undefined : options[index];
       if (option) {

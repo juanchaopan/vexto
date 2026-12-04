@@ -543,6 +543,45 @@ describe('the Select words helper', () => {
     expect(screen.queryByRole('dialog', { name: 'Select words' })).toBeNull();
     expect(document.activeElement).not.toBe(trigger);
   });
+
+  it('restores focus to Select words for lookup when submission is rejected client-side or server-side', async () => {
+    renderHost(
+      <button type="button" aria-label="Select words for lookup">
+        Select
+      </button>,
+    );
+    const trigger = screen.getByRole('button', { name: 'Select words for lookup' });
+
+    // Client-side rejection: more than 8 words selected.
+    act(() => currentLookup()?.openSelectionTool(articleSelectionRequest(trigger)));
+    const clientDialog = screen.getByRole('dialog', { name: 'Select words' });
+    await userEvent.selectOptions(
+      within(clientDialog).getByRole('combobox', { name: 'Sentence' }),
+      '1',
+    );
+    await userEvent.selectOptions(
+      within(clientDialog).getByRole('combobox', { name: 'From' }),
+      '0',
+    );
+    await userEvent.selectOptions(within(clientDialog).getByRole('combobox', { name: 'To' }), '9');
+    await userEvent.click(within(clientDialog).getByRole('button', { name: 'Look up' }));
+
+    expect(await screen.findByText('Select up to 8 words.')).toBeVisible();
+    noLayers();
+    expect(document.activeElement).toBe(trigger);
+
+    act(() => dismissToast());
+
+    // Server-side rejection: INVALID_INPUT removes the layer and restores focus.
+    answer('/api/lookups', () => json(422, errorBody('INVALID_INPUT')));
+    act(() => currentLookup()?.openSelectionTool(articleSelectionRequest(trigger)));
+    const serverDialog = screen.getByRole('dialog', { name: 'Select words' });
+    await userEvent.click(within(serverDialog).getByRole('button', { name: 'Look up' }));
+
+    expect(await screen.findByText('Select up to 8 words.')).toBeVisible();
+    noLayers();
+    expect(document.activeElement).toBe(trigger);
+  });
 });
 
 describe('focus flow and keyboard navigation', () => {
@@ -730,5 +769,34 @@ describe('focus flow and keyboard navigation', () => {
       dialog.close();
       dialog.remove();
     }
+  });
+
+  it('does not intercept ArrowRight or ArrowLeft when focus is on a range slider', async () => {
+    renderHost(
+      <input type="range" aria-label="Article progress" min={0} max={2} defaultValue={0} />,
+    );
+    lookUp();
+    const ready = await explained();
+    expect(within(ready).getByText('1 / 2')).toBeVisible();
+
+    const slider = screen.getByRole('slider', { name: 'Article progress' });
+    slider.focus();
+    const rightEvent = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      bubbles: true,
+      cancelable: true,
+    });
+    slider.dispatchEvent(rightEvent);
+    expect(rightEvent.defaultPrevented).toBe(false);
+    expect(within(ready).getByText('1 / 2')).toBeVisible();
+
+    const leftEvent = new KeyboardEvent('keydown', {
+      key: 'ArrowLeft',
+      bubbles: true,
+      cancelable: true,
+    });
+    slider.dispatchEvent(leftEvent);
+    expect(leftEvent.defaultPrevented).toBe(false);
+    expect(within(ready).getByText('1 / 2')).toBeVisible();
   });
 });
