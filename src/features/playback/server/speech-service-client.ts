@@ -79,18 +79,7 @@ async function sendRequest(
   }
 }
 
-function statusError(response: Response): SpeechServiceError {
-  return new SpeechServiceError(
-    'failed',
-    `http_${response.status}`,
-    `The speech service answered ${response.status}.`,
-  );
-}
-
 async function answerOf(response: Response, request: SpeechRequest): Promise<SpeechAnswer> {
-  if (!response.ok) {
-    throw statusError(response);
-  }
   const parsed = speechAnswerSchema.safeParse(await response.json().catch(() => null));
   if (!parsed.success || parsed.data.key !== request.key) {
     throw new SpeechServiceError(
@@ -105,39 +94,45 @@ async function answerOf(response: Response, request: SpeechRequest): Promise<Spe
 export function createSpeechServiceClient(settings: SpeechServiceSettings): SpeechServiceClient {
   const timeoutMs = settings.timeoutMs ?? SPEECH_SERVICE_TIMEOUT_MS;
   const send = settings.fetch ?? ((input, init) => globalThis.fetch(input, init));
+
+  async function request(
+    path: string,
+    init: { method: string; headers?: Record<string, string>; body?: string },
+  ): Promise<Response> {
+    const token = await tokenFor(settings.idToken);
+    const headers: Record<string, string> = {
+      ...init.headers,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
+    const response = await sendRequest(
+      send,
+      new URL(path, settings.serviceUrl),
+      { ...init, headers },
+      timeoutMs,
+    );
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new SpeechServiceError(
+        'failed',
+        `http_${response.status}`,
+        `The speech service answered ${response.status}.`,
+      );
+    }
+    return response;
+  }
+
   return {
     async warmUp() {
-      const token = await tokenFor(settings.idToken);
-      const response = await sendRequest(
-        send,
-        new URL('/health', settings.serviceUrl),
-        {
-          method: 'GET',
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        },
-        timeoutMs,
-      );
+      const response = await request('/health', { method: 'GET' });
       await response.body?.cancel().catch(() => undefined);
-      if (!response.ok) {
-        throw statusError(response);
-      }
     },
-    async synthesize(request) {
-      const token = await tokenFor(settings.idToken);
-      const response = await sendRequest(
-        send,
-        new URL('/synthesize', settings.serviceUrl),
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify(request),
-        },
-        timeoutMs,
-      );
-      return answerOf(response, request);
+    async synthesize(speechRequest) {
+      const response = await request('/synthesize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(speechRequest),
+      });
+      return answerOf(response, speechRequest);
     },
   };
 }

@@ -44,12 +44,10 @@ import {
 import { modelServices, runModelTask, type ModelServices } from './model-call.ts';
 
 export type LookupSpeechHooks = {
-  /** Registers background work to stay alive after the response is sent. */
-  schedule(task: () => Promise<void>): void;
-  /** Warms up the speech service in parallel with the lookup. */
-  warmUp(): Promise<void>;
-  /** Pre-synthesizes speech for the looked-up lemma in the background. */
-  preSynthesizeWord(text: string, ownerId: string): Promise<void>;
+  /** Starts warming up the speech service in parallel with the lookup. */
+  warmUp(): void;
+  /** Schedules background speech pre-synthesis for the looked-up lemma. */
+  preSynthesizeWord(text: string): void;
 };
 
 export type LookupDependencies = {
@@ -124,36 +122,13 @@ function lemmaOfResult(result: ApiResult): string | null {
   return typeof lemma === 'string' && lemma !== '' ? lemma : null;
 }
 
-function startWarmUp(speech: LookupSpeechHooks | undefined): void {
-  if (!speech) {
-    return;
-  }
-  const warmUpTask = speech.warmUp().catch(() => undefined);
-  speech.schedule(() => warmUpTask);
-}
-
-function scheduleLemmaPreSynthesis(
-  speech: LookupSpeechHooks | undefined,
-  result: ApiResult,
-  ownerId: string,
-): void {
-  if (!speech) {
-    return;
-  }
-  const lemma = lemmaOfResult(result);
-  if (!lemma) {
-    return;
-  }
-  speech.schedule(() => speech.preSynthesizeWord(lemma, ownerId).catch(() => undefined));
-}
-
 /** `POST /api/lookups` for the member. */
 export async function lookupResult(
   member: RequestMember,
   body: LookupRequest,
   { cards, model = modelServices, speech }: LookupDependencies,
 ): Promise<ApiResult> {
-  startWarmUp(speech);
+  speech?.warmUp();
   const { ownerId, requestId } = member;
   const database = getDatabase();
   const operation: Operation = {
@@ -164,7 +139,10 @@ export async function lookupResult(
   };
   const replayed = await findOperationResult(database, operation);
   if (replayed) {
-    scheduleLemmaPreSynthesis(speech, replayed, ownerId);
+    const lemma = lemmaOfResult(replayed);
+    if (lemma) {
+      speech?.preSynthesizeWord(lemma);
+    }
     return replayed;
   }
   const context = await lookupContextText(database, ownerId, body.context, cards);
@@ -182,7 +160,10 @@ export async function lookupResult(
   const result = await inTransaction((tx) =>
     runOperation(tx, { ...operation, requestId }, answerFrom(key, found, cards)),
   );
-  scheduleLemmaPreSynthesis(speech, result, ownerId);
+  const lemma = lemmaOfResult(result);
+  if (lemma) {
+    speech?.preSynthesizeWord(lemma);
+  }
   return result;
 }
 

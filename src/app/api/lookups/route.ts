@@ -13,9 +13,9 @@ export function POST(request: Request): Promise<Response> {
     lookupResult({ ownerId: member.id, requestId }, await readJsonBody(request, lookupRequest), {
       cards: cardSources,
       speech: {
-        schedule: (task) => after(task),
-        warmUp: () => warmUpSpeechService(),
-        preSynthesizeWord: (text, ownerId) => preSynthesizeWordSpeech({ text, ownerId }),
+        warmUp: () => after(warmUpSpeechService()),
+        preSynthesizeWord: (text) =>
+          after(() => preSynthesizeWordSpeech({ text, ownerId: member.id })),
       },
     }),
   );

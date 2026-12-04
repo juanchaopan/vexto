@@ -125,6 +125,17 @@ function mockPlayback(
   });
 }
 
+function mockWordPlayback(ttlMs = 10 * 60 * 1000) {
+  mockPlayback((_locator, n) =>
+    json(200, {
+      data: {
+        url: `https://audio.test/word-${n}.mp3`,
+        expiresAt: new Date(nowMs + ttlMs).toISOString(),
+      },
+    }),
+  );
+}
+
 beforeEach(() => {
   nowMs = Date.parse('2026-12-04T12:00:00.000Z');
   nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
@@ -143,15 +154,7 @@ afterEach(() => {
 
 describe('speech presigned URL cache', () => {
   it('reuses a cached URL on repeated plays within 5 minutes without refetching', async () => {
-    mockPlayback((_locator, n) =>
-      json(200, {
-        data: {
-          url: `https://audio.test/word-${n}.mp3`,
-          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
-          durationMs: 600,
-        },
-      }),
-    );
+    mockWordPlayback();
     renderHarness();
 
     await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
@@ -217,14 +220,7 @@ describe('speech presigned URL cache', () => {
   });
 
   it('refetches once the 5-minute client window elapses', async () => {
-    mockPlayback((_locator, n) =>
-      json(200, {
-        data: {
-          url: `https://audio.test/word-${n}.mp3`,
-          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
-        },
-      }),
-    );
+    mockWordPlayback();
     renderHarness();
 
     await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
@@ -242,14 +238,7 @@ describe('speech presigned URL cache', () => {
   });
 
   it('refetches when expiresAt enters the safety margin even before 5 minutes', async () => {
-    mockPlayback((_locator, n) =>
-      json(200, {
-        data: {
-          url: `https://audio.test/word-${n}.mp3`,
-          expiresAt: new Date(nowMs + 2 * 60 * 1000).toISOString(),
-        },
-      }),
-    );
+    mockWordPlayback(2 * 60 * 1000);
     renderHarness();
 
     await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
@@ -317,14 +306,7 @@ describe('speech presigned URL cache', () => {
   });
 
   it('evicts the cached URL when the audio element fires an error event and refetches on Retry', async () => {
-    mockPlayback((_locator, n) =>
-      json(200, {
-        data: {
-          url: `https://audio.test/word-${n}.mp3`,
-          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
-        },
-      }),
-    );
+    mockWordPlayback();
     renderHarness();
 
     await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
@@ -378,14 +360,7 @@ describe('speech presigned URL cache', () => {
   });
 
   it('stops playback and clears cached URLs on runSignOutCleanups even before queryClient.clear', async () => {
-    mockPlayback((_locator, n) =>
-      json(200, {
-        data: {
-          url: `https://audio.test/word-${n}.mp3`,
-          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
-        },
-      }),
-    );
+    mockWordPlayback();
     queryClient.setQueryData(['other-query'], 'kept');
     renderHarness();
 
@@ -412,14 +387,7 @@ describe('speech presigned URL cache', () => {
   });
 
   it('refetches after queryClient.clear and cleans up sign-out registration on unmount', async () => {
-    mockPlayback((_locator, n) =>
-      json(200, {
-        data: {
-          url: `https://audio.test/word-${n}.mp3`,
-          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
-        },
-      }),
-    );
+    mockWordPlayback();
     const rendered = renderHarness();
 
     await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
