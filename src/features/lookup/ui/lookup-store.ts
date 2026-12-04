@@ -1,8 +1,10 @@
-// The explanations on screen (.docs/design/screens.md, 查词): a stack of layers, the top one usable
-// and the ones below shifted aside. A lookup made from a screen's text replaces the stack; one
-// made inside an explanation's example opens a layer on top. Before anything is asked, the
-// selection grows to whole words and is checked against the limit: a longer one only says
-// `Select up to 8 words.` and opens nothing.
+// The explanations on screen (.docs/design/screens.md, 查词 and 焦点与键鼠操作): a stack of
+// layers, the top one usable and the ones below shifted aside. A lookup made from a screen's text
+// replaces the stack; one made inside an explanation's example opens a layer on top. The stack
+// also remembers the trigger that opened it (such as the Select words button) so closing the last
+// layer via Escape or Close can return focus there, while tapping text or clicking outside leaves
+// focus alone. Before anything is asked, the selection grows to whole words and is checked against
+// the limit: a longer one only says `Select up to 8 words.` and opens nothing.
 //
 // A layer appears at once while its explanation loads, then shows it, or the failure: offline
 // when the request got no response, otherwise `Couldn't explain this.`; Retry sends the same
@@ -52,7 +54,14 @@ export type Layer = {
   refreshing: string | null;
 };
 
-export const useLookupStore = create<{ layers: Layer[] }>(() => ({ layers: [] }));
+export type LookUpOptions = {
+  /** Element to return focus to when the root stack closes via Escape or its close button. */
+  returnFocusTo?: HTMLElement | null;
+};
+
+export const useLookupStore = create<{ layers: Layer[]; returnFocusTo: HTMLElement | null }>(
+  () => ({ layers: [], returnFocusTo: null }),
+);
 
 let queryClient: QueryClient | null = null;
 let lastKey = 0;
@@ -76,9 +85,10 @@ function changeLayer(key: number, change: (layer: Layer) => Partial<Layer>) {
 }
 
 function removeLayer(key: number) {
-  useLookupStore.setState((state) => ({
-    layers: state.layers.filter((layer) => layer.key !== key),
-  }));
+  useLookupStore.setState((state) => {
+    const layers = state.layers.filter((layer) => layer.key !== key);
+    return { layers, returnFocusTo: layers.length > 0 ? state.returnFocusTo : null };
+  });
 }
 
 function client(): QueryClient {
@@ -116,9 +126,10 @@ async function fetchExplanation(layer: Layer) {
 
 /**
  * Explains the target: in a layer on top of the explanation it was chosen in when `nested`,
- * otherwise in place of every explanation on screen.
+ * otherwise in place of every explanation on screen. Opening a new root stack records
+ * `options.returnFocusTo`; opening a nested layer preserves the root stack's return target.
  */
-export function lookUp(target: LookupTarget, nested = false): void {
+export function lookUp(target: LookupTarget, nested = false, options?: LookUpOptions): void {
   if (!isRangeOf(target.contextText, target.selection)) {
     return;
   }
@@ -148,7 +159,13 @@ export function lookUp(target: LookupTarget, nested = false): void {
     exampleIndex: 0,
     refreshing: null,
   };
-  useLookupStore.setState((state) => ({ layers: nested ? [...state.layers, layer] : [layer] }));
+  useLookupStore.setState((state) => {
+    const isNested = nested && state.layers.length > 0;
+    return {
+      layers: isNested ? [...state.layers, layer] : [layer],
+      returnFocusTo: isNested ? state.returnFocusTo : (options?.returnFocusTo ?? null),
+    };
+  });
   void fetchExplanation(layer);
 }
 
@@ -164,14 +181,29 @@ export function retryLookup(key: number): void {
   }
 }
 
-/** Closes the top explanation, giving the one below back its use. */
-export function closeTopLayer(): void {
-  useLookupStore.setState((state) => ({ layers: state.layers.slice(0, -1) }));
+/**
+ * Closes the top explanation, giving the one below back its use. When the last layer closes and
+ * `returnFocus` is true, focus returns to the stack's trigger if it is still connected.
+ */
+export function closeTopLayer(returnFocus = true): void {
+  const { layers, returnFocusTo } = useLookupStore.getState();
+  if (layers.length === 0) {
+    return;
+  }
+  const remaining = layers.slice(0, -1);
+  if (remaining.length > 0) {
+    useLookupStore.setState({ layers: remaining });
+    return;
+  }
+  useLookupStore.setState({ layers: [], returnFocusTo: null });
+  if (returnFocus && returnFocusTo?.isConnected) {
+    returnFocusTo.focus();
+  }
 }
 
 /** Closes every explanation, as leaving the screen does. */
 export function closeAllLayers(): void {
-  useLookupStore.setState({ layers: [] });
+  useLookupStore.setState({ layers: [], returnFocusTo: null });
 }
 
 export function showExample(key: number, index: number): void {
