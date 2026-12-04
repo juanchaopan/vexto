@@ -78,6 +78,8 @@ async function playAll() {
 test('13 an article before playing', async () => {
   await openArticle();
   await expect(player().getByText(`${lunar.title} · 1/10`)).toBeVisible();
+  await expect(player().getByRole('button', { name: 'Previous sentence' })).toBeDisabled();
+  await expect(player().getByRole('button', { name: 'Next sentence' })).toBeEnabled();
   await captureScreen(page, '13-reader');
 });
 
@@ -90,6 +92,8 @@ test('14 playing, the third sentence highlighted', async () => {
     page.getByRole('button', { name: 'Pause article at sentence 3', exact: true }),
   ).toBeVisible();
   await expect(player().getByText(`${lunar.title} · 3/10`)).toBeVisible();
+  await expect(player().getByRole('button', { name: 'Previous sentence' })).toBeEnabled();
+  await expect(player().getByRole('button', { name: 'Next sentence' })).toBeEnabled();
   await captureScreen(page, '14-reader-playing');
 });
 
@@ -108,6 +112,8 @@ test('15 paused on the fifth sentence', async () => {
     page.getByRole('button', { name: 'Resume from sentence 5', exact: true }),
   ).toBeVisible();
   await expect(player().getByText(`${lunar.title} · 5/10`)).toBeVisible();
+  await expect(player().getByRole('button', { name: 'Previous sentence' })).toBeEnabled();
+  await expect(player().getByRole('button', { name: 'Next sentence' })).toBeEnabled();
   await captureScreen(page, '15-reader-paused');
 });
 
@@ -131,6 +137,8 @@ test('17 a continuous play with the next-article button', async () => {
   await expect(
     page.getByRole('button', { name: 'Pause article at sentence 6', exact: true }),
   ).toBeVisible();
+  await expect(player().getByRole('button', { name: 'Previous sentence' })).toBeEnabled();
+  await expect(player().getByRole('button', { name: 'Next sentence' })).toBeEnabled();
   await expect(player().getByRole('button', { name: 'Next article' })).toBeVisible();
   await captureScreen(page, '17-reader-continuous');
 });
@@ -159,6 +167,8 @@ test('19 the browser refusing to go on by itself: Tap to continue', async () => 
   await player().getByRole('button', { name: 'Next article' }).click();
   await expect(page.getByRole('heading', { name: quieter.title, level: 1 })).toBeVisible();
   await expect(player().getByRole('button', { name: 'Tap to continue' })).toBeVisible();
+  await expect(player().getByRole('button', { name: 'Previous sentence' })).toHaveCount(0);
+  await expect(player().getByRole('button', { name: 'Next sentence' })).toHaveCount(0);
   await captureScreen(page, '19-reader-tap-to-continue');
   await refuseAutoplay(page, false);
 });

@@ -11,6 +11,7 @@ import { provideLookup } from '../../../lib/ui/lookup-bridge.ts';
 import { dragSelectWords, waitSelectionTurn } from '../../../lib/ui/testing.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import { open, stepSentence, toggle } from './player.ts';
+import { PlayerBar } from './player-bar.tsx';
 import { usePlayerStore } from './player-store.ts';
 import { ReaderScreen } from './reader-screen.tsx';
 import {
@@ -96,10 +97,22 @@ async function openReader(id = 'a') {
 }
 
 const player = () => screen.getByRole('region', { name: 'Article player' });
+const prevSentenceButton = () =>
+  within(player()).getByRole('button', { name: 'Previous sentence' });
+const nextSentenceButton = () => within(player()).getByRole('button', { name: 'Next sentence' });
 const row = (index: number) =>
   document.querySelector<HTMLElement>(`[data-sentence-row="${index}"]`) as HTMLElement;
 /** The play button of the article head; the player's own button comes after it. */
 const topButton = (name: string) => screen.getAllByRole('button', { name })[0];
+
+function expectPlayerMeta(title: string, progress: string) {
+  const titleNode = within(player()).getByText(title);
+  const countNode = within(player()).getByText(`· ${progress}`);
+  expect(titleNode).toBeVisible();
+  expect(countNode).toBeVisible();
+  expect(titleNode.parentElement).toBe(countNode.parentElement);
+  expect(titleNode.parentElement).toHaveTextContent(`${title} · ${progress}`);
+}
 
 async function play() {
   await userEvent.click(topButton('Play article'));
@@ -128,7 +141,11 @@ describe('the article', () => {
     expect(original).toHaveAttribute('target', '_blank');
     const collected = formatFullDateTime(new Date('2026-11-20T09:06:00.000Z'));
     expect(within(source).getByLabelText(`Collected ${collected}`)).toHaveTextContent(collected);
-    expect(within(player()).getByText('Lunar dust shields a · 1/3')).toBeVisible();
+    expectPlayerMeta('Lunar dust shields a', '1/3');
+    expect(prevSentenceButton()).toBeDisabled();
+    expect(prevSentenceButton().querySelector('[data-icon="chevron-left"]')).not.toBeNull();
+    expect(nextSentenceButton()).toBeEnabled();
+    expect(nextSentenceButton().querySelector('[data-icon="chevron-right"]')).not.toBeNull();
     expect(screen.getAllByRole('button', { name: 'Play article' })).toHaveLength(2);
     expect(row(0)).not.toHaveAttribute('data-active');
     await waitFor(() => expect(requests).toContainEqual(visitRequest));
@@ -160,7 +177,7 @@ describe('playing', () => {
     act(() => audio.moveTo(2.4));
     expect(row(1)).toHaveAttribute('data-active');
     expect(row(0)).not.toHaveAttribute('data-active');
-    expect(within(player()).getByText('Lunar dust shields a · 2/3')).toBeVisible();
+    expectPlayerMeta('Lunar dust shields a', '2/3');
 
     act(() => audio.moveTo(4.6));
     expect(row(1)).toHaveAttribute('data-active');
@@ -217,7 +234,7 @@ describe('playing', () => {
     });
     expect(row(0)).not.toHaveAttribute('data-active');
     expect(row(2)).not.toHaveAttribute('data-active');
-    expect(within(player()).getByText('Lunar dust shields a · 1/3')).toBeVisible();
+    expectPlayerMeta('Lunar dust shields a', '1/3');
     expect(screen.getAllByRole('button', { name: 'Play article' })).toHaveLength(2);
   });
 
@@ -236,7 +253,7 @@ describe('playing', () => {
       started: true,
     });
     expect(row(1)).toHaveAttribute('data-active');
-    expect(within(player()).getByText('Lunar dust shields a · 2/3')).toBeVisible();
+    expectPlayerMeta('Lunar dust shields a', '2/3');
     expect(screen.getAllByRole('button', { name: 'Resume article' })).toHaveLength(2);
     const resumeSentence = screen.getByRole('button', { name: 'Resume from sentence 2' });
     expect(resumeSentence.querySelector('[data-icon="play"]')).not.toBeNull();
@@ -323,6 +340,138 @@ describe('playing', () => {
     });
   });
 
+  it('steps sentences with player buttons across unplayed, paused, playing and queued states', async () => {
+    await openReader();
+
+    // Unplayed at sentence 1: previous is disabled, next is enabled.
+    expect(prevSentenceButton()).toBeDisabled();
+    expect(nextSentenceButton()).toBeEnabled();
+
+    // Clicking Next while unplayed highlights sentence 2 without auto-playing.
+    await userEvent.click(nextSentenceButton());
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'paused',
+      started: true,
+      sentence: 1,
+    });
+    expect(audio.paused).toBe(true);
+    expect(row(1)).toHaveAttribute('data-active');
+    expectPlayerMeta('Lunar dust shields a', '2/3');
+    expect(prevSentenceButton()).toBeEnabled();
+    expect(nextSentenceButton()).toBeEnabled();
+
+    // Stepping to the last sentence without a queue disables Next.
+    await userEvent.click(nextSentenceButton());
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'paused',
+      started: true,
+      sentence: 2,
+    });
+    expect(audio.paused).toBe(true);
+    expect(row(2)).toHaveAttribute('data-active');
+    expectPlayerMeta('Lunar dust shields a', '3/3');
+    expect(prevSentenceButton()).toBeEnabled();
+    expect(nextSentenceButton()).toBeDisabled();
+
+    // Clicking Previous while paused moves back without auto-playing and re-enables Next.
+    await userEvent.click(prevSentenceButton());
+    expect(usePlayerStore.getState()).toMatchObject({
+      status: 'paused',
+      started: true,
+      sentence: 1,
+    });
+    expect(audio.paused).toBe(true);
+    expect(row(1)).toHaveAttribute('data-active');
+    expectPlayerMeta('Lunar dust shields a', '2/3');
+    expect(nextSentenceButton()).toBeEnabled();
+
+    // While playing, Next and Previous continue playing from the target sentence.
+    await userEvent.click(topButton('Resume article'));
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    await userEvent.click(nextSentenceButton());
+    expect(usePlayerStore.getState()).toMatchObject({ status: 'playing', sentence: 2 });
+    expect(audio.paused).toBe(false);
+    expect(audio.currentTime).toBe(4.8);
+    expect(row(2)).toHaveAttribute('data-active');
+
+    await userEvent.click(prevSentenceButton());
+    expect(usePlayerStore.getState()).toMatchObject({ status: 'playing', sentence: 1 });
+    expect(audio.paused).toBe(false);
+    expect(audio.currentTime).toBe(2.3);
+
+    await userEvent.click(prevSentenceButton());
+    expect(usePlayerStore.getState()).toMatchObject({ status: 'playing', sentence: 0 });
+    expect(audio.currentTime).toBe(0);
+    expect(prevSentenceButton()).toBeDisabled();
+
+    // With a queue at the last sentence, Next stays enabled and advances to the next article.
+    act(() => {
+      usePlayerStore.setState({ queue: ['a', 'b'], queueIndex: 0 });
+      audio.moveTo(5);
+    });
+    expect(usePlayerStore.getState().sentence).toBe(2);
+    expect(nextSentenceButton()).toBeEnabled();
+    await userEvent.click(nextSentenceButton());
+    expect(router.push).toHaveBeenCalledWith('/');
+    await waitFor(() => expect(router.push).toHaveBeenLastCalledWith('/articles/b'), {
+      timeout: 2_000,
+    });
+  });
+
+  it('finishes the queue with Playback finished when clicking Next sentence on the last sentence of the last queued article', async () => {
+    usePlayerStore.setState({ queue: ['a'], queueIndex: 0, autoplay: 'a' });
+    await openReader('a');
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    act(() => audio.moveTo(5));
+    expect(usePlayerStore.getState().sentence).toBe(2);
+
+    expect(nextSentenceButton()).toBeEnabled();
+    await userEvent.click(nextSentenceButton());
+
+    expect(router.push).toHaveBeenCalledWith('/');
+    expect(await screen.findByText('Playback finished.')).toBeVisible();
+    expect(usePlayerStore.getState().queue).toBeNull();
+  });
+
+  it('disables Next sentence at the last sentence and hides Next article once queueIndex moves past the current article', async () => {
+    usePlayerStore.setState({ queue: ['a', 'b'], queueIndex: 0, autoplay: 'a' });
+    await openReader('a');
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    act(() => audio.moveTo(5));
+    expect(usePlayerStore.getState().sentence).toBe(2);
+    expect(nextSentenceButton()).toBeEnabled();
+    expect(within(player()).getByRole('button', { name: 'Next article' })).toBeVisible();
+
+    act(() => usePlayerStore.setState({ queueIndex: 1 }));
+
+    expect(nextSentenceButton()).toBeDisabled();
+    expect(within(player()).queryByRole('button', { name: 'Next article' })).toBeNull();
+  });
+
+  it('does not step another article in the store when PlayerBar renders with current={false}', async () => {
+    act(() => {
+      open(readerArticle('other'));
+      usePlayerStore.setState({ status: 'paused', started: true, sentence: 1 });
+    });
+    renderScreen(<PlayerBar title="New article" sentenceCount={3} sentence={1} current={false} />);
+
+    await userEvent.click(nextSentenceButton());
+    expect(usePlayerStore.getState()).toMatchObject({
+      article: expect.objectContaining({ id: 'other' }),
+      status: 'paused',
+      started: true,
+      sentence: 1,
+    });
+
+    await userEvent.click(prevSentenceButton());
+    expect(usePlayerStore.getState()).toMatchObject({
+      article: expect.objectContaining({ id: 'other' }),
+      status: 'paused',
+      started: true,
+      sentence: 1,
+    });
+  });
+
   it('blurs sentence and article play buttons on pointer click while keeping keyboard focus', async () => {
     await openReader();
 
@@ -372,6 +521,14 @@ describe('playing', () => {
 
     const tap = await within(player()).findByRole('button', { name: 'Tap to continue' });
     expect(within(player()).queryByRole('slider')).toBeNull();
+    expect(within(player()).queryByRole('button', { name: 'Previous sentence' })).toBeNull();
+    expect(within(player()).queryByRole('button', { name: 'Next sentence' })).toBeNull();
+    expect(within(player()).getByRole('button', { name: 'Playback speed, 1×' })).toBeVisible();
+    act(() => usePlayerStore.setState({ queue: ['a', 'b'], queueIndex: 0 }));
+    expect(within(player()).getByRole('button', { name: 'Next article' })).toBeVisible();
+    expect(within(player()).queryByRole('button', { name: 'Previous sentence' })).toBeNull();
+    expect(within(player()).queryByRole('button', { name: 'Next sentence' })).toBeNull();
+    act(() => usePlayerStore.setState({ queue: null, queueIndex: 0 }));
     audio.answer = 'play';
     await userEvent.click(tap);
     await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
@@ -402,7 +559,7 @@ describe('playing', () => {
     });
     expect(row(0)).not.toHaveAttribute('data-active');
     expect(row(1)).not.toHaveAttribute('data-active');
-    expect(within(player()).getByText('Lunar dust shields a · 1/3')).toBeVisible();
+    expectPlayerMeta('Lunar dust shields a', '1/3');
     expect(screen.getAllByRole('button', { name: 'Play article' })).toHaveLength(2);
     refuse = false;
     await userEvent.click(within(notice).getByRole('button', { name: 'Retry' }));
@@ -860,6 +1017,49 @@ describe('keyboard shortcuts', () => {
 
     await userEvent.keyboard(' ');
     expect(usePlayerStore.getState().status).toBe('paused');
+  });
+
+  it('blurs Previous/Next sentence buttons on mouse click so Space toggles playback, while keyboard focus activates them natively', async () => {
+    await openReader();
+
+    // Mouse-clicking Next sentence blurs it, so pressing Space afterwards starts playback.
+    await userEvent.click(nextSentenceButton());
+    expect(usePlayerStore.getState()).toMatchObject({ status: 'paused', sentence: 1 });
+    expect(document.activeElement).not.toBe(nextSentenceButton());
+
+    await userEvent.keyboard(' ');
+    await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
+    expect(usePlayerStore.getState().sentence).toBe(1);
+
+    // Mouse-clicking Previous sentence also blurs it, so pressing Space afterwards pauses playback.
+    await userEvent.click(prevSentenceButton());
+    expect(usePlayerStore.getState()).toMatchObject({ status: 'playing', sentence: 0 });
+    expect(document.activeElement).not.toBe(prevSentenceButton());
+
+    await userEvent.keyboard(' ');
+    expect(usePlayerStore.getState()).toMatchObject({ status: 'paused', sentence: 0 });
+
+    // Keyboard focus on Next sentence activates stepping with Space/Enter rather than toggling play.
+    const next = nextSentenceButton();
+    next.focus();
+    await userEvent.keyboard(' ');
+    expect(usePlayerStore.getState()).toMatchObject({ status: 'paused', sentence: 1 });
+    expect(document.activeElement).toBe(next);
+
+    await userEvent.keyboard('{Enter}');
+    expect(usePlayerStore.getState()).toMatchObject({ status: 'paused', sentence: 2 });
+    expect(next).toBeDisabled();
+
+    // Keyboard focus on Previous sentence activates stepping with Space and Enter without playing.
+    const prev = prevSentenceButton();
+    prev.focus();
+    await userEvent.keyboard(' ');
+    expect(usePlayerStore.getState()).toMatchObject({ status: 'paused', sentence: 1 });
+    expect(document.activeElement).toBe(prev);
+
+    await userEvent.keyboard('{Enter}');
+    expect(usePlayerStore.getState()).toMatchObject({ status: 'paused', sentence: 0 });
+    expect(prev).toBeDisabled();
   });
 
   it('steps sentences with ArrowUp and ArrowDown, including on the slider while keeping ArrowLeft and ArrowRight native', async () => {

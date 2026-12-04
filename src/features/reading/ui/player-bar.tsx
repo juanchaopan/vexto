@@ -1,18 +1,20 @@
 'use client';
 
 // The player fixed at the bottom of the reader (.docs/design/screens.md, 阅读页上有什么): play or
-// pause, `<title> · <sentence>/<count>` over the progress slider, the speed button and, during a
-// continuous play, the next article button. When the browser refused to start the audio, Tap to
-// continue takes the place of the play button and the slider. The player is a named region, so
-// screen readers can jump to it from anywhere in the article. It is the screen's bottom bar, so
-// the lookup explanation sits just above it.
+// pause, previous and next sentence buttons framing `<title> · <sentence>/<count>` over the
+// progress slider, the speed button and, during a continuous play, the next article button. When
+// the browser refused to start the audio, Tap to continue takes the place of the play button,
+// sentence navigation buttons and slider. The player is a named region, so screen readers can jump
+// to it from anywhere in the article. It is the screen's bottom bar, so the lookup explanation
+// sits just above it.
 import { useRef } from 'react';
 import { useBottomBar } from '../../../lib/ui/bottom-bar.ts';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import { blurOnPointerClick } from '../../../lib/ui/keyboard.ts';
 import { choiceRowClass, Popover, PopoverTitle, usePopover } from '../../../lib/ui/popover.tsx';
-import { advance, resume, seek, setSpeed, toggle } from './player.ts';
+import { sentenceNavAvailability } from '../domain/reading.ts';
+import { advance, resume, seek, setSpeed, stepSentence, toggle } from './player.ts';
 import { isPlaying, playButtonLabel, speedText, SPEEDS, usePlayerStore } from './player-store.ts';
 
 export type PlayerBarProps = {
@@ -33,7 +35,7 @@ function SpeedControl() {
       <button
         ref={anchor}
         type="button"
-        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded border border-line bg-linear-to-b from-surface to-page px-1.5 py-1 text-xs font-medium"
+        className="inline-flex min-h-11 min-w-11 flex-none items-center justify-center rounded border border-line bg-linear-to-b from-surface to-page px-1.5 py-1 text-xs font-medium"
         aria-label={`Playback speed, ${speedText(speed)}`}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -69,15 +71,19 @@ function SpeedControl() {
 export function PlayerBar({ title, sentenceCount, sentence, current }: PlayerBarProps) {
   const status = usePlayerStore((state) => (current ? state.status : 'idle'));
   const started = usePlayerStore((state) => current && state.started);
-  const queued = usePlayerStore((state) => current && state.queue !== null);
+  const queued = usePlayerStore(
+    (state) =>
+      current && state.queue !== null && state.queue[state.queueIndex] === state.article?.id,
+  );
   const playing = isPlaying(status);
+  const nav = sentenceNavAvailability(sentence, sentenceCount, queued);
   const bar = useRef<HTMLElement>(null);
   useBottomBar(bar);
   return (
     <section
       ref={bar}
       aria-label="Article player"
-      className="sticky bottom-0 z-[5] flex min-h-[58px] items-center gap-1 border-t border-line bg-surface px-[5px] pt-2 pb-[calc(8px+env(safe-area-inset-bottom))]"
+      className="sticky bottom-0 z-[5] flex min-h-[58px] items-center gap-[2px] border-t border-line bg-surface px-[5px] pt-2 pb-[calc(8px+env(safe-area-inset-bottom))]"
     >
       {status === 'blocked' ? (
         <Button variant="primary" className="flex-1" onClick={resume}>
@@ -96,19 +102,54 @@ export function PlayerBar({ title, sentenceCount, sentence, current }: PlayerBar
           >
             <Icon name={playing ? 'pause' : 'play'} />
           </Button>
-          <div className="min-w-0 flex-1">
-            <span className="block truncate text-[10px] text-muted">
-              {title} · {sentence + 1}/{sentenceCount}
-            </span>
-            <input
-              type="range"
-              aria-label="Article progress"
-              min={0}
-              max={Math.max(0, sentenceCount - 1)}
-              value={sentence}
-              onChange={(event) => seek(Number(event.target.value))}
-              className="m-0 h-7 w-full accent-accent"
-            />
+          <div className="flex min-w-0 flex-1 items-center gap-0">
+            <Button
+              variant="flat"
+              shape="icon"
+              aria-label="Previous sentence"
+              disabled={!nav.previous}
+              onClick={(event) => {
+                blurOnPointerClick(event);
+                if (!current) {
+                  return;
+                }
+                stepSentence(-1);
+              }}
+            >
+              <Icon name="chevron-left" />
+            </Button>
+            <div className="min-w-0 flex-1">
+              <span className="flex items-baseline gap-[3px] text-[10px] text-muted">
+                <span className="min-w-0 truncate">{title}</span>{' '}
+                <span className="flex-none whitespace-nowrap">
+                  · {sentence + 1}/{sentenceCount}
+                </span>
+              </span>
+              <input
+                type="range"
+                aria-label="Article progress"
+                min={0}
+                max={Math.max(0, sentenceCount - 1)}
+                value={sentence}
+                onChange={(event) => seek(Number(event.target.value))}
+                className="m-0 h-7 w-full accent-accent"
+              />
+            </div>
+            <Button
+              variant="flat"
+              shape="icon"
+              aria-label="Next sentence"
+              disabled={!nav.next}
+              onClick={(event) => {
+                blurOnPointerClick(event);
+                if (!current) {
+                  return;
+                }
+                stepSentence(1);
+              }}
+            >
+              <Icon name="chevron-right" />
+            </Button>
           </div>
         </>
       )}
