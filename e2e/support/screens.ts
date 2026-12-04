@@ -360,7 +360,7 @@ export async function dropRequests(page: Page, url: RequestMatch): Promise<void>
 export async function holdAudioAt(page: Page, ms: number): Promise<void> {
   await page.waitForFunction(() => {
     const audio = (window as ScreenWindow).screenAudio;
-    return audio !== undefined && !audio.paused && audio.currentTime > 0;
+    return audio !== undefined && !audio.paused && audio.readyState >= 2 && audio.currentTime > 0;
   });
   await page.evaluate((at) => {
     const audio = (window as ScreenWindow).screenAudio!;

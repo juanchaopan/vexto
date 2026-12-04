@@ -115,7 +115,7 @@ export function seedReviewCard(email: string, seed: ReviewCardSeed): Promise<str
 export function seedVocabulary(
   email: string,
   seeds: readonly ReviewCardSeed[],
-  leadMs = 60_000,
+  leadMs = 30_000,
 ): Promise<Date> {
   return withDatabase(async (sql) => {
     const owner = sql`(SELECT id FROM members WHERE email = ${email})`;

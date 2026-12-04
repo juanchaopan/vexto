@@ -78,7 +78,8 @@ test('the Select words helper looks up the chosen words and refuses more than ei
 }, testInfo) => {
   const page = await memberReading(signInPage, 'select-words', testInfo);
 
-  await page.getByRole('button', { name: 'Select words for lookup' }).first().click();
+  const selectWords = page.getByRole('button', { name: 'Select words for lookup' }).first();
+  await selectWords.click();
   const tool = page.getByRole('dialog', { name: 'Select words' });
   await tool.getByRole('combobox', { name: 'Sentence' }).selectOption('2');
   await tool.getByRole('combobox', { name: 'From' }).selectOption('5');
@@ -87,12 +88,22 @@ test('the Select words helper looks up the chosen words and refuses more than ei
 
   const chosen = explanation(page, 'resilient enough');
   await expect(chosen.getByText('所选词语在当前句子中的含义')).toBeVisible();
+  await expect(chosen.getByText('1 / 2')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Select words for lookup' }).first().click();
+  await page.keyboard.press('ArrowRight');
+  await expect(chosen.getByText('2 / 2')).toBeVisible();
+  await page.keyboard.press('ArrowLeft');
+  await expect(chosen.getByText('1 / 2')).toBeVisible();
+
+  await selectWords.click();
   await tool.getByRole('combobox', { name: 'Sentence' }).selectOption('1');
   await tool.getByRole('combobox', { name: 'To' }).selectOption('8');
   await tool.getByRole('button', { name: 'Look up' }).click();
 
   await expect(page.getByText('Select up to 8 words.')).toBeVisible();
   await expect(chosen).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(chosen).toHaveCount(0);
+  await expect(selectWords).toBeFocused();
 });

@@ -73,15 +73,83 @@ describe('FilterControl', () => {
     expect(screen.getByRole('button', { name: 'Filter Source, Beta' })).toBeVisible();
   });
 
-  it('closes with Escape and with its close button', async () => {
+  it('closes with Escape, returns focus to the trigger and stops Escape from reaching listeners below', async () => {
+    const outerEscape = vi.fn();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        outerEscape();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    try {
+      render(<Filter onApply={vi.fn()} />);
+      const trigger = screen.getByRole('button', { name: 'Filter Source' });
+      await userEvent.click(trigger);
+      await userEvent.keyboard('{Escape}');
+      expect(panel()).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      expect(outerEscape).not.toHaveBeenCalled();
+
+      await userEvent.click(trigger);
+      await userEvent.click(within(panel()!).getByRole('button', { name: 'Close filter' }));
+      expect(panel()).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      document.removeEventListener('keydown', onKeyDown);
+    }
+  });
+
+  it('traps Tab and Shift+Tab inside the open popover', async () => {
     render(<Filter onApply={vi.fn()} />);
     await userEvent.click(screen.getByRole('button', { name: 'Filter Source' }));
-    await userEvent.keyboard('{Escape}');
-    expect(panel()).toBeNull();
+    const openPanel = panel()!;
+    const closeButton = within(openPanel).getByRole('button', { name: 'Close filter' });
+    const applyButton = within(openPanel).getByRole('button', { name: 'Apply' });
 
+    applyButton.focus();
+    await userEvent.keyboard('{Tab}');
+    expect(document.activeElement).toBe(closeButton);
+
+    await userEvent.keyboard('{Shift>}{Tab}{/Shift}');
+    expect(document.activeElement).toBe(applyButton);
+  });
+
+  it('yields Escape and Tab to an open modal dialog above the popover', async () => {
+    render(<Filter onApply={vi.fn()} />);
     await userEvent.click(screen.getByRole('button', { name: 'Filter Source' }));
-    await userEvent.click(within(panel()!).getByRole('button', { name: 'Close filter' }));
-    expect(panel()).toBeNull();
+    expect(panel()).not.toBeNull();
+
+    const dialog = document.createElement('dialog');
+    const modalButton = document.createElement('button');
+    modalButton.type = 'button';
+    modalButton.textContent = 'Modal cancel';
+    dialog.append(modalButton);
+    document.body.append(dialog);
+    try {
+      dialog.showModal();
+      modalButton.focus();
+
+      const tabEvent = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        bubbles: true,
+        cancelable: true,
+      });
+      modalButton.dispatchEvent(tabEvent);
+      expect(tabEvent.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(modalButton);
+
+      const escapeEvent = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      modalButton.dispatchEvent(escapeEvent);
+      expect(escapeEvent.defaultPrevented).toBe(false);
+      expect(panel()).not.toBeNull();
+    } finally {
+      dialog.close();
+      dialog.remove();
+    }
   });
 });
 

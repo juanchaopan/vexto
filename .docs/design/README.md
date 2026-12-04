@@ -32,10 +32,10 @@
 | `screens/11-articles-loading-more.png`        | Articles       | 加载下一批：Loading…                                                              |
 | `screens/12-articles-empty.png`               | Articles       | 还没有文章：No articles yet.，Play all 禁用                                       |
 | `screens/13-reader.png`                       | 阅读页         | 未播放：← Articles、文章头、每句的播放键、文末署名、底部播放器                    |
-| `screens/14-reader-playing.png`               | 阅读页         | 连续播放中，第 3 句高亮                                                           |
-| `screens/15-reader-sentence-selected.png`     | 阅读页         | 选中第 5 句，它的按钮变成停止                                                     |
+| `screens/14-reader-playing.png`               | 阅读页         | 连续播放中，第 3 句高亮且句首按钮显示暂停图标                                     |
+| `screens/15-reader-paused.png`                | 阅读页         | 暂停在第 5 句：第 5 句保留高亮，句首和底部播放器均显示播放图标                    |
 | `screens/16-reader-speed.png`                 | 阅读页         | 速度浮层，当前 1.25×                                                              |
-| `screens/17-reader-continuous.png`            | 阅读页         | Play all 连续播放，播放器多出下一篇按钮                                           |
+| `screens/17-reader-continuous.png`            | 阅读页         | Play all 连续播放，第 6 句高亮且句首显示暂停图标，播放器多出下一篇按钮            |
 | `screens/18-reader-attribution.png`           | 阅读页         | 文末署名：来源、署名文字、作者、Original 链接、收集时间                           |
 | `screens/19-reader-tap-to-continue.png`       | 阅读页         | 自动播放被拦下：Tap to continue                                                   |
 | `screens/20-lookup-loading.png`               | 查词浮窗       | 正在解释：Explaining…，加号禁用                                                   |
@@ -99,10 +99,11 @@
 | `screens/78-review-speak-invalid.png`         | Speak 复习     | 无效录音：黄色结果行 Couldn't hear a word. Try again.，可重录，进度和数字不变     |
 | `screens/79-review-speak-mic-denied.png`      | Speak 复习     | 麦克风权限不足：内联提示 Microphone access is needed for Speak review.            |
 | `screens/80-review-speak-offline.png`         | Speak 复习     | 断网提交：红底结果行 Not saved. Reconnect to check the result.，底部 Retry        |
+| `screens/81-reader-keyboard-focus.png`        | 阅读页         | 键盘焦点落在第 5 句句首按钮（深墨高对比内收焦点环），与第 3 句蓝色播放高亮区分    |
 
 ## 原型
 
-原型的源码在分支 `scratch/5-speak-review` 的 `prototype/` 目录里（从 `scratch/3-reading-and-review` 演进），这个分支不合并：
+原型的源码在分支 `scratch/25-unified-playback-focus-keyboard` 的 `prototype/` 目录里（从 `scratch/5-speak-review` 演进），这个分支不合并：
 
 - `prototype/vexto-phone.html`：单文件原型，浏览器直接打开就能像在手机上一样点按（左滑、长按、横滑例句要用触摸输入，浏览器开发者工具的手机模拟即可）。地址后面加 `#状态名` 直接进入某个状态，例如 `vexto-phone.html#review-speak`；脚本里 `window.vexto.presets` 列出全部状态，`window.vexto.show('状态名')` 切换。
 - `prototype/render.mjs`：把每个状态渲染成 `prototype/screens/` 里的 PNG。
@@ -118,4 +119,4 @@ node prototype/render.mjs --only reader,lookup    # 只渲染列出的状态
 
 当前目录没有装依赖时，用环境变量 `PLAYWRIGHT_DIR` 指向一个 `node_modules` 里有 `playwright` 的目录。脚本同时检查每个状态里可见的按钮、链接和输入框是否至少 44×44 CSS 像素，有不达标的或页面报错时退出码为 1。渲染好的截图复制到这里的 `screens/`。
 
-Last changed: #5 (2026-12-02)
+Last changed: #25 (2026-12-03)

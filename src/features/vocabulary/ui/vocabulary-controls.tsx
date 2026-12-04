@@ -6,8 +6,10 @@
 // the count; a round filter for each mode and the sort; and in selection mode the bar with
 // `Loaded`, the count of chosen words, Delete and Cancel.
 import { useRouter } from 'next/navigation';
+import { useRef, type KeyboardEvent } from 'react';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import { hasModifier } from '../../../lib/ui/keyboard.ts';
 import { FilterControl, SortControl } from '../../../lib/ui/list-controls.tsx';
 import { useReviewCounts, type ModeCounts } from '../../../lib/ui/review-counts.ts';
 import { SearchBox } from '../../../lib/ui/search-box.tsx';
@@ -95,6 +97,22 @@ export function ModeButtons({ disabled }: { disabled: boolean }) {
   );
 }
 
+function nextTabIndex(key: string, current: number, count: number): number | null {
+  if (key === 'ArrowRight') {
+    return (current + 1) % count;
+  }
+  if (key === 'ArrowLeft') {
+    return (current - 1 + count) % count;
+  }
+  if (key === 'Home') {
+    return 0;
+  }
+  if (key === 'End') {
+    return count - 1;
+  }
+  return null;
+}
+
 function Tabs({
   state,
   onChange,
@@ -102,23 +120,50 @@ function Tabs({
   state: VocabularyState;
   onChange: (state: VocabularyState) => void;
 }) {
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const onKeyDown = (index: number, event: KeyboardEvent<HTMLButtonElement>) => {
+    if (hasModifier(event)) {
+      return;
+    }
+    const nextIndex = nextTabIndex(event.key, index, tabs.length);
+    if (nextIndex === null) {
+      return;
+    }
+    event.preventDefault();
+    if (nextIndex === index) {
+      return;
+    }
+    tabRefs.current[nextIndex]?.focus();
+    onChange(tabs[nextIndex].value);
+  };
+
   return (
     <div
-      role="group"
+      role="tablist"
       aria-label="Word state"
       className="mb-[13px] flex flex-wrap gap-4 border-b border-line"
     >
-      {tabs.map((tab) => (
-        <button
-          key={tab.value}
-          type="button"
-          aria-pressed={state === tab.value}
-          className="min-h-11 min-w-11 border-b-2 border-transparent px-px pt-1.5 pb-[9px] text-xs font-medium aria-pressed:border-accent aria-pressed:text-accent"
-          onClick={() => onChange(tab.value)}
-        >
-          {tab.label}
-        </button>
-      ))}
+      {tabs.map((tab, index) => {
+        const selected = state === tab.value;
+        return (
+          <button
+            key={tab.value}
+            ref={(element) => {
+              tabRefs.current[index] = element;
+            }}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            tabIndex={selected ? 0 : -1}
+            className="min-h-11 min-w-11 border-b-2 border-transparent px-px pt-1.5 pb-[9px] text-xs font-medium aria-selected:border-accent aria-selected:text-accent"
+            onClick={() => onChange(tab.value)}
+            onKeyDown={(event) => onKeyDown(index, event)}
+          >
+            {tab.label}
+          </button>
+        );
+      })}
     </div>
   );
 }

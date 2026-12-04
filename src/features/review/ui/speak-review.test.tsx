@@ -104,6 +104,7 @@ function installRecorder(
 beforeEach(() => {
   fetchMock.mockReset();
   router.replace.mockReset();
+  router.back.mockReset();
   clearVocabularyReturn();
   delete recorderGlobal.__vextoSpeakRecorder;
 });
@@ -624,4 +625,70 @@ describe('the Speak review', () => {
       expect(nextRequests(sent)).toHaveLength(1);
     },
   );
+
+  it('advances Next with Enter after answered or conflict and keeps Enter hold-to-record working without closing on Escape', async () => {
+    installRecorder(() => ({ ok: true, clip: makeClip(1.6) }));
+    const sent = await openSpeak(
+      nextRoute(
+        () => questionAnswer(speakQuestion()),
+        () => questionAnswer(speakQuestion({ cardId: 'card-2' })),
+        () => noQuestionAnswer(null),
+      ),
+      speakSubmitRoute(
+        failingOnce(
+          () => resultAnswer({ round: 3 }),
+          () => json(409, errorBody('CONFLICT')),
+        ),
+      ),
+    );
+    await screen.findByText(MEANING);
+
+    await userEvent.keyboard('{Escape}');
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(router.back).not.toHaveBeenCalled();
+
+    const button = holdButton();
+    button.focus();
+    fireEvent.keyDown(button, { key: 'Enter' });
+    expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+    expect(speakSubmits(sent)).toHaveLength(0);
+    fireEvent.keyUp(button, { key: 'Enter' });
+    expect(await screen.findByText('Recorded · 1.6s')).toBeVisible();
+    expect(speakSubmits(sent)).toHaveLength(0);
+
+    button.blur();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(nextRequests(sent)).toHaveLength(2));
+
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.6s');
+    (document.activeElement as HTMLElement | null)?.blur();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('This word changed on another device.')).toBeVisible();
+
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('No reviews due.')).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(3);
+  });
+
+  it('triggers Retry with Enter when Speak submit goes offline', async () => {
+    installRecorder(() => ({ ok: true, clip: makeClip(1.8) }));
+    const sent = await openQuestion(
+      speakSubmitRoute(failingOnce(noResponse, () => resultAnswer({ round: 3 }))),
+    );
+
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.8s');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText('Not saved. Reconnect to check the result.')).toBeVisible();
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    const [first, second] = speakSubmits(sent);
+    expect(formFieldsOf(second.body).operationId).toBe(formFieldsOf(first.body).operationId);
+  });
 });

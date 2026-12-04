@@ -3,9 +3,11 @@
 // The Select words helper (.docs/design/screens.md, 选词, screen 64): a small panel next to the
 // button that opened it, titled `Select words` with a close button; a `Sentence` choice when
 // there is more than one sentence or part to choose from; `From` and `To` listing the words of
-// that sentence, `To` never before `From`; and `Look up`. Opening it calls nothing; Look up looks
-// the chosen words up in their sentence, or in their example.
-import { useRef, useState } from 'react';
+// that sentence, `To` never before `From`; and `Look up`. Opening it calls nothing; closing via
+// Escape or its close button returns focus to its trigger button, while clicking outside leaves
+// focus alone; Look up hands the trigger to the lookup stack (for non-nested lookups) so focus
+// moves directly to the explanation layer and returns to the trigger when the stack closes.
+import { useCallback, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { Button } from '../../../lib/ui/button.tsx';
 import type { LookupTarget, SelectionToolRequest } from '../../../lib/ui/lookup-bridge.ts';
@@ -26,10 +28,6 @@ export function openSelectionTool(request: SelectionToolRequest): void {
 
 export function closeSelectionTool(): void {
   useSelectionToolStore.setState({ open: null });
-}
-
-export function isSelectionToolOpen(): boolean {
-  return useSelectionToolStore.getState().open !== null;
 }
 
 /** A sentence or part to choose words from: its text and how a range of it is looked up. */
@@ -76,22 +74,35 @@ function Tool({ request }: { request: SelectionToolRequest }) {
   const nested =
     request.context.kind === 'example' && request.context.lookup.kind === 'lookup-example';
 
+  const close = useCallback(
+    (returnFocus = true) => {
+      closeSelectionTool();
+      if (returnFocus && request.anchor.isConnected) {
+        request.anchor.focus();
+      }
+    },
+    [request.anchor],
+  );
+
   const lookUpChosen = () => {
     const first = words[from];
     const last = words[to];
+    if (!first || !last) {
+      close(true);
+      return;
+    }
     closeSelectionTool();
-    if (first && last) {
-      lookUp(choices[choice].target(first.start, last.end), nested);
+    const opened = lookUp(choices[choice].target(first.start, last.end), nested, {
+      returnFocusTo: nested ? undefined : request.anchor,
+    });
+    if (!opened && request.anchor.isConnected) {
+      request.anchor.focus();
     }
   };
 
   return (
-    <Popover anchor={anchor} label="Select words" width={280} onClose={closeSelectionTool}>
-      <PopoverTitle
-        title="Select words"
-        closeLabel="Close selection"
-        onClose={closeSelectionTool}
-      />
+    <Popover anchor={anchor} label="Select words" width={280} onClose={close}>
+      <PopoverTitle title="Select words" closeLabel="Close selection" onClose={() => close(true)} />
       {choices.length > 1 ? (
         <label className={fieldClass}>
           Sentence

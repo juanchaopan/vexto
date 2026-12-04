@@ -1,8 +1,8 @@
 'use client';
 
 // The article's text in the reader (.docs/design/screens.md, 阅读页上有什么): one row per sentence
-// with its own play button, more space between paragraphs, and the current sentence highlighted
-// and scrolled into view as playback reaches it.
+// with its own play/pause button, more space between paragraphs, and the active sentence
+// highlighted and scrolled into view as playback or stepping moves to it.
 //
 // Looking words up starts here (.docs/design/screens.md, 选词): a tap on a word, or a selection
 // made by dragging the handles and let go, becomes a lookup target in the article's context: the
@@ -11,6 +11,7 @@
 // marked as lookup text, so pressing it does not count as pressing outside an explanation.
 import { useEffect, useRef, type MouseEvent, type RefObject } from 'react';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import { blurOnPointerClick } from '../../../lib/ui/keyboard.ts';
 import { useLookupBridge, type LookupBridge } from '../../../lib/ui/lookup-bridge.ts';
 import {
   articleSelection,
@@ -24,11 +25,17 @@ export type ReaderTextProps = {
   sentences: readonly ReadingSentence[];
   /** The highlighted sentence, or null when none is. */
   active: number | null;
-  selected: number | null;
-  /** Whether the highlight follows playback, so it is scrolled into view. */
-  following: boolean;
+  /** Whether the article is actively playing or loading audio. */
+  playing: boolean;
   onPlaySentence: (index: number) => void;
 };
+
+function sentenceButtonLabel(index: number, isActive: boolean, isPlayingThis: boolean): string {
+  if (isPlayingThis) {
+    return `Pause article at sentence ${index + 1}`;
+  }
+  return isActive ? `Resume from sentence ${index + 1}` : `Play from sentence ${index + 1}`;
+}
 
 function sentenceRow(node: Node | null): HTMLElement | null {
   const element = node instanceof Element ? node : (node?.parentElement ?? null);
@@ -111,8 +118,7 @@ export function ReaderText({
   articleId,
   sentences,
   active,
-  selected,
-  following,
+  playing,
   onPlaySentence,
 }: ReaderTextProps) {
   const container = useRef<HTMLDivElement>(null);
@@ -120,13 +126,13 @@ export function ReaderText({
   useSelectionLookup(container, articleId, sentences, bridge);
 
   useEffect(() => {
-    if (!following || active === null) {
+    if (active === null) {
       return;
     }
     const row = container.current?.querySelector(`[data-sentence-row="${active}"]`);
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     row?.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
-  }, [active, following]);
+  }, [active]);
 
   const onTapWord = (event: MouseEvent<HTMLElement>) => {
     const word = (event.target as Element).closest<HTMLElement>('[data-word-start]');
@@ -147,8 +153,8 @@ export function ReaderText({
   return (
     <div ref={container} data-lookup-text className="px-2 py-[9px] select-text">
       {sentences.map((sentence, index) => {
-        const isSelected = selected === sentence.index;
         const isActive = active === sentence.index;
+        const isPlayingThis = playing && isActive;
         const newParagraph =
           index > 0 && sentence.paragraphIndex !== sentences[index - 1].paragraphIndex;
         return (
@@ -160,15 +166,16 @@ export function ReaderText({
           >
             <button
               type="button"
-              className={`inline-flex min-h-11 w-11 items-center justify-center ${isActive ? 'text-accent' : 'text-muted'}`}
-              aria-label={
-                isSelected
-                  ? `Stop sentence ${sentence.index + 1} and clear the selection`
-                  : `Play sentence ${sentence.index + 1}`
-              }
-              onClick={() => onPlaySentence(sentence.index)}
+              data-sentence-play={sentence.index}
+              data-inset-focus
+              className={`inline-flex min-h-11 w-11 items-center justify-center rounded ${isActive ? 'text-accent' : 'text-muted'}`}
+              aria-label={sentenceButtonLabel(sentence.index, isActive, isPlayingThis)}
+              onClick={(event) => {
+                blurOnPointerClick(event);
+                onPlaySentence(sentence.index);
+              }}
             >
-              <Icon name={isSelected ? 'square' : 'play'} />
+              <Icon name={isPlayingThis ? 'pause' : 'play'} />
             </button>
             <p
               data-sentence={sentence.index}

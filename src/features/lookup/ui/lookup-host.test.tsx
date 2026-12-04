@@ -5,6 +5,7 @@
 // Select words helper.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import {
@@ -17,6 +18,7 @@ import { setSpeechElementFactory, type SpeechElement } from '../../../lib/ui/spe
 import { dismissToast, ToastViewport } from '../../../lib/ui/toast.tsx';
 import { LookupHost } from './lookup-host.tsx';
 import { closeAllLayers } from './lookup-store.ts';
+import { closeSelectionTool } from './selection-tool.tsx';
 
 vi.mock('next/navigation', () => ({
   usePathname: () => '/articles/a',
@@ -125,11 +127,12 @@ afterEach(() => {
   act(() => {
     dismissToast();
     closeAllLayers();
+    closeSelectionTool();
   });
   cleanup();
 });
 
-function renderHost() {
+function renderHost(extra?: ReactNode) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -137,11 +140,26 @@ function renderHost() {
     <QueryClientProvider client={queryClient}>
       <main>
         <p>Blank page text</p>
+        {extra}
       </main>
       <LookupHost />
       <ToastViewport />
     </QueryClientProvider>,
   );
+}
+
+function articleSelectionRequest(anchor: HTMLElement): SelectionToolRequest {
+  return {
+    anchor,
+    context: {
+      kind: 'article',
+      articleId: 'article-1',
+      sentences: [
+        { index: 0, paragraphIndex: 0, text: 'Moon dust is fine.' },
+        { index: 1, paragraphIndex: 0, text: SENTENCE },
+      ],
+    },
+  };
 }
 
 function wordTarget(word = 'resilient', text = SENTENCE): LookupTarget {
@@ -498,5 +516,287 @@ describe('the Select words helper', () => {
       selection: { start: 33, end: 49 },
     });
     anchor.remove();
+  });
+
+  it('returns focus to the Select words button on Escape or Close, but not on outside click', async () => {
+    renderHost(
+      <button type="button" aria-label="Select words for lookup">
+        Select
+      </button>,
+    );
+    const trigger = screen.getByRole('button', { name: 'Select words for lookup' });
+
+    act(() => currentLookup()?.openSelectionTool(articleSelectionRequest(trigger)));
+    expect(screen.getByRole('dialog', { name: 'Select words' })).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Select words' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    act(() => currentLookup()?.openSelectionTool(articleSelectionRequest(trigger)));
+    const dialog = screen.getByRole('dialog', { name: 'Select words' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close selection' }));
+    expect(screen.queryByRole('dialog', { name: 'Select words' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    act(() => currentLookup()?.openSelectionTool(articleSelectionRequest(trigger)));
+    await userEvent.click(screen.getByText('Blank page text'));
+    expect(screen.queryByRole('dialog', { name: 'Select words' })).toBeNull();
+    expect(document.activeElement).not.toBe(trigger);
+  });
+
+  it('restores focus to Select words for lookup when submission is rejected client-side or server-side', async () => {
+    renderHost(
+      <button type="button" aria-label="Select words for lookup">
+        Select
+      </button>,
+    );
+    const trigger = screen.getByRole('button', { name: 'Select words for lookup' });
+
+    // Client-side rejection: more than 8 words selected.
+    act(() => currentLookup()?.openSelectionTool(articleSelectionRequest(trigger)));
+    const clientDialog = screen.getByRole('dialog', { name: 'Select words' });
+    await userEvent.selectOptions(
+      within(clientDialog).getByRole('combobox', { name: 'Sentence' }),
+      '1',
+    );
+    await userEvent.selectOptions(
+      within(clientDialog).getByRole('combobox', { name: 'From' }),
+      '0',
+    );
+    await userEvent.selectOptions(within(clientDialog).getByRole('combobox', { name: 'To' }), '9');
+    await userEvent.click(within(clientDialog).getByRole('button', { name: 'Look up' }));
+
+    expect(await screen.findByText('Select up to 8 words.')).toBeVisible();
+    noLayers();
+    expect(document.activeElement).toBe(trigger);
+
+    act(() => dismissToast());
+
+    // Server-side rejection: INVALID_INPUT removes the layer and restores focus.
+    answer('/api/lookups', () => json(422, errorBody('INVALID_INPUT')));
+    act(() => currentLookup()?.openSelectionTool(articleSelectionRequest(trigger)));
+    const serverDialog = screen.getByRole('dialog', { name: 'Select words' });
+    await userEvent.click(within(serverDialog).getByRole('button', { name: 'Look up' }));
+
+    expect(await screen.findByText('Select up to 8 words.')).toBeVisible();
+    noLayers();
+    expect(document.activeElement).toBe(trigger);
+  });
+});
+
+describe('focus flow and keyboard navigation', () => {
+  it('focuses the top layer when opened from text, keeps focus across loading to ready, and does not steal focus on close', async () => {
+    const pending = deferred();
+    answer('/api/lookups', () => pending.promise);
+    renderHost(<button type="button">Unrelated trigger</button>);
+    const unrelated = screen.getByRole('button', { name: 'Unrelated trigger' });
+
+    lookUp();
+
+    const current = layer('resilient');
+    expect(current).toHaveAttribute('tabindex', '-1');
+    await waitFor(() => expect(document.activeElement).toBe(current));
+
+    await userEvent.keyboard('{Tab}');
+    const closeButton = within(current).getByRole('button', { name: 'Close this explanation' });
+    expect(document.activeElement).toBe(closeButton);
+
+    pending.settle(json(201, { data: lookupResult() }));
+    await explained();
+    expect(document.activeElement).toBe(closeButton);
+
+    await userEvent.keyboard('{Escape}');
+    noLayers();
+    expect(document.activeElement).not.toBe(unrelated);
+
+    answer('/api/lookups', () => json(201, { data: lookupResult() }));
+    lookUp();
+    const reopened = await explained();
+    expect(document.activeElement).toBe(reopened);
+    await userEvent.click(within(reopened).getByRole('button', { name: 'Close this explanation' }));
+    noLayers();
+    expect(document.activeElement).not.toBe(unrelated);
+  });
+
+  it('hands focus from Select words to the lookup layer and returns it on Escape or Close, not on outside click', async () => {
+    renderHost(
+      <button type="button" aria-label="Select words for lookup">
+        Select
+      </button>,
+    );
+    const trigger = screen.getByRole('button', { name: 'Select words for lookup' });
+
+    const openViaSelectWords = async () => {
+      act(() => currentLookup()?.openSelectionTool(articleSelectionRequest(trigger)));
+      const dialog = screen.getByRole('dialog', { name: 'Select words' });
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Look up' }));
+      const ready = await explained();
+      expect(document.activeElement).toBe(ready);
+      return ready;
+    };
+
+    await openViaSelectWords();
+    await userEvent.keyboard('{Escape}');
+    noLayers();
+    expect(document.activeElement).toBe(trigger);
+
+    const second = await openViaSelectWords();
+    await userEvent.click(within(second).getByRole('button', { name: 'Close this explanation' }));
+    noLayers();
+    expect(document.activeElement).toBe(trigger);
+
+    await openViaSelectWords();
+    await userEvent.click(screen.getByText('Blank page text'));
+    noLayers();
+    expect(document.activeElement).not.toBe(trigger);
+  });
+
+  it('moves focus through nested layers and restores the root trigger only when opened from Select words', async () => {
+    renderHost(
+      <button type="button" aria-label="Select words for lookup">
+        Select
+      </button>,
+    );
+    const trigger = screen.getByRole('button', { name: 'Select words for lookup' });
+
+    act(() => currentLookup()?.openSelectionTool(articleSelectionRequest(trigger)));
+    await userEvent.click(
+      within(screen.getByRole('dialog', { name: 'Select words' })).getByRole('button', {
+        name: 'Look up',
+      }),
+    );
+    const first = await explained('resilient');
+    expect(document.activeElement).toBe(first);
+
+    answer('/api/lookups', () => json(201, { data: coating }));
+    await userEvent.click(within(first).getByText('coating'));
+    const second = await explained('coating');
+    expect(document.activeElement).toBe(second);
+    expect(first).not.toHaveAttribute('tabindex');
+
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(document.activeElement).toBe(first));
+
+    await userEvent.click(within(first).getByText('coating'));
+    const secondAgain = await explained('coating');
+    expect(document.activeElement).toBe(secondAgain);
+    await userEvent.click(
+      within(secondAgain).getByRole('button', { name: 'Close this explanation' }),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(first));
+
+    await userEvent.keyboard('{Escape}');
+    noLayers();
+    expect(document.activeElement).toBe(trigger);
+
+    answer('/api/lookups', () => json(201, { data: lookupResult() }));
+    lookUp();
+    const fromText = await explained('resilient');
+    expect(document.activeElement).toBe(fromText);
+    answer('/api/lookups', () => json(201, { data: coating }));
+    await userEvent.click(within(fromText).getByText('coating'));
+    const nestedFromText = await explained('coating');
+    expect(document.activeElement).toBe(nestedFromText);
+
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(document.activeElement).toBe(fromText));
+
+    await userEvent.keyboard('{Escape}');
+    noLayers();
+    expect(document.activeElement).not.toBe(trigger);
+  });
+
+  it('switches examples with ArrowRight and ArrowLeft without wrapping, and respects popovers, modals and modifiers', async () => {
+    renderHost();
+    lookUp();
+    const ready = await explained();
+    expect(within(ready).getByText('1 / 2')).toBeVisible();
+
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(within(ready).getByText('1 / 2')).toBeVisible();
+    expect(screen.queryByText(/Example \d of 2/)).toBeNull();
+
+    await userEvent.keyboard('{ArrowRight}');
+    expect(within(ready).getByText('2 / 2')).toBeVisible();
+    expect(shownExample(ready)).toBe(SECOND_EXAMPLE);
+    expect(await screen.findByText('Example 2 of 2')).toBeVisible();
+
+    act(() => dismissToast());
+    await userEvent.keyboard('{ArrowRight}');
+    expect(within(ready).getByText('2 / 2')).toBeVisible();
+    expect(screen.queryByText(/Example \d of 2/)).toBeNull();
+
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', ctrlKey: true, bubbles: true }),
+      );
+    });
+    expect(within(ready).getByText('2 / 2')).toBeVisible();
+
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(within(ready).getByText('1 / 2')).toBeVisible();
+    expect(shownExample(ready)).toBe(FIRST_EXAMPLE);
+    expect(await screen.findByText('Example 1 of 2')).toBeVisible();
+
+    const layerSelectButton = within(ready).getByRole('button', {
+      name: 'Select words for lookup',
+    });
+    await userEvent.click(layerSelectButton);
+    expect(screen.getByRole('dialog', { name: 'Select words' })).toBeVisible();
+    await userEvent.keyboard('{ArrowRight}');
+    expect(within(ready).getByText('1 / 2')).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Select words' })).toBeNull();
+    expect(document.activeElement).toBe(layerSelectButton);
+    expect(layer('resilient')).toBeVisible();
+
+    const dialog = document.createElement('dialog');
+    dialog.setAttribute('aria-label', 'Test modal');
+    document.body.append(dialog);
+    try {
+      dialog.showModal();
+      act(() => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+        );
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+        );
+      });
+      expect(within(ready).getByText('1 / 2')).toBeVisible();
+      expect(layer('resilient')).toBeVisible();
+    } finally {
+      dialog.close();
+      dialog.remove();
+    }
+  });
+
+  it('does not intercept ArrowRight or ArrowLeft when focus is on a range slider', async () => {
+    renderHost(
+      <input type="range" aria-label="Article progress" min={0} max={2} defaultValue={0} />,
+    );
+    lookUp();
+    const ready = await explained();
+    expect(within(ready).getByText('1 / 2')).toBeVisible();
+
+    const slider = screen.getByRole('slider', { name: 'Article progress' });
+    slider.focus();
+    const rightEvent = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      bubbles: true,
+      cancelable: true,
+    });
+    slider.dispatchEvent(rightEvent);
+    expect(rightEvent.defaultPrevented).toBe(false);
+    expect(within(ready).getByText('1 / 2')).toBeVisible();
+
+    const leftEvent = new KeyboardEvent('keydown', {
+      key: 'ArrowLeft',
+      bubbles: true,
+      cancelable: true,
+    });
+    slider.dispatchEvent(leftEvent);
+    expect(leftEvent.defaultPrevented).toBe(false);
+    expect(within(ready).getByText('1 / 2')).toBeVisible();
   });
 });

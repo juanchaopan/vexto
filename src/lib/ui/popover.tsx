@@ -19,6 +19,7 @@ import {
 import { createPortal } from 'react-dom';
 import { Button } from './button.tsx';
 import { Icon } from './icon.tsx';
+import { focusableElements, hasModifier, hasOpenModal, trapTabKey } from './keyboard.ts';
 
 const SCREEN_MARGIN = 12;
 const GAP = 6;
@@ -46,9 +47,10 @@ function samePlace(a: Place | null, b: Place) {
 
 function firstControl(panel: HTMLElement): HTMLElement | null {
   return (
-    panel.querySelector<HTMLElement>('input:checked') ??
-    panel.querySelector<HTMLElement>('input') ??
-    panel.querySelector<HTMLElement>('button')
+    panel.querySelector<HTMLElement>('input:checked:not(:disabled)') ??
+    panel.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled)') ??
+    focusableElements(panel)[0] ??
+    null
   );
 }
 
@@ -95,12 +97,14 @@ function usePlace(
 export function Popover({ anchor, label, width, onClose, className = '', children }: PopoverProps) {
   const panel = useRef<HTMLElement>(null);
   const place = usePlace(anchor, panel, width);
+  const focused = useRef(false);
 
   useEffect(() => {
-    if (panel.current) {
+    if (place && !focused.current && panel.current) {
+      focused.current = true;
       firstControl(panel.current)?.focus();
     }
-  }, []);
+  }, [place]);
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
@@ -110,15 +114,22 @@ export function Popover({ anchor, label, width, onClose, className = '', childre
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (hasOpenModal() || hasModifier(event)) {
+        return;
+      }
       if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
         onClose(true);
+      } else if (event.key === 'Tab' && panel.current) {
+        trapTabKey(event, panel.current);
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [anchor, onClose]);
 

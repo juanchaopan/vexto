@@ -21,6 +21,8 @@ import {
   MEANING,
   nextRequests,
   nextRoute,
+  noQuestionAnswer,
+  noResponse,
   questionAnswer,
   resultAnswer,
   reviewPage,
@@ -29,9 +31,11 @@ import {
   translateQuestion,
 } from './testing.tsx';
 
+const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }));
+
 vi.mock('next/navigation', () => ({
   usePathname: () => '/review/translate',
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
+  useRouter: () => router,
 }));
 
 const fetchMock = vi.spyOn(window, 'fetch');
@@ -40,6 +44,8 @@ let removeBridge: () => void = () => undefined;
 
 beforeEach(() => {
   fetchMock.mockReset();
+  router.replace.mockReset();
+  router.back.mockReset();
   lookUp.mockReset();
   removeBridge = provideLookup({ lookUp, openSelectionTool: vi.fn() });
 });
@@ -171,4 +177,151 @@ describe('the Translate review', () => {
       expect(screen.queryByText(toastText)).toBeNull();
     },
   );
+
+  it('selects options with keys 1-4, submits with Enter and advances Next with Enter', async () => {
+    const sent = standIn(
+      fetchMock,
+      nextRoute(
+        () => questionAnswer(translateQuestion()),
+        () => noQuestionAnswer(null),
+      ),
+      submitRoute(() => resultAnswer({ answer: MEANING, round: 1 })),
+    );
+    renderWithCache(reviewPage('translate'));
+    await screen.findByRole('group', { name: 'Options' });
+
+    await userEvent.keyboard('2');
+    expect(option(MEANING)).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.keyboard('4');
+    expect(option('脆弱的；易受损的')).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.keyboard('2');
+    expect(option(MEANING)).toHaveAttribute('aria-pressed', 'true');
+
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Correct · Next review in 1 day')).toBeVisible();
+    expect(submits(sent)).toHaveLength(1);
+    expect(submits(sent)[0].body).toMatchObject({ answer: { optionId: 'option-2' } });
+
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('No reviews due.')).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(2);
+  });
+
+  it('blurs an option on pointer click so Enter submits immediately, and lets keyboard Enter select then submit', async () => {
+    const sent = await openTranslate(
+      submitRoute(() => resultAnswer({ answer: MEANING, round: 1 })),
+    );
+
+    const target = option(MEANING);
+    await userEvent.click(target);
+    expect(target).not.toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Correct · Next review in 1 day')).toBeVisible();
+    expect(submits(sent)).toHaveLength(1);
+  });
+
+  it('lets Enter select a focused unselected option first and submit on the second Enter', async () => {
+    const sent = await openTranslate(
+      submitRoute(() => resultAnswer({ answer: MEANING, round: 1 })),
+    );
+
+    const target = option(MEANING);
+    target.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(target).toHaveAttribute('aria-pressed', 'true');
+    expect(target).toHaveFocus();
+    expect(submits(sent)).toHaveLength(0);
+
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Correct · Next review in 1 day')).toBeVisible();
+    expect(submits(sent)).toHaveLength(1);
+  });
+
+  it('triggers Retry with Enter when offline and keeps Escape from closing review', async () => {
+    let offline = true;
+    const sent = await openTranslate(
+      submitRoute(() => {
+        if (offline) {
+          offline = false;
+          return noResponse();
+        }
+        return resultAnswer({ answer: MEANING, round: 1 });
+      }),
+    );
+
+    await userEvent.keyboard('{Escape}');
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(router.back).not.toHaveBeenCalled();
+
+    await userEvent.keyboard('2');
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Not saved. Reconnect to check the result.')).toBeVisible();
+
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Correct · Next review in 1 day')).toBeVisible();
+    const [first, second] = submits(sent);
+    expect(second.body).toEqual(first.body);
+  });
+
+  it('suppresses 1-4 and Enter while a lookup layer or popover is open and leaves independent buttons native', async () => {
+    const sent = await openTranslate(
+      submitRoute(() => resultAnswer({ answer: MEANING, round: 1 })),
+    );
+
+    const lookupLayer = document.createElement('div');
+    lookupLayer.setAttribute('data-lookup-layer', '');
+    document.body.append(lookupLayer);
+    try {
+      await userEvent.keyboard('2');
+      expect(option(MEANING)).toHaveAttribute('aria-pressed', 'false');
+      await userEvent.keyboard('{Enter}');
+      expect(submits(sent)).toHaveLength(0);
+    } finally {
+      lookupLayer.remove();
+    }
+
+    const popover = document.createElement('div');
+    popover.setAttribute('role', 'dialog');
+    document.body.append(popover);
+    try {
+      await userEvent.keyboard('2');
+      expect(option(MEANING)).toHaveAttribute('aria-pressed', 'false');
+      await userEvent.keyboard('{Enter}');
+      expect(submits(sent)).toHaveLength(0);
+    } finally {
+      popover.remove();
+    }
+
+    await userEvent.keyboard('2');
+    const nextExample = screen.getByRole('button', { name: 'Next example' });
+    nextExample.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(screen.getByText('2 / 2')).toBeVisible();
+    expect(submits(sent)).toHaveLength(0);
+  });
+
+  it('does not let a synchronous digit key overwrite the option after Enter starts submitting', async () => {
+    const pending = deferredResponse();
+    const sent = await openTranslate(submitRoute(() => pending.promise));
+
+    await userEvent.keyboard('1');
+    expect(option('持久的；持续很久的')).toHaveAttribute('aria-pressed', 'true');
+
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }),
+      );
+    });
+
+    await waitFor(() => expect(submits(sent)).toHaveLength(1));
+    expect(submits(sent)[0].body).toMatchObject({ answer: { optionId: 'option-1' } });
+    expect(option('持久的；持续很久的')).toHaveAttribute('aria-pressed', 'true');
+    expect(option(MEANING)).toHaveAttribute('aria-pressed', 'false');
+
+    pending.resolve(resultAnswer({ result: 'incorrect', answer: MEANING, round: 2 }));
+    expect(await screen.findByText(`${MEANING} · Try again in 10 mins`)).toBeVisible();
+  });
 });

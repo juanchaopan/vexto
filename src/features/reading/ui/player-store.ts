@@ -2,9 +2,9 @@
 
 // The state of the article player (.docs/design/screens.md, 播放), shared by the reader, its
 // player bar and the list: which article is loaded, whether it plays, the current sentence, the
-// selected sentence, the speed and the queue of a continuous play. The speed is a setting of the
-// device, kept in localStorage across articles, reloads and logging out; the queue is kept in
-// sessionStorage as well as in memory (.docs/design/rules.md, 文章列表、搜索和播放).
+// speed and the queue of a continuous play. The speed is a setting of the device, kept in
+// localStorage across articles, reloads and logging out; the queue is kept in sessionStorage as
+// well as in memory (.docs/design/rules.md, 文章列表、搜索和播放).
 import { create } from 'zustand';
 import type { SentenceTiming } from '../domain/reading.ts';
 
@@ -23,19 +23,13 @@ export type PlayerArticle = {
  */
 export type PlayerStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'blocked';
 
-/** The whole article to its end, or only the selected sentence. */
-export type PlayMode = 'article' | 'sentence';
-
 export type PlayerState = {
   article: PlayerArticle | null;
   status: PlayerStatus;
-  mode: PlayMode;
   /** The current sentence: where the audio is, or where it stopped. */
   sentence: number;
-  /** True once the article has played, so the top button resumes rather than starts. */
+  /** True once the article has started or been positioned, so play resumes from `sentence`. */
   started: boolean;
-  /** The sentence whose own button was pressed; its button stops it. */
-  selected: number | null;
   speed: number;
   /** The article IDs of a continuous play, or null when there is none. */
   queue: string[] | null;
@@ -81,10 +75,8 @@ function storedQueue(): Pick<PlayerState, 'queue' | 'queueIndex'> {
 export const stoppedPlayer = {
   article: null,
   status: 'idle',
-  mode: 'article',
   sentence: 0,
   started: false,
-  selected: null,
   autoplay: null,
 } satisfies Partial<PlayerState>;
 
@@ -120,4 +112,12 @@ export function speedText(speed: number): string {
 /** True while the audio plays or is about to, rather than paused or stopped. */
 export function isPlaying(status: PlayerStatus): boolean {
   return status === 'playing' || status === 'loading';
+}
+
+/** Accessible name for the top and bottom article play/pause buttons. */
+export function playButtonLabel(status: PlayerStatus, started: boolean): string {
+  if (isPlaying(status)) {
+    return 'Pause article';
+  }
+  return started ? 'Resume article' : 'Play article';
 }

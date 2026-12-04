@@ -28,7 +28,7 @@ export function ArticleCard({ article, onOpen, onPlay }: ArticleCardProps) {
   return (
     <article
       data-article-id={article.id}
-      className="border-b border-line bg-surface px-3 py-[13px]"
+      className="cursor-pointer border-b border-line bg-surface px-3 py-[13px]"
       onClick={openFromCard}
     >
       <div className="flex items-start justify-between gap-[9px]">

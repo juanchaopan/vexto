@@ -251,4 +251,15 @@ describe('card details', () => {
     });
     expect(router.replace.mock.calls.length + router.back.mock.calls.length).toBe(1);
   });
+
+  it('does not close when Escape is pressed', async () => {
+    await openCard(cardRoute(() => json(200, { data: card })));
+    await screen.findByRole('heading', { name: 'resilient', level: 1 });
+
+    await userEvent.keyboard('{Escape}');
+
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(router.back).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'resilient', level: 1 })).toBeVisible();
+  });
 });

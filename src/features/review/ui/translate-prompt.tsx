@@ -6,13 +6,21 @@
 // a Chinese meaning with its part of speech below. A chosen option shows pressed. Once the answer
 // is sent the options are read-only; after a wrong answer the chosen option turns red with a
 // cross. Every word of the examples can be looked up in the card's example.
+import { useEffect } from 'react';
 import { ExampleCarousel } from '../../../lib/ui/example-carousel.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import {
+  blurOnPointerClick,
+  hasModifier,
+  hasOpenOverlay,
+  isTextEditableTarget,
+} from '../../../lib/ui/keyboard.ts';
 import { useLookupBridge } from '../../../lib/ui/lookup-bridge.ts';
 import type { TranslateOption, TranslateQuestion } from './review-api.ts';
 import {
   chooseOption,
   isLocked,
+  sessionOf,
   showExample,
   useSession,
   type ReviewSession,
@@ -37,20 +45,59 @@ const optionClass =
 const wrongClass =
   'border-danger! bg-[color-mix(in_srgb,var(--color-danger)_10%,var(--color-surface))]! text-danger opacity-100!';
 
+const OPTION_KEYS = new Set(['1', '2', '3', '4']);
+
+function optionIndexForKey(event: KeyboardEvent): number | null {
+  if (
+    event.defaultPrevented ||
+    hasModifier(event) ||
+    !OPTION_KEYS.has(event.key) ||
+    hasOpenOverlay() ||
+    isTextEditableTarget(event.target)
+  ) {
+    return null;
+  }
+  return Number(event.key) - 1;
+}
+
 function Options({ options }: { options: TranslateOption[] }) {
   const chosen = useSession('translate', (session) => session.optionId);
   const locked = useSession('translate', isLocked);
   const wrong = useSession('translate', wrongChoice);
+
+  useEffect(() => {
+    if (locked) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isLocked(sessionOf('translate').getState())) {
+        return;
+      }
+      const index = optionIndexForKey(event);
+      const option = index === null ? undefined : options[index];
+      if (option) {
+        event.preventDefault();
+        chooseOption('translate', option.id);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [locked, options]);
+
   return (
     <div role="group" aria-label="Options" className="mt-2.5 grid gap-1.5">
       {options.map((option) => (
         <button
           key={option.id}
           type="button"
+          data-translate-option
           aria-pressed={chosen === option.id}
           disabled={locked}
           className={`${optionClass} ${wrong === option.id ? wrongClass : ''}`}
-          onClick={() => chooseOption('translate', option.id)}
+          onClick={(event) => {
+            blurOnPointerClick(event);
+            chooseOption('translate', option.id);
+          }}
         >
           <span className="min-w-0 flex-1">
             <span className="block">{option.meaningZh}</span>

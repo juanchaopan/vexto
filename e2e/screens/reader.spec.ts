@@ -13,9 +13,9 @@ import {
   type DemoAccount,
 } from '../support/screens.ts';
 
-// The reader and the player in their confirmed states (.docs/design/screens, 13–19, 54, 64 and
-// 69), on the demo articles. The article audio is silent; a playing state is held at a moment of
-// the audio, so the highlight and the progress stay where the design shows them.
+// The reader and the player in their confirmed states (.docs/design/screens, 13–19, 54, 64, 69
+// and 81), on the demo articles. The article audio is silent; a playing state is held at a moment
+// of the audio, so the highlight and the progress stay where the design shows them.
 
 test.describe.configure({ mode: 'default', timeout: 120_000 });
 const expect = baseExpect.configure({ timeout: 20_000 });
@@ -86,20 +86,29 @@ test('14 playing, the third sentence highlighted', async () => {
   await topButton('Play article').click();
   await holdInSentence(2);
   await expect(topButton('Pause article')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Pause article at sentence 3', exact: true }),
+  ).toBeVisible();
   await expect(player().getByText(`${lunar.title} · 3/10`)).toBeVisible();
   await captureScreen(page, '14-reader-playing');
 });
 
-test('15 one sentence played and still selected', async () => {
+test('15 paused on the fifth sentence', async () => {
   await openArticle();
-  await page.getByRole('button', { name: 'Play sentence 5', exact: true }).click();
+  await page.getByRole('button', { name: 'Play from sentence 5', exact: true }).click();
+  await holdInSentence(4);
+  const pauseSentence5 = page.getByRole('button', {
+    name: 'Pause article at sentence 5',
+    exact: true,
+  });
+  await expect(pauseSentence5).toBeVisible();
+  await pauseSentence5.click();
+  await expect(topButton('Resume article')).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'Stop sentence 5 and clear the selection' }),
+    page.getByRole('button', { name: 'Resume from sentence 5', exact: true }),
   ).toBeVisible();
-  // The sentence plays to its end, where the player stops by itself.
-  await holdAudioAt(page, sentenceStartMs(lunar, 5));
-  await expect(topButton('Play article from sentence 5')).toBeVisible();
-  await captureScreen(page, '15-reader-sentence-selected');
+  await expect(player().getByText(`${lunar.title} · 5/10`)).toBeVisible();
+  await captureScreen(page, '15-reader-paused');
 });
 
 test('16 the speed panel at 1.25×', async () => {
@@ -119,8 +128,28 @@ test('17 a continuous play with the next-article button', async () => {
   await openArticle();
   await playAll();
   await holdInSentence(5);
+  await expect(
+    page.getByRole('button', { name: 'Pause article at sentence 6', exact: true }),
+  ).toBeVisible();
   await expect(player().getByRole('button', { name: 'Next article' })).toBeVisible();
   await captureScreen(page, '17-reader-continuous');
+});
+
+test('81 playing with keyboard focus on another sentence button', async () => {
+  await openArticle();
+  await topButton('Play article').click();
+  await holdInSentence(2);
+  await expect(
+    page.getByRole('button', { name: 'Pause article at sentence 3', exact: true }),
+  ).toBeVisible();
+  const target = page.locator('[data-sentence-play="4"]');
+  await page.locator('[data-sentence-play="3"]').focus();
+  await page.keyboard.press('Tab');
+  await expect(target).toBeFocused();
+  await expect
+    .poll(() => target.evaluate((element) => element.matches(':focus-visible')))
+    .toBe(true);
+  await captureScreen(page, '81-reader-keyboard-focus');
 });
 
 test('19 the browser refusing to go on by itself: Tap to continue', async () => {

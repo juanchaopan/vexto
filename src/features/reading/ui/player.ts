@@ -5,10 +5,11 @@
 // pages, and an element the person once started may start the next article by itself. The
 // element is made on first use; tests give the player a stand-in through setAudioFactory().
 //
-// The current sentence follows the audio's time and the sentence timings. A sentence's own button
-// plays that sentence and stops at its end. The playback address is a presigned URL valid for ten
-// minutes; it is fetched again when it is about to expire, and when the audio fails after it
-// expired. A browser that refuses to start audio without a tap leaves the player `blocked`, and
+// The current sentence follows the audio's time and the sentence timings. Both the article play
+// buttons and each sentence's own button play continuously to the end of the article (and on to
+// the next queued article when a queue is active). The playback address is a presigned URL valid
+// for ten minutes; it is fetched again when it is about to expire, and when the audio fails after
+// it expired. A browser that refuses to start audio without a tap leaves the player `blocked`, and
 // the player bar offers Tap to continue.
 //
 // A continuous play moves through its queue: in the foreground an article that ends sends the
@@ -39,7 +40,7 @@ import {
   forgetArticle,
   type ReaderArticle,
 } from './article-api.ts';
-import { isPlaying, stoppedPlayer, usePlayerStore, type PlayMode } from './player-store.ts';
+import { isPlaying, stoppedPlayer, usePlayerStore } from './player-store.ts';
 import { feedName } from './source-mark.tsx';
 
 export const PLAY_FAILED = "Couldn't play this article.";
@@ -80,7 +81,9 @@ let prepared = false;
 let connection: Connection | null = null;
 let address: { articleId: string; url: string; expiresAt: number } | null = null;
 let frame = 0;
+let playToken = 0;
 let pendingStep: ReturnType<typeof setTimeout> | undefined;
+let loadingFromUnplayed = false;
 
 const state = () => usePlayerStore.getState();
 const set = usePlayerStore.setState;
@@ -133,27 +136,18 @@ function runFrames() {
 }
 
 function follow() {
-  const { article, status, mode, selected, sentence } = state();
+  const { article, status, sentence } = state();
   if (!article || !audio || status !== 'playing') {
     return;
   }
-  const ms = audio.currentTime * 1000;
-  if (mode === 'sentence' && selected !== null) {
-    if (ms >= article.timings[selected].endMs) {
-      set({ status: 'paused', sentence: selected });
-      audio.pause();
-      stopFrames();
-      releaseAudioFocus(holder);
-    }
-    return;
-  }
-  const current = sentenceAt(article.timings, ms);
+  const current = sentenceAt(article.timings, audio.currentTime * 1000);
   if (current !== sentence) {
     set({ sentence: current });
   }
 }
 
 function halt() {
+  loadingFromUnplayed = false;
   stopFrames();
   audio?.pause();
 }
@@ -185,19 +179,28 @@ export function preparePlayback(): void {
   }
 }
 
-async function ensureAddress(articleId: string, target: PlayerAudio, queryClient: QueryClient) {
+async function ensureAddress(
+  articleId: string,
+  token: number,
+  target: PlayerAudio,
+  queryClient: QueryClient,
+): Promise<boolean> {
   if (address?.articleId === articleId && address.expiresAt - ADDRESS_MARGIN_MS > Date.now()) {
-    return;
+    return stillLoading(articleId, token);
   }
   const fresh = await fetchPlaybackAddress(queryClient, articleId);
+  if (!stillLoading(articleId, token)) {
+    return false;
+  }
   address = { articleId, url: fresh.url, expiresAt: Date.parse(fresh.expiresAt) };
   target.src = fresh.url;
+  return true;
 }
 
 /** The player stops where it is and says the article could not play. */
 function failed(error: unknown, retry: () => void, unplayed = false) {
   halt();
-  set(unplayed ? { status: 'idle', started: false } : { status: 'paused' });
+  set(unplayed ? { status: 'idle', started: false, sentence: 0 } : { status: 'paused' });
   releaseAudioFocus(holder);
   if (isAccessError(error)) {
     return;
@@ -206,12 +209,13 @@ function failed(error: unknown, retry: () => void, unplayed = false) {
   showToast(PLAY_FAILED, retryable ? { retry } : {});
 }
 
-function stillLoading(articleId: string) {
-  return state().article?.id === articleId && state().status === 'loading';
+function stillLoading(articleId: string, token: number) {
+  return playToken === token && state().article?.id === articleId && state().status === 'loading';
 }
 
 async function startAudio(
   articleId: string,
+  token: number,
   target: PlayerAudio,
   retry: () => void,
   unplayed: boolean,
@@ -219,59 +223,58 @@ async function startAudio(
   try {
     await target.play();
   } catch (error) {
-    if (!stillLoading(articleId)) {
+    if (!stillLoading(articleId, token)) {
       return;
     }
     if (error instanceof DOMException && error.name === 'NotAllowedError') {
+      loadingFromUnplayed = false;
       set({ status: 'blocked' });
     } else {
       failed(error, retry, unplayed);
     }
     return;
   }
-  if (stillLoading(articleId)) {
+  if (stillLoading(articleId, token)) {
+    loadingFromUnplayed = false;
     set({ status: 'playing' });
     runFrames();
   }
 }
 
-async function playFrom(index: number, mode: PlayMode): Promise<void> {
-  const { article, speed, started } = state();
+async function playFrom(index: number): Promise<void> {
+  const { article, speed, started, status } = state();
   if (!article || !connection) {
     return;
   }
-  const retry = () => void playFrom(index, mode);
-  const unplayed = !started && mode === 'article';
+  const token = ++playToken;
+  const retry = () => void playFrom(index);
+  const unplayed = status === 'loading' ? loadingFromUnplayed : !started;
+  loadingFromUnplayed = unplayed;
   cancelStep();
   takeAudioFocus(holder);
-  set({
-    status: 'loading',
-    mode,
-    sentence: index,
-    selected: mode === 'sentence' ? index : null,
-    started: started || mode === 'article',
-  });
+  set({ status: 'loading', sentence: index, started: true });
   const target = element();
   try {
-    await ensureAddress(article.id, target, connection.queryClient);
+    const ready = await ensureAddress(article.id, token, target, connection.queryClient);
+    if (!ready) {
+      return;
+    }
   } catch (error) {
-    failed(error, retry, unplayed);
+    if (stillLoading(article.id, token)) {
+      failed(error, retry, unplayed);
+    }
     return;
   }
-  if (stillLoading(article.id)) {
+  if (stillLoading(article.id, token)) {
     target.playbackRate = speed;
     target.currentTime = article.timings[index].startMs / 1000;
-    await startAudio(article.id, target, retry, unplayed);
+    await startAudio(article.id, token, target, retry, unplayed);
   }
 }
 
 function onEnded() {
   stopFrames();
-  const { mode, queue } = state();
-  if (mode === 'sentence') {
-    set({ status: 'paused' });
-    releaseAudioFocus(holder);
-  } else if (queue) {
+  if (state().queue !== null) {
     void advance();
   } else {
     set({ status: 'idle', started: false, sentence: 0 });
@@ -281,16 +284,16 @@ function onEnded() {
 
 /** The audio failed while playing: an expired address is fetched again, anything else stops. */
 function onMediaError() {
-  const { status, sentence, mode } = state();
+  const { status, sentence } = state();
   if (status !== 'playing') {
     return;
   }
   if (address && address.expiresAt - ADDRESS_MARGIN_MS <= Date.now()) {
     address = null;
-    void playFrom(sentence, mode);
+    void playFrom(sentence);
     return;
   }
-  failed(new Error('The audio failed to play.'), () => void playFrom(sentence, mode));
+  failed(new Error('The audio failed to play.'), () => void playFrom(sentence));
 }
 
 /** The system paused the audio, as for a call or a headset button. */
@@ -310,41 +313,84 @@ export function pause(): void {
 }
 
 /**
- * The top play button and the player's play button: pauses the article while it plays, and
- * otherwise plays to the end from the selected sentence, the paused place or the beginning.
+ * The top play button and the player's play button: pauses while playing, resumes when blocked,
+ * and otherwise plays continuously from the paused sentence or the beginning.
  */
 export function toggle(): void {
-  const { status, mode, selected, started, sentence } = state();
-  if (isPlaying(status) && mode === 'article') {
+  const { status, started, sentence } = state();
+  if (isPlaying(status)) {
+    pause();
+    return;
+  }
+  if (status === 'blocked') {
+    resume();
+    return;
+  }
+  preparePlayback();
+  void playFrom(started ? sentence : 0);
+}
+
+/** A sentence's own button: pauses the active playing sentence, or plays continuously from it. */
+export function playSentence(index: number): void {
+  const { status, sentence } = state();
+  if (isPlaying(status) && sentence === index) {
     pause();
     return;
   }
   preparePlayback();
-  void playFrom(selected ?? (started ? sentence : 0), 'article');
+  void playFrom(index);
 }
 
-/** A sentence's own button: plays only that sentence, or stops it and clears the selection. */
-export function playSentence(index: number): void {
-  if (state().selected === index) {
-    halt();
-    set({ status: 'idle', mode: 'article', selected: null, started: false, sentence: 0 });
-    releaseAudioFocus(holder);
-    return;
-  }
-  preparePlayback();
-  void playFrom(index, 'sentence');
-}
-
-/** The progress slider: moves to a sentence, playing on from there when the audio plays. */
+/**
+ * The progress slider and sentence stepping: moves to a sentence, keeping playback going when
+ * active or highlighting and positioning on the sentence without auto-playing when stopped.
+ */
 export function seek(index: number): void {
-  const { article } = state();
-  if (!article) {
+  const { article, status } = state();
+  if (!article || article.timings.length === 0 || !Number.isFinite(index)) {
     return;
   }
-  set({ sentence: index, started: true, selected: null, mode: 'article' });
-  if (audio && address?.articleId === article.id) {
-    audio.currentTime = article.timings[index].startMs / 1000;
+  const target = Math.max(0, Math.min(article.timings.length - 1, Math.trunc(index)));
+  if (status === 'loading') {
+    void playFrom(target);
+    return;
   }
+  if (status === 'playing') {
+    set({ sentence: target, started: true });
+  } else {
+    set({ sentence: target, started: true, status: 'paused' });
+  }
+  if (audio && address?.articleId === article.id) {
+    audio.currentTime = article.timings[target].startMs / 1000;
+  }
+}
+
+function canAdvanceFrom(articleId: string, allowAdvance: boolean): boolean {
+  const { queue, queueIndex } = state();
+  return (
+    allowAdvance && queue !== null && pendingStep === undefined && queue[queueIndex] === articleId
+  );
+}
+
+/** Steps by one sentence following seek rules, or advances the queue past the last sentence. */
+export function stepSentence(delta: -1 | 1, options?: { allowAdvance?: boolean }): boolean {
+  const { article, sentence } = state();
+  if (!article || article.timings.length === 0) {
+    return false;
+  }
+  const next = sentence + delta;
+  if (next < 0) {
+    return false;
+  }
+  if (next >= article.timings.length) {
+    if (canAdvanceFrom(article.id, options?.allowAdvance ?? true)) {
+      void advance();
+      return true;
+    }
+    return false;
+  }
+  seek(next);
+  return true;
 }
 
 export function setSpeed(speed: number): void {
@@ -357,7 +403,7 @@ export function setSpeed(speed: number): void {
 /** Tap to continue, and the lock screen's play: plays on from the current sentence. */
 export function resume(): void {
   preparePlayback();
-  void playFrom(state().sentence, 'article');
+  void playFrom(state().sentence);
 }
 
 /** True while an article plays or a continuous play is under way. */
@@ -372,10 +418,8 @@ export function stop(): void {
   cancelStep();
   set({
     status: 'idle',
-    mode: 'article',
     sentence: 0,
     started: false,
-    selected: null,
     queue: null,
     queueIndex: 0,
     autoplay: null,
@@ -414,17 +458,15 @@ export function open(article: ReaderArticle): void {
     set({
       article: toPlayerArticle(article),
       status: 'idle',
-      mode: 'article',
       sentence: 0,
       started: false,
-      selected: null,
       queue: queued ? current.queue : null,
       queueIndex: queued ? current.queueIndex : 0,
     });
   }
   if (state().autoplay === article.id) {
     set({ autoplay: null });
-    void playFrom(0, 'article');
+    void playFrom(0);
   }
 }
 
@@ -441,7 +483,7 @@ export function startQueue(ids: readonly string[], startId: string): void {
   const queue = queueFrom(ids, startId);
   halt();
   cancelStep();
-  set({ queue, queueIndex: 0, status: 'idle', selected: null, started: false, sentence: 0 });
+  set({ queue, queueIndex: 0, status: 'idle', started: false, sentence: 0 });
   if (state().article?.id === queue[0]) {
     set({ article: null });
   }

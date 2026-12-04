@@ -10,9 +10,10 @@ import { useRef } from 'react';
 import { useBottomBar } from '../../../lib/ui/bottom-bar.ts';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import { blurOnPointerClick } from '../../../lib/ui/keyboard.ts';
 import { choiceRowClass, Popover, PopoverTitle, usePopover } from '../../../lib/ui/popover.tsx';
 import { advance, resume, seek, setSpeed, toggle } from './player.ts';
-import { isPlaying, speedText, SPEEDS, usePlayerStore } from './player-store.ts';
+import { isPlaying, playButtonLabel, speedText, SPEEDS, usePlayerStore } from './player-store.ts';
 
 export type PlayerBarProps = {
   title: string;
@@ -67,9 +68,9 @@ function SpeedControl() {
 
 export function PlayerBar({ title, sentenceCount, sentence, current }: PlayerBarProps) {
   const status = usePlayerStore((state) => (current ? state.status : 'idle'));
-  const mode = usePlayerStore((state) => state.mode);
+  const started = usePlayerStore((state) => current && state.started);
   const queued = usePlayerStore((state) => current && state.queue !== null);
-  const playing = isPlaying(status) && mode === 'article';
+  const playing = isPlaying(status);
   const bar = useRef<HTMLElement>(null);
   useBottomBar(bar);
   return (
@@ -87,8 +88,11 @@ export function PlayerBar({ title, sentenceCount, sentence, current }: PlayerBar
           <Button
             variant="primary"
             shape="icon"
-            aria-label={playing ? 'Pause article' : 'Play article'}
-            onClick={toggle}
+            aria-label={playButtonLabel(status, started)}
+            onClick={(event) => {
+              blurOnPointerClick(event);
+              toggle();
+            }}
           >
             <Icon name={playing ? 'pause' : 'play'} />
           </Button>

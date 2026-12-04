@@ -1,11 +1,11 @@
 // The interface's button (.docs/design/screens.md, 视觉): at least 44×44 CSS pixels, a thin border
 // and a small radius. `primary` is the filled main action, `flat` has no border or fill, and the
 // `icon` shape is a square button that shows only an icon.
-import type { ButtonHTMLAttributes } from 'react';
+import type { ComponentProps } from 'react';
 
 export type ButtonVariant = 'default' | 'primary' | 'flat';
 
-export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+export type ButtonProps = ComponentProps<'button'> & {
   variant?: ButtonVariant;
   shape?: 'text' | 'icon';
 };
