@@ -47,6 +47,49 @@ const cardTitle = (page: Page, title: string) =>
 const playerOf = (page: Page) => page.getByRole('region', { name: 'Article player' });
 
 /**
+ * Checks that every visible button in the player bar meets the 44×44 touch-target minimum and
+ * sits on one horizontal line inside the bar without overflowing the viewport.
+ */
+async function expectPlayerSingleLineLayout(page: Page) {
+  const bar = playerOf(page);
+  await expect(bar).toBeVisible();
+  const layout = await bar.evaluate((section) => {
+    const barRect = section.getBoundingClientRect();
+    const buttons = Array.from(section.querySelectorAll('button')).map((button) => {
+      const rect = button.getBoundingClientRect();
+      return {
+        label: button.getAttribute('aria-label') ?? button.textContent?.trim() ?? '',
+        width: rect.width,
+        height: rect.height,
+        left: rect.left,
+        right: rect.right,
+        centerY: rect.top + rect.height / 2,
+      };
+    });
+    return {
+      docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+      barOverflow: section.scrollWidth > section.clientWidth,
+      barRect: { left: barRect.left, right: barRect.right },
+      buttons,
+    };
+  });
+  expect(layout.docOverflow).toBe(false);
+  expect(layout.barOverflow).toBe(false);
+  expect(layout.buttons.length).toBeGreaterThanOrEqual(4);
+  const firstCenterY = layout.buttons[0].centerY;
+  for (const button of layout.buttons) {
+    expect(button.width, `${button.label} width`).toBeGreaterThanOrEqual(44);
+    expect(button.height, `${button.label} height`).toBeGreaterThanOrEqual(44);
+    expect(button.left, `${button.label} left`).toBeGreaterThanOrEqual(layout.barRect.left - 0.5);
+    expect(button.right, `${button.label} right`).toBeLessThanOrEqual(layout.barRect.right + 0.5);
+    expect(
+      Math.abs(button.centerY - firstCenterY),
+      `${button.label} single line`,
+    ).toBeLessThanOrEqual(2);
+  }
+}
+
+/**
  * Waits until the article plays. A browser that refuses to start audio without a tap shows Tap
  * to continue, which is pressed as a person would.
  */
@@ -204,6 +247,131 @@ test('unified sentence playback and keyboard shortcuts work in the reader', asyn
   await page.keyboard.press('ArrowUp');
   await expect(pauseSentence3).toBeVisible();
   await expect(page.locator('[data-sentence-row="2"][data-active]')).toBeVisible();
+});
+
+test('player previous and next sentence buttons navigate sentences and advance a queue', async ({
+  page: signInPage,
+}, testInfo) => {
+  const page = await memberOnArticles(signInPage, 'sentence-nav', testInfo);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await cardTitle(page, newest.title).click();
+  await expect(page).toHaveURL(new RegExp(`/articles/${newest.id}$`));
+  await expect(page.getByRole('heading', { name: newest.title, level: 1 })).toBeVisible();
+
+  const bar = playerOf(page);
+  const previousButton = bar.getByRole('button', { name: 'Previous sentence' });
+  const nextButton = bar.getByRole('button', { name: 'Next sentence' });
+  const slider = bar.getByRole('slider', { name: 'Article progress' });
+
+  // At sentence 1 without a queue, Previous is disabled, Next is enabled, and every player button
+  // fits on a single line at 390px with >= 44×44 touch targets.
+  await expect(previousButton).toBeDisabled();
+  await expect(nextButton).toBeEnabled();
+  await expect(bar.getByText(`${newest.title} · 1/10`)).toBeVisible();
+  await expect(slider).toHaveValue('0');
+  await expect(page.locator('[data-sentence-row][data-active]')).toHaveCount(0);
+  await expectPlayerSingleLineLayout(page);
+
+  // Clicking Next and Previous while unplayed or paused updates sentence highlight, progress text,
+  // and slider without starting playback.
+  await nextButton.click();
+  await expect(bar.getByText(`${newest.title} · 2/10`)).toBeVisible();
+  await expect(slider).toHaveValue('1');
+  await expect(page.locator('[data-sentence-row="1"][data-active]')).toBeVisible();
+  await expect(previousButton).toBeEnabled();
+  await expect(nextButton).toBeEnabled();
+  await expect(bar.getByRole('button', { name: 'Resume article' })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Resume from sentence 2', exact: true }),
+  ).toBeVisible();
+
+  await nextButton.click();
+  await expect(bar.getByText(`${newest.title} · 3/10`)).toBeVisible();
+  await expect(slider).toHaveValue('2');
+  await expect(page.locator('[data-sentence-row="2"][data-active]')).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Resume article' })).toBeVisible();
+
+  await previousButton.click();
+  await expect(bar.getByText(`${newest.title} · 2/10`)).toBeVisible();
+  await expect(slider).toHaveValue('1');
+  await expect(page.locator('[data-sentence-row="1"][data-active]')).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Resume article' })).toBeVisible();
+
+  await previousButton.click();
+  await expect(bar.getByText(`${newest.title} · 1/10`)).toBeVisible();
+  await expect(slider).toHaveValue('0');
+  await expect(page.locator('[data-sentence-row="0"][data-active]')).toBeVisible();
+  await expect(previousButton).toBeDisabled();
+  await expect(bar.getByRole('button', { name: 'Resume article' })).toBeVisible();
+
+  // While playing, Next and Previous step to the target sentence and keep playing.
+  const playback = page.waitForResponse(
+    (response) => response.url().endsWith('/api/media/playback') && response.status() === 200,
+  );
+  await bar.getByRole('button', { name: 'Resume article' }).click();
+  await playback;
+  await expectPlaying(page);
+
+  await nextButton.click();
+  await expect(bar.getByText(`${newest.title} · 2/10`)).toBeVisible();
+  await expect(slider).toHaveValue('1');
+  await expect(page.locator('[data-sentence-row="1"][data-active]')).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Pause article' })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Pause article at sentence 2', exact: true }),
+  ).toBeVisible();
+  await expect(previousButton).toBeEnabled();
+
+  await previousButton.click();
+  await expect(bar.getByText(`${newest.title} · 1/10`)).toBeVisible();
+  await expect(slider).toHaveValue('0');
+  await expect(page.locator('[data-sentence-row="0"][data-active]')).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Pause article' })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Pause article at sentence 1', exact: true }),
+  ).toBeVisible();
+  await expect(previousButton).toBeDisabled();
+
+  // Without a queue, seeking or stepping to the last sentence disables Next while keeping Previous
+  // enabled.
+  await bar.getByRole('button', { name: 'Pause article' }).click();
+  await expect(bar.getByRole('button', { name: 'Resume article' })).toBeVisible();
+  await slider.fill('9');
+  await expect(bar.getByText(`${newest.title} · 10/10`)).toBeVisible();
+  await expect(slider).toHaveValue('9');
+  await expect(page.locator('[data-sentence-row="9"][data-active]')).toBeVisible();
+  await expect(previousButton).toBeEnabled();
+  await expect(nextButton).toBeDisabled();
+
+  await previousButton.click();
+  await expect(bar.getByText(`${newest.title} · 9/10`)).toBeVisible();
+  await expect(nextButton).toBeEnabled();
+  await nextButton.click();
+  await expect(bar.getByText(`${newest.title} · 10/10`)).toBeVisible();
+  await expect(nextButton).toBeDisabled();
+
+  // With a continuous play queue, reaching the last sentence keeps Next enabled, and clicking it
+  // advances to the next queued article.
+  await page.getByRole('button', { name: 'Articles', exact: true }).first().click();
+  await expect(page).toHaveURL(/\/$/);
+  await page.getByRole('button', { name: 'Play all articles' }).click();
+  await expect(page).toHaveURL(new RegExp(`/articles/${newest.id}$`));
+  await expectPlaying(page);
+  await expect(bar.getByRole('button', { name: 'Next article' })).toBeVisible();
+  await expectPlayerSingleLineLayout(page);
+
+  await bar.getByRole('button', { name: 'Pause article' }).click();
+  await expect(bar.getByRole('button', { name: 'Resume article' })).toBeVisible();
+  await slider.fill('9');
+  await expect(bar.getByText(`${newest.title} · 10/10`)).toBeVisible();
+  await expect(slider).toHaveValue('9');
+  await expect(previousButton).toBeEnabled();
+  await expect(nextButton).toBeEnabled();
+
+  await nextButton.click();
+  await expect(page).toHaveURL(new RegExp(`/articles/${second.id}$`));
+  await expect(page.getByRole('heading', { name: second.title, level: 1 })).toBeVisible();
+  await expectPlaying(page);
 });
 
 test('an article that no longer exists sends the member back to the list', async ({
