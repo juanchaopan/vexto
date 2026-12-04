@@ -15,7 +15,9 @@ import {
   type SelectionToolRequest,
 } from '../../../lib/ui/lookup-bridge.ts';
 import { setSpeechElementFactory, type SpeechElement } from '../../../lib/ui/speech-audio.ts';
+import { dragSelectWords, waitSelectionTurn } from '../../../lib/ui/testing.ts';
 import { dismissToast, ToastViewport } from '../../../lib/ui/toast.tsx';
+import { ReaderText } from '../../reading/ui/reader-text.tsx';
 import { LookupHost } from './lookup-host.tsx';
 import { closeAllLayers } from './lookup-store.ts';
 import { closeSelectionTool } from './selection-tool.tsx';
@@ -124,6 +126,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  window.getSelection()?.removeAllRanges();
   act(() => {
     dismissToast();
     closeAllLayers();
@@ -798,5 +801,177 @@ describe('focus flow and keyboard navigation', () => {
     slider.dispatchEvent(leftEvent);
     expect(leftEvent.defaultPrevented).toBe(false);
     expect(within(ready).getByText('1 / 2')).toBeVisible();
+  });
+});
+
+const READER_SENTENCES = [{ index: 0, paragraphIndex: 0, text: SENTENCE }];
+
+function renderReaderHost(): HTMLElement {
+  renderHost(
+    <ReaderText
+      articleId="article-1"
+      sentences={READER_SENTENCES}
+      active={null}
+      playing={false}
+      onPlaySentence={vi.fn()}
+    />,
+  );
+  return document.querySelector('[data-lookup-text]') as HTMLElement;
+}
+
+describe('lingering text selection after drag lookup', () => {
+  it('stays closed when Close is clicked while the article selection remains', async () => {
+    const articleText = renderReaderHost();
+
+    dragSelectWords(articleText, 'resilient', 'enough');
+    const ready = await explained('resilient');
+    expect(sent).toHaveLength(1);
+
+    await userEvent.click(within(ready).getByRole('button', { name: 'Close this explanation' }));
+    await waitSelectionTurn();
+
+    noLayers();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('keeps the selected example when Next and Previous example are clicked while the article selection remains', async () => {
+    const articleText = renderReaderHost();
+
+    dragSelectWords(articleText, 'resilient', 'enough');
+    const ready = await explained('resilient');
+    expect(within(ready).getByText('1 / 2')).toBeVisible();
+    expect(sent).toHaveLength(1);
+
+    await userEvent.click(within(ready).getByRole('button', { name: 'Next example' }));
+    await waitSelectionTurn();
+
+    expect(within(ready).getByText('2 / 2')).toBeVisible();
+    expect(shownExample(ready)).toBe(SECOND_EXAMPLE);
+    expect(sent).toHaveLength(1);
+
+    await userEvent.click(within(ready).getByRole('button', { name: 'Previous example' }));
+    await waitSelectionTurn();
+
+    expect(within(ready).getByText('1 / 2')).toBeVisible();
+    expect(shownExample(ready)).toBe(FIRST_EXAMPLE);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('keeps a nested explanation steady and closed when its buttons are clicked while the example selection remains', async () => {
+    renderHost();
+    lookUp();
+    const parent = await explained('resilient');
+    answer('/api/lookups', () => json(201, { data: coating }));
+
+    dragSelectWords(parent, 'new', 'coating');
+    const nested = await explained('coating');
+    expect(sent).toHaveLength(2);
+
+    await userEvent.click(within(nested).getByRole('button', { name: 'Next example' }));
+    await waitSelectionTurn();
+
+    expect(screen.getAllByRole('region', { name: /^Explanation/ })).toHaveLength(2);
+    expect(within(nested).getByText('2 / 2')).toBeVisible();
+    expect(shownExample(nested)).toBe(SECOND_EXAMPLE);
+    expect(sent).toHaveLength(2);
+
+    await userEvent.click(within(nested).getByRole('button', { name: 'Close this explanation' }));
+    await waitSelectionTurn();
+
+    expect(screen.getAllByRole('region', { name: /^Explanation/ })).toHaveLength(1);
+    expect(layer('resilient')).not.toHaveAttribute('inert');
+    expect(sent).toHaveLength(2);
+  });
+
+  it('does not re-trigger lookup when Add word, Play word, or Refresh this example is clicked while the selection remains', async () => {
+    const saver = vi.fn(async () => 'card-9');
+    const remove = provideWordSaver(saver);
+    try {
+      const refreshedText = 'A resilient team keeps working when the weather turns bad.';
+      answer('/api/media/playback', () =>
+        json(200, {
+          data: {
+            url: 'https://audio.test/word.mp3',
+            expiresAt: '2026-11-23T10:10:00.000Z',
+            durationMs: 600,
+          },
+        }),
+      );
+      answer('refresh', () =>
+        json(200, {
+          data: { id: 'example-3', position: 0, text: refreshedText, targetRanges: [[2, 11]] },
+        }),
+      );
+      const articleText = renderReaderHost();
+
+      dragSelectWords(articleText, 'resilient', 'enough');
+      const ready = await explained('resilient');
+      expect(sent.filter((request) => request.path === '/api/lookups')).toHaveLength(1);
+
+      await userEvent.click(within(ready).getByRole('button', { name: 'Play word' }));
+      await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word.mp3']));
+      await waitSelectionTurn();
+      expect(sent.filter((request) => request.path === '/api/lookups')).toHaveLength(1);
+
+      await userEvent.click(within(ready).getByRole('button', { name: 'Refresh this example' }));
+      await waitFor(() => expect(shownExample(ready)).toBe(refreshedText));
+      await waitSelectionTurn();
+      expect(sent.filter((request) => request.path === '/api/lookups')).toHaveLength(1);
+
+      await userEvent.click(within(ready).getByRole('button', { name: 'Add word' }));
+      expect(
+        await within(ready).findByRole('button', { name: 'Saved to Vocabulary' }),
+      ).toBeVisible();
+      await waitSelectionTurn();
+      expect(saver).toHaveBeenCalledTimes(1);
+      expect(sent.filter((request) => request.path === '/api/lookups')).toHaveLength(1);
+    } finally {
+      remove();
+    }
+  });
+
+  it('closes when blank space outside the popover is clicked and does not reopen', async () => {
+    const articleText = renderReaderHost();
+
+    dragSelectWords(articleText, 'resilient', 'enough');
+    await explained('resilient');
+    expect(sent).toHaveLength(1);
+
+    await userEvent.click(screen.getByText('Blank page text'));
+    await waitSelectionTurn();
+
+    noLayers();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('looks up again when the selection range is adjusted and released', async () => {
+    const articleText = renderReaderHost();
+
+    dragSelectWords(articleText, 'resilient', 'enough');
+    await explained('resilient');
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body).toMatchObject({ selection: { start: 33, end: 49 } });
+
+    answer('/api/lookups', () => json(201, { data: coating }));
+    dragSelectWords(articleText, 'resilient', 'keep');
+    await explained('coating');
+    expect(sent).toHaveLength(2);
+    expect(sent[1].body).toMatchObject({ selection: { start: 33, end: 57 } });
+  });
+
+  it('looks up a single tapped word normally after closing a drag-lookup explanation', async () => {
+    const articleText = renderReaderHost();
+
+    dragSelectWords(articleText, 'resilient', 'enough');
+    const ready = await explained('resilient');
+    await userEvent.click(within(ready).getByRole('button', { name: 'Close this explanation' }));
+    await waitSelectionTurn();
+    noLayers();
+
+    answer('/api/lookups', () => json(201, { data: coating }));
+    await userEvent.click(within(articleText).getByText('equipment'));
+    await explained('coating');
+    expect(sent).toHaveLength(2);
+    expect(sent[1].body).toMatchObject({ selection: { start: 15, end: 24 } });
   });
 });

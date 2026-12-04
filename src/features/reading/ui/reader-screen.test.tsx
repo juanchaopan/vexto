@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { formatFullDateTime } from '../../../lib/format/time-text.ts';
 import { provideLookup } from '../../../lib/ui/lookup-bridge.ts';
+import { dragSelectWords, waitSelectionTurn } from '../../../lib/ui/testing.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import { open, stepSentence, toggle } from './player.ts';
 import { usePlayerStore } from './player-store.ts';
@@ -84,6 +85,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  window.getSelection()?.removeAllRanges();
   act(() => dismissToast());
   cleanup();
 });
@@ -686,6 +688,40 @@ describe('looking words up', () => {
     await openReader();
 
     expect(screen.getByRole('button', { name: 'Select words for lookup' })).toBeDisabled();
+  });
+
+  it('handles cross-sentence drag selections, range adjustments, and ignores sentence play clicks while selection lingers', async () => {
+    const bridge = { lookUp: vi.fn(), openSelectionTool: vi.fn() };
+    const remove = provideLookup(bridge);
+    try {
+      await openReader();
+      const articleText = document.querySelector('[data-lookup-text]') as HTMLElement;
+
+      dragSelectWords(articleText, 'sticky.', 'clings');
+      await waitFor(() => expect(bridge.lookUp).toHaveBeenCalledTimes(1));
+      expect(bridge.lookUp).toHaveBeenNthCalledWith(1, {
+        context: { kind: 'article', articleId: 'a', firstSentence: 0, lastSentence: 1 },
+        contextText: 'Moon dust is sticky. It clings to suits.',
+        selection: { start: 13, end: 30 },
+      });
+
+      // Clicking a sentence play button while the selection lingers plays without re-triggering lookup.
+      await userEvent.click(screen.getByRole('button', { name: 'Play from sentence 2' }));
+      await waitFor(() => expect(audio.paused).toBe(false));
+      await waitSelectionTurn();
+      expect(bridge.lookUp).toHaveBeenCalledTimes(1);
+
+      // Adjusting the selection range and releasing triggers a new lookup with the updated bounds.
+      dragSelectWords(articleText, 'sticky.', 'to');
+      await waitFor(() => expect(bridge.lookUp).toHaveBeenCalledTimes(2));
+      expect(bridge.lookUp).toHaveBeenNthCalledWith(2, {
+        context: { kind: 'article', articleId: 'a', firstSentence: 0, lastSentence: 1 },
+        contextText: 'Moon dust is sticky. It clings to suits.',
+        selection: { start: 13, end: 33 },
+      });
+    } finally {
+      remove();
+    }
   });
 });
 

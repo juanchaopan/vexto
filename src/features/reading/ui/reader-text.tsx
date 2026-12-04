@@ -13,6 +13,7 @@ import { useEffect, useRef, type MouseEvent, type RefObject } from 'react';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import { blurOnPointerClick } from '../../../lib/ui/keyboard.ts';
 import { useLookupBridge, type LookupBridge } from '../../../lib/ui/lookup-bridge.ts';
+import { useTextSelectionRelease } from '../../../lib/ui/text-selection.ts';
 import {
   articleSelection,
   wordPieces,
@@ -83,35 +84,18 @@ function useSelectionLookup(
   sentences: readonly ReadingSentence[],
   bridge: LookupBridge | null,
 ) {
-  useEffect(() => {
-    if (!bridge) {
-      return;
-    }
-    const lookUpSelection = () => {
-      const selection = window.getSelection();
-      if (!selection || selection.isCollapsed || !selection.anchorNode || !selection.focusNode) {
-        return;
-      }
-      if (!container.current?.contains(selection.anchorNode)) {
-        return;
-      }
-      const anchor = pointOf(selection.anchorNode, selection.anchorOffset);
-      const focus = pointOf(selection.focusNode, selection.focusOffset);
-      if (anchor && focus) {
-        lookUpRange(bridge, articleId, sentences, anchor, focus);
-      }
-    };
-    // The selection settles after the release; read it on the next turn.
-    const onRelease = () => {
-      setTimeout(lookUpSelection, 0);
-    };
-    document.addEventListener('pointerup', onRelease);
-    document.addEventListener('touchend', onRelease);
-    return () => {
-      document.removeEventListener('pointerup', onRelease);
-      document.removeEventListener('touchend', onRelease);
-    };
-  }, [container, articleId, sentences, bridge]);
+  useTextSelectionRelease(
+    container,
+    bridge
+      ? (range) => {
+          const start = pointOf(range.startContainer, range.startOffset);
+          const end = pointOf(range.endContainer, range.endOffset);
+          if (start && end) {
+            lookUpRange(bridge, articleId, sentences, start, end);
+          }
+        }
+      : undefined,
+  );
 }
 
 export function ReaderText({
