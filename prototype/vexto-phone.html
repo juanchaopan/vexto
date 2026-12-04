@@ -19,6 +19,7 @@
         --red: light-dark(#ba3c40, #ff9b9e);
         --amber: light-dark(#89590b, #f8cb75);
         --green: light-dark(#24745a, #83d5b7);
+        --focus: light-dark(#10223d, #fff);
       }
       /* Screenshot states turn every animation and transition off. */
       html[data-static] *,
@@ -84,9 +85,16 @@
       button:disabled {
         opacity: 0.45;
       }
-      :focus-visible {
-        outline: 2px solid var(--blue);
+      :focus-visible,
+      .demo-focus-visible {
+        outline: 2px solid var(--focus);
         outline-offset: 2px;
+        box-shadow: 0 0 0 2px var(--surface);
+      }
+      .sentence button:focus-visible,
+      .sentence button.demo-focus-visible {
+        outline-offset: -2px;
+        box-shadow: none;
       }
       button.primary {
         background: linear-gradient(color-mix(in srgb, var(--blue), #fff 6%), var(--blue));
@@ -2750,19 +2758,23 @@
           const rows = sentencesOf(a);
           const words = countWords(bodyText(a));
           const minutes = Math.max(1, Math.ceil((words * 0.4) / 60));
-          const playingArticle = s.playing && s.playMode === 'article';
+          const playingArticle = s.playing;
           const topLabel = playingArticle
             ? 'Pause article'
-            : s.single != null
-              ? `Play article from sentence ${s.single + 1}`
-              : s.position
-                ? 'Resume article'
-                : 'Play article';
-          const highlight = s.playing || s.position || s.single != null;
+            : s.position
+              ? 'Resume article'
+              : 'Play article';
+          const highlight = s.playing || s.position;
           const sentences = rows
             .map((row, i) => {
-              const selected = s.single === i;
-              return `<div class="sentence ${highlight && i === s.sentence ? 'active' : ''} ${row.start ? 'paragraph-start' : ''}" data-sentence-row="${i}"><button data-sentence="${i}" aria-label="${selected ? `Stop sentence ${i + 1} and clear the selection` : `Play sentence ${i + 1}`}">${icon(selected ? 'square' : 'play')}</button><p class="selectable">${wordMarkup(row.text)}</p></div>`;
+              const isCurrent = highlight && i === s.sentence;
+              const isPlayingThis = s.playing && i === s.sentence;
+              const label = isPlayingThis
+                ? `Pause article at sentence ${i + 1}`
+                : isCurrent
+                  ? `Resume from sentence ${i + 1}`
+                  : `Play from sentence ${i + 1}`;
+              return `<div class="sentence ${isCurrent ? 'active' : ''} ${row.start ? 'paragraph-start' : ''}" data-sentence-row="${i}"><button data-sentence="${i}" aria-label="${label}">${icon(isPlayingThis ? 'pause' : 'play')}</button><p class="selectable">${wordMarkup(row.text)}</p></div>`;
             })
             .join('');
           const credit =
@@ -2773,11 +2785,16 @@
           return `${back}<article class="reader"><header class="reader-head"><div class="item-meta">${sourceMark(f)}<span>${esc(f.category)}</span></div><h1>${esc(a.title)}</h1><div class="small muted">${words} words · ${minutes} min listening</div><div class="reader-tools"><button class="primary icon" data-action="toggle" aria-label="${topLabel}">${icon(playingArticle ? 'pause' : 'play')}</button>${selectionButton('article')}</div></header><div class="text-area" data-select-scope="article">${sentences}</div>${attribution}${player(a, rows.length)}</article>`;
         }
         function player(a, total) {
-          const playingArticle = s.playing && s.playMode === 'article';
+          const playingArticle = s.playing;
           const inQueue = s.queue.length > 0;
+          const playLabel = playingArticle
+            ? 'Pause article'
+            : s.position
+              ? 'Resume article'
+              : 'Play article';
           const middle = s.blocked
             ? '<button class="primary continue-button" data-action="continue">Tap to continue</button>'
-            : `<button class="primary icon" data-action="toggle" aria-label="${playingArticle ? 'Pause' : 'Play'} article">${icon(playingArticle ? 'pause' : 'play')}</button><div class="player-track"><span>${esc(a.title)} · ${s.sentence + 1}/${total}</span><input type="range" aria-label="Article progress" min="0" max="${total - 1}" value="${s.sentence}" data-seek></div>`;
+            : `<button class="primary icon" data-action="toggle" aria-label="${playLabel}">${icon(playingArticle ? 'pause' : 'play')}</button><div class="player-track"><span>${esc(a.title)} · ${s.sentence + 1}/${total}</span><input type="range" aria-label="Article progress" min="0" max="${total - 1}" value="${s.sentence}" data-seek></div>`;
           return `<footer class="player" aria-label="Article player">${middle}<button class="speed-button" data-action="speed" aria-label="Playback speed, ${fmtSpeed(s.speed)}" aria-haspopup="dialog" aria-expanded="${s.popover === 'speed'}">${fmtSpeed(s.speed)}</button>${inQueue ? `<button class="icon flat" data-action="next-article" aria-label="Next article">${icon('skip-forward')}</button>` : ''}</footer>`;
         }
 
@@ -3418,22 +3435,16 @@
           schedule();
           updateMediaSession();
         }
-        // A sentence's own button plays only that sentence; pressing it again stops and clears the selection.
+        // A sentence's own button starts continuous playback from that sentence, or pauses the
+        // currently playing sentence while keeping its position and highlight.
         function playSentence(i) {
-          if (s.single === i) {
+          if (s.playing && s.sentence === i) {
             stopPlayback();
-            s.single = null;
-            s.position = false;
-            s.sentence = 0;
+            s.position = true;
             render();
             return;
           }
-          s.single = i;
-          s.sentence = i;
-          s.playing = true;
-          s.playMode = 'sentence';
-          render();
-          schedule();
+          startArticle(i);
         }
         // Simulated clock: each sentence lasts 1.8 s at 1×.
         function schedule() {
@@ -3781,15 +3792,15 @@
             s.queueIndex = 0;
             if (s.queue.length && openArticle(s.queue[0], true)) startArticle(0);
           },
-          // The top play button continues from the selected sentence, else from the paused position.
+          // The top and bottom play buttons pause while playing, or play/resume from the current position.
           toggle: () => {
-            if (s.playing && s.playMode === 'article') {
+            if (s.playing) {
               stopPlayback();
               render();
               return;
             }
             if (!online("Couldn't play this article.", 'toggle')) return;
-            startArticle(s.single ?? (s.position ? s.sentence : 0));
+            startArticle(s.position ? s.sentence : 0);
           },
           continue: () => startArticle(s.sentence),
           'next-article': () => nextArticle(),
@@ -4327,12 +4338,12 @@
           [
             'reader-playing',
             'Reader: playing',
-            reader({ playing: true, playMode: 'article', position: true, sentence: 2 }),
+            reader({ playing: true, position: true, sentence: 2 }),
           ],
           [
-            'reader-sentence-selected',
-            'Reader: sentence selected',
-            reader({ single: 4, sentence: 4 }),
+            'reader-paused',
+            'Reader: paused',
+            reader({ playing: false, position: true, sentence: 4 }),
           ],
           [
             'reader-speed',
@@ -4344,7 +4355,6 @@
             'Reader: continuous play',
             reader({
               playing: true,
-              playMode: 'article',
               position: true,
               sentence: 5,
               queue: fullQueue(),
@@ -4699,6 +4709,16 @@
             'review-speak-offline',
             'Speak: offline submit',
             review('Speak', { recordedSeconds: 1.8, feedback: 'offline' }),
+          ],
+          [
+            'reader-keyboard-focus',
+            'Reader: playing with keyboard focus on another sentence button',
+            reader({ playing: true, position: true, sentence: 2 }),
+            () => {
+              const target = app.querySelector('[data-sentence="4"]');
+              target?.classList.add('demo-focus-visible');
+              target?.focus({ preventScroll: true });
+            },
           ],
         ].map(([name, title, apply, after]) => ({ name, title, apply, after }));
 
