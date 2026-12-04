@@ -1,12 +1,15 @@
-// Client-side presigned URL caching for word and example playback (.docs/design/rules.md,
-// 朗读和存储上限): reuses URLs per locator within the 5-minute / expiresAt-margin window, evicts
-// failed entries on request failure, play() rejection, or audio error events, and clears cached
+// Client-side presigned URL caching and access-error handling for word and example playback
+// (.docs/design/rules.md, 朗读和存储上限 and 错误和断网): reuses URLs per locator within the
+// 5-minute / expiresAt-margin window, evicts failed entries on non-access request failure, play()
+// rejection, or audio error events, keeps query instances for access errors so the query client's
+// access handling can retry or redirect without showing a local failure row, and clears cached
 // URLs and stops playback on sign-out.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
+import { createAccessHandledClient } from '../api/access-handling.ts';
 import { pauseAllAudio, takeAudioFocus } from './audio-focus.ts';
 import { runSignOutCleanups } from './sign-out-cleanup.ts';
 import {
@@ -19,6 +22,7 @@ import {
   type SpeechElement,
   type SpeechLocator,
 } from './speech-audio.ts';
+import { SpeechFailureRow } from './speech-controls.tsx';
 
 const WORD_LOCATOR: SpeechLocator = { kind: 'lookup-word', lookupId: 'lookup-1' };
 const EXAMPLE_1_LOCATOR: SpeechLocator = {
@@ -95,15 +99,9 @@ function Harness() {
         Stop
       </button>
       <div data-testid="pending">{speech.pending ?? 'none'}</div>
+      <SpeechFailureRow speech={speech} />
       {speech.failure ? (
-        <div role="alert">
-          <span data-testid="failure-code">{speech.failure.code ?? 'playback'}</span>
-          {speech.failure.retryable ? (
-            <button type="button" onClick={() => speech.retry()}>
-              Retry
-            </button>
-          ) : null}
-        </div>
+        <span data-testid="failure-code">{speech.failure.code ?? 'playback'}</span>
       ) : null}
     </div>
   );
@@ -608,5 +606,210 @@ describe('speech cancellation and audio focus', () => {
     });
     expect(speech.playing).toBe(false);
     expect(articleHolder.pause).not.toHaveBeenCalled();
+  });
+});
+
+function errorResponse(status: number, code: string, retryable = false) {
+  return json(status, {
+    error: {
+      code,
+      message: `${code}.`,
+      retryable,
+      requestId: `req_${code.toLowerCase()}`,
+    },
+  });
+}
+
+function createAccessClient(renewSessionResult = true) {
+  const renewSession = vi.fn(async () => renewSessionResult);
+  const openSignIn = vi.fn();
+  const accessChanged = vi.fn();
+  const client = createAccessHandledClient(
+    { renewSession, openSignIn, accessChanged },
+    { queries: { retry: false }, mutations: { retry: false } },
+  );
+  queryClient = client;
+  return { client, renewSession, openSignIn, accessChanged };
+}
+
+describe('speech access error handling', () => {
+  it('keeps the query in cache on 401 so session renewal retries and caches the renewed URL without showing an alert', async () => {
+    const { client, renewSession, openSignIn, accessChanged } = createAccessClient(true);
+    mockPlayback((_locator, n) =>
+      n === 1
+        ? errorResponse(401, 'UNAUTHENTICATED')
+        : json(200, {
+            data: {
+              url: 'https://audio.test/word-renewed.mp3',
+              expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+            },
+          }),
+    );
+    renderHarness(client);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(sentLocators).toHaveLength(2));
+    await waitFor(() => expect(client.getQueryData(speechQueryKey(WORD_LOCATOR))).toBeDefined());
+    await waitFor(() => expect(screen.getByTestId('pending')).toHaveTextContent('none'));
+
+    expect(renewSession).toHaveBeenCalledTimes(1);
+    expect(openSignIn).not.toHaveBeenCalled();
+    expect(accessChanged).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText("Audio isn't available right now.")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-renewed.mp3']));
+    expect(sentLocators).toHaveLength(2);
+  });
+
+  it('opens sign-in when the automatic retry after session renewal is refused with 401 again within a minute', async () => {
+    const { client, openSignIn, accessChanged } = createAccessClient(true);
+    mockPlayback(() => errorResponse(401, 'UNAUTHENTICATED'));
+    renderHarness(client);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(openSignIn).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId('pending')).toHaveTextContent('none'));
+
+    expect(sentLocators).toHaveLength(2);
+    expect(accessChanged).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText("Audio isn't available right now.")).not.toBeInTheDocument();
+  });
+
+  it('does not bypass the 1-minute renewal throttle when Play is tapped again within a minute and refused with 401', async () => {
+    const { client, openSignIn, accessChanged } = createAccessClient(true);
+    mockPlayback((_locator, n) =>
+      n === 2
+        ? json(200, {
+            data: {
+              url: 'https://audio.test/word-short-lived.mp3',
+              expiresAt: new Date(nowMs + SPEECH_URL_EXPIRY_MARGIN_MS + 10_000).toISOString(),
+            },
+          })
+        : errorResponse(401, 'UNAUTHENTICATED'),
+    );
+    renderHarness(client);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(sentLocators).toHaveLength(2));
+    await waitFor(() => expect(client.getQueryData(speechQueryKey(WORD_LOCATOR))).toBeDefined());
+    expect(openSignIn).not.toHaveBeenCalled();
+
+    nowMs += 30_000;
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(openSignIn).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId('pending')).toHaveTextContent('none'));
+
+    expect(sentLocators).toHaveLength(3);
+    expect(accessChanged).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText("Audio isn't available right now.")).not.toBeInTheDocument();
+  });
+
+  it('opens sign-in and shows no alert on 401 when session renewal fails', async () => {
+    const { client, renewSession, openSignIn, accessChanged } = createAccessClient(false);
+    mockPlayback(() => errorResponse(401, 'UNAUTHENTICATED'));
+    renderHarness(client);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(openSignIn).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId('pending')).toHaveTextContent('none'));
+
+    expect(renewSession).toHaveBeenCalledTimes(1);
+    expect(sentLocators).toHaveLength(1);
+    expect(accessChanged).not.toHaveBeenCalled();
+    expect(
+      client.getQueryCache().find({ queryKey: speechQueryKey(WORD_LOCATOR), exact: true }),
+    ).toBeDefined();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText("Audio isn't available right now.")).not.toBeInTheDocument();
+  });
+
+  it.each(['NOT_A_MEMBER', 'TERMS_REQUIRED'] as const)(
+    'delegates 403 %s to accessChanged without evicting the query or showing an alert',
+    async (code) => {
+      const { client, renewSession, openSignIn, accessChanged } = createAccessClient(true);
+      mockPlayback(() => errorResponse(403, code));
+      renderHarness(client);
+
+      await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+      await waitFor(() => expect(accessChanged).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(screen.getByTestId('pending')).toHaveTextContent('none'));
+
+      const cachedQuery = client
+        .getQueryCache()
+        .find({ queryKey: speechQueryKey(WORD_LOCATOR), exact: true });
+      expect(cachedQuery).toBeDefined();
+      expect(accessChanged).toHaveBeenCalledWith(cachedQuery);
+      expect(renewSession).not.toHaveBeenCalled();
+      expect(openSignIn).not.toHaveBeenCalled();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByText("Audio isn't available right now.")).not.toBeInTheDocument();
+    },
+  );
+
+  it('evicts the locator and renders a retryable alert on 500 INTERNAL', async () => {
+    const { client, renewSession, openSignIn, accessChanged } = createAccessClient(true);
+    mockPlayback((_locator, n) =>
+      n === 1
+        ? errorResponse(500, 'INTERNAL', true)
+        : json(200, {
+            data: {
+              url: 'https://audio.test/word-after-internal.mp3',
+              expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+            },
+          }),
+    );
+    renderHarness(client);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toBeVisible());
+
+    expect(screen.getByText("Audio isn't available right now.")).toBeVisible();
+    expect(screen.getByTestId('failure-code')).toHaveTextContent('INTERNAL');
+    expect(client.getQueryState(speechQueryKey(WORD_LOCATOR))).toBeUndefined();
+    expect(renewSession).not.toHaveBeenCalled();
+    expect(openSignIn).not.toHaveBeenCalled();
+    expect(accessChanged).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() =>
+      expect(speech.plays).toEqual(['https://audio.test/word-after-internal.mp3']),
+    );
+    expect(sentLocators).toHaveLength(2);
+  });
+
+  it('evicts the locator and renders a retryable alert on network failure (NO_RESPONSE)', async () => {
+    const { client, renewSession, openSignIn, accessChanged } = createAccessClient(true);
+    mockPlayback((_locator, n) => {
+      if (n === 1) {
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return json(200, {
+        data: {
+          url: 'https://audio.test/word-after-offline.mp3',
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+      });
+    });
+    renderHarness(client);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toBeVisible());
+
+    expect(screen.getByText("Audio isn't available right now.")).toBeVisible();
+    expect(screen.getByTestId('failure-code')).toHaveTextContent('NO_RESPONSE');
+    expect(client.getQueryState(speechQueryKey(WORD_LOCATOR))).toBeUndefined();
+    expect(renewSession).not.toHaveBeenCalled();
+    expect(openSignIn).not.toHaveBeenCalled();
+    expect(accessChanged).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() =>
+      expect(speech.plays).toEqual(['https://audio.test/word-after-offline.mp3']),
+    );
+    expect(sentLocators).toHaveLength(2);
   });
 });
