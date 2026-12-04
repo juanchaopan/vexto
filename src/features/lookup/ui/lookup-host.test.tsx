@@ -16,6 +16,7 @@ import {
 } from '../../../lib/ui/lookup-bridge.ts';
 import { setSpeechElementFactory, type SpeechElement } from '../../../lib/ui/speech-audio.ts';
 import { dismissToast, ToastViewport } from '../../../lib/ui/toast.tsx';
+import { ReaderText } from '../../reading/ui/reader-text.tsx';
 import { LookupHost } from './lookup-host.tsx';
 import { closeAllLayers } from './lookup-store.ts';
 import { closeSelectionTool } from './selection-tool.tsx';
@@ -124,6 +125,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  window.getSelection()?.removeAllRanges();
   act(() => {
     dismissToast();
     closeAllLayers();
@@ -798,5 +800,106 @@ describe('focus flow and keyboard navigation', () => {
     slider.dispatchEvent(leftEvent);
     expect(leftEvent.defaultPrevented).toBe(false);
     expect(within(ready).getByText('1 / 2')).toBeVisible();
+  });
+});
+
+const READER_SENTENCES = [{ index: 0, paragraphIndex: 0, text: SENTENCE }];
+
+/** Creates a non-collapsed drag selection from the first word through the last word and releases. */
+function dragSelectWords(container: HTMLElement, firstWord: string, lastWord: string) {
+  const startElement = within(container).getByText(firstWord);
+  const endElement = within(container).getByText(lastWord);
+  const startNode = startElement.firstChild as Text;
+  const endNode = endElement.firstChild as Text;
+  window.getSelection()?.setBaseAndExtent(startNode, 0, endNode, endNode.length);
+  endElement.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+}
+
+function waitSelectionTurn() {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, 50);
+  });
+}
+
+describe('lingering text selection after drag lookup', () => {
+  it('stays closed when Close is clicked while the article selection remains', async () => {
+    renderHost(
+      <ReaderText
+        articleId="article-1"
+        sentences={READER_SENTENCES}
+        active={null}
+        playing={false}
+        onPlaySentence={vi.fn()}
+      />,
+    );
+    const articleText = document.querySelector('[data-lookup-text]') as HTMLElement;
+
+    dragSelectWords(articleText, 'resilient', 'enough');
+    const ready = await explained('resilient');
+    expect(sent).toHaveLength(1);
+
+    await userEvent.click(within(ready).getByRole('button', { name: 'Close this explanation' }));
+    await waitSelectionTurn();
+
+    noLayers();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('keeps the selected example when Next and Previous example are clicked while the article selection remains', async () => {
+    renderHost(
+      <ReaderText
+        articleId="article-1"
+        sentences={READER_SENTENCES}
+        active={null}
+        playing={false}
+        onPlaySentence={vi.fn()}
+      />,
+    );
+    const articleText = document.querySelector('[data-lookup-text]') as HTMLElement;
+
+    dragSelectWords(articleText, 'resilient', 'enough');
+    const ready = await explained('resilient');
+    expect(within(ready).getByText('1 / 2')).toBeVisible();
+    expect(sent).toHaveLength(1);
+
+    await userEvent.click(within(ready).getByRole('button', { name: 'Next example' }));
+    await waitSelectionTurn();
+
+    expect(within(ready).getByText('2 / 2')).toBeVisible();
+    expect(shownExample(ready)).toBe(SECOND_EXAMPLE);
+    expect(sent).toHaveLength(1);
+
+    await userEvent.click(within(ready).getByRole('button', { name: 'Previous example' }));
+    await waitSelectionTurn();
+
+    expect(within(ready).getByText('1 / 2')).toBeVisible();
+    expect(shownExample(ready)).toBe(FIRST_EXAMPLE);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('keeps a nested explanation steady and closed when its buttons are clicked while the example selection remains', async () => {
+    renderHost();
+    lookUp();
+    const parent = await explained('resilient');
+    answer('/api/lookups', () => json(201, { data: coating }));
+
+    dragSelectWords(parent, 'new', 'coating');
+    const nested = await explained('coating');
+    expect(sent).toHaveLength(2);
+
+    await userEvent.click(within(nested).getByRole('button', { name: 'Next example' }));
+    await waitSelectionTurn();
+
+    expect(screen.getAllByRole('region', { name: /^Explanation/ })).toHaveLength(2);
+    expect(within(nested).getByText('2 / 2')).toBeVisible();
+    expect(shownExample(nested)).toBe(SECOND_EXAMPLE);
+    expect(sent).toHaveLength(2);
+
+    await userEvent.click(within(nested).getByRole('button', { name: 'Close this explanation' }));
+    await waitSelectionTurn();
+
+    expect(screen.getAllByRole('region', { name: /^Explanation/ })).toHaveLength(1);
+    expect(layer('resilient')).not.toHaveAttribute('inert');
+    expect(sent).toHaveLength(2);
   });
 });
