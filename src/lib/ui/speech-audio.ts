@@ -201,7 +201,6 @@ async function fetchAndPlay(
       return;
     }
     const target = speechElement();
-    takeAudioFocus(holder);
     activePlayback = { queryClient, locator, onError: callbacks.onPlaybackError };
     target.src = url;
     await target.play();

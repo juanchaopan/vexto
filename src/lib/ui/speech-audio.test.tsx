@@ -73,11 +73,13 @@ class FakeSpeech extends EventTarget implements SpeechElement {
   }
 }
 
-function Harness({ onSpeech }: { onSpeech?: (speech: Speech) => void }) {
+let latestSpeech: Speech | null = null;
+
+function Harness() {
   const speech = useSpeech();
   useEffect(() => {
-    onSpeech?.(speech);
-  }, [onSpeech, speech]);
+    latestSpeech = speech;
+  }, [speech]);
   return (
     <div>
       <button type="button" onClick={() => speech.play('word', WORD_LOCATOR)}>
@@ -121,34 +123,23 @@ function createQueryClient() {
   });
 }
 
-let latestSpeech: Speech | null = null;
-
-function setLatestSpeech(value: Speech) {
-  latestSpeech = value;
-}
-
 function renderHarness(client = queryClient) {
   return render(
     <QueryClientProvider client={client}>
-      <Harness onSpeech={setLatestSpeech} />
+      <Harness />
     </QueryClientProvider>,
   );
 }
 
-function abortablePendingResponse(signal?: AbortSignal | null) {
-  let resolve!: (response: Response) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<Response>((res, rej) => {
-    resolve = res;
-    reject = rej;
+function abortablePendingResponse(signal?: AbortSignal | null): Promise<Response> {
+  return new Promise<Response>((_resolve, reject) => {
+    const abort = () => reject(new DOMException('The operation was aborted.', 'AbortError'));
+    if (signal?.aborted) {
+      abort();
+    } else {
+      signal?.addEventListener('abort', abort, { once: true });
+    }
   });
-  const abort = () => reject(new DOMException('The operation was aborted.', 'AbortError'));
-  if (signal?.aborted) {
-    abort();
-  } else {
-    signal?.addEventListener('abort', abort, { once: true });
-  }
-  return { promise, resolve };
 }
 
 function mockPlayback(
@@ -178,10 +169,28 @@ function mockWordPlayback(ttlMs = 10 * 60 * 1000) {
   );
 }
 
+function mockPendingThenWordPlayback(url: string) {
+  const signals: Array<AbortSignal | null | undefined> = [];
+  mockPlayback((_locator, n, signal) => {
+    signals.push(signal);
+    if (n === 1) {
+      return abortablePendingResponse(signal);
+    }
+    return json(200, {
+      data: {
+        url,
+        expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+      },
+    });
+  });
+  return signals;
+}
+
 beforeEach(() => {
   nowMs = Date.parse('2026-12-04T12:00:00.000Z');
   nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
   sentLocators = [];
+  latestSpeech = null;
   fetchMock.mockReset();
   speech = new FakeSpeech();
   setSpeechElementFactory(() => speech);
@@ -506,19 +515,7 @@ describe('speech presigned URL cache', () => {
 
 describe('speech cancellation and audio focus', () => {
   it('starts a fresh request when stop() and play() run in the same turn for an uncached locator', async () => {
-    const signals: Array<AbortSignal | null | undefined> = [];
-    mockPlayback((_locator, n, signal) => {
-      signals.push(signal);
-      if (n === 1) {
-        return abortablePendingResponse(signal).promise;
-      }
-      return json(200, {
-        data: {
-          url: 'https://audio.test/word-replay.mp3',
-          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
-        },
-      });
-    });
+    const signals = mockPendingThenWordPlayback('https://audio.test/word-replay.mp3');
     renderHarness();
 
     await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
@@ -538,19 +535,7 @@ describe('speech cancellation and audio focus', () => {
   });
 
   it('starts a fresh request when re-tapping an uncached locator while its first fetch is still in flight', async () => {
-    const signals: Array<AbortSignal | null | undefined> = [];
-    mockPlayback((_locator, n, signal) => {
-      signals.push(signal);
-      if (n === 1) {
-        return abortablePendingResponse(signal).promise;
-      }
-      return json(200, {
-        data: {
-          url: 'https://audio.test/word-second.mp3',
-          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
-        },
-      });
-    });
+    const signals = mockPendingThenWordPlayback('https://audio.test/word-second.mp3');
     renderHarness();
 
     await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
@@ -567,17 +552,7 @@ describe('speech cancellation and audio focus', () => {
   });
 
   it('starts a fresh request when another audio holder interrupts an in-flight fetch and speech replays in the same turn', async () => {
-    mockPlayback((_locator, n, signal) => {
-      if (n === 1) {
-        return abortablePendingResponse(signal).promise;
-      }
-      return json(200, {
-        data: {
-          url: 'https://audio.test/word-after-focus.mp3',
-          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
-        },
-      });
-    });
+    mockPendingThenWordPlayback('https://audio.test/word-after-focus.mp3');
     renderHarness();
 
     await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
