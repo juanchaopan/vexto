@@ -1,5 +1,5 @@
-// Sentence grammar analysis: pure validation and span resolution, and the shared cache table.
-// Web only: the Cloud Run entries never import this feature.
+// Sentence grammar analysis: pure validation and span resolution, AI task, server handlers and
+// the shared cache table. Web only: the Cloud Run entries never import this feature.
 export {
   findSpanOccurrence,
   GRAMMAR_MAX_CHUNKS,
@@ -25,4 +25,20 @@ export {
   type RawTreeNode,
   type SentenceGrammar,
 } from './domain/grammar.ts';
+export {
+  refreshSentenceGrammarResult,
+  sentenceGrammarResult,
+  type GrammarDependencies,
+  type RefreshSentenceGrammarTarget,
+} from './server/grammar-api.ts';
+export {
+  grammarRefreshPath,
+  grammarSentencePath,
+  refreshGrammarRequest,
+  type GrammarRefreshTarget,
+  type GrammarSentenceTarget,
+  type RefreshGrammarRequest,
+} from './server/grammar-request.ts';
 export { sentenceGrammar } from './server/schema.ts';
+export { type SentenceGrammarPayload } from './server/grammar-store.ts';
+export { sentenceGrammarTask, type SentenceGrammarTaskRequest } from './server/grammar-task.ts';
