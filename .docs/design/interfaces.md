@@ -39,9 +39,9 @@ Cache-Control: no-store
 
 ### 写操作的 operationId
 
-这些写操作在请求里带客户端生成的 `operationId`（UUID），`DELETE` 也放在正文里：发起查词、两种刷新例句、保存、替换、删除、批量删除、提交答案（含 Speak 语音提交）。同一个 `operationId` 和同样的请求再来一次，返回第一次的状态和正文；请求不同返回 409 `OPERATION_MISMATCH`。Speak 判为 `invalid` 时不写回执。回执保留 24 小时，规则见 `rules.md`。没有查询操作状态的接口。
+这些写操作在请求里带客户端生成的 `operationId`（UUID），`DELETE` 也放在正文里：发起查词、两种刷新例句、刷新句子语法分析、保存、替换、删除、批量删除、提交答案（含 Speak 语音提交）。同一个 `operationId` 和同样的请求再来一次，返回第一次的状态和正文；请求不同返回 409 `OPERATION_MISMATCH`。Speak 判为 `invalid` 时不写回执。回执保留 24 小时，规则见 `rules.md`。没有查询操作状态的接口。
 
-记录访问和确认条款本身可以重复，不带 `operationId`。
+记录访问、确认条款和首次获取句子语法分析本身可以重复（首次语法分析按文章句子全站缓存去重），不带 `operationId`。
 
 ### 错误
 
@@ -203,6 +203,28 @@ Cache-Control: no-store
 | 请求 | `{ operationId }`                                                                               |
 | 响应 | 200，新的例句 `{ id, position, text, targetRanges }`，位置和原来的相同                          |
 | 错误 | 404（查词结果不存在）、409 `CONFLICT`（这条例句已被换掉）、503（包括重试 2 次仍和已有例句相同） |
+
+## 句子语法分析
+
+### 获取句子语法分析
+
+| 项   | 内容                                                                                                                                                                                                                                                                   |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 路径 | `POST /api/articles/:id/sentences/:index/grammar`                                                                                                                                                                                                                      |
+| 请求 | 没有正文                                                                                                                                                                                                                                                               |
+| 响应 | 命中全站缓存的 200，新生成的 201；正文 `{ id, chunks, mainVerbs, tree, translationZh }`；`chunks` 与 `mainVerbs` 每项为 `[start, end]`，`tree` 每节点为 `{ role, start, end, noteZh, children }`（`noteZh` 为字符串或空）；位置均相对于该句原文（UTF-16 左闭右开区间） |
+| 错误 | 404（文章不存在、不是 `ready`、已被淘汰，或句号不存在）、422 `INVALID_INPUT`（句号不是非负整数）、503 `UNAVAILABLE`（AI 不可用、超时或重做后仍不合格）                                                                                                                 |
+
+### 刷新句子语法分析
+
+| 项   | 内容                                                                                                                                                                          |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 路径 | `POST /api/articles/:id/sentences/:index/grammar/:analysisId/refresh`                                                                                                         |
+| 请求 | `{ operationId }`                                                                                                                                                             |
+| 响应 | 200，新的语法分析 `{ id, chunks, mainVerbs, tree, translationZh }`（`id` 换为新的 UUID）                                                                                      |
+| 错误 | 404（文章不存在、不是 `ready`、已被淘汰，或句号不存在）、409 `CONFLICT`（该句的分析已被他人刷新或已不存在）、409 `OPERATION_MISMATCH`、422 `INVALID_INPUT`、503 `UNAVAILABLE` |
+
+分析卡片内点击或拖选英文词句查词直接复用 `POST /api/lookups`（`context` 为 `{ kind: 'article', articleId, firstSentence: index, lastSentence: index }`，选区按句内 UTF-16 偏移直算），不新增查词上下文类型。语法分析规则见 `rules.md`。
 
 ## 生词本
 
@@ -367,4 +389,4 @@ MP3 encoder: docker (vexto-worker:local).
 Summary: total=3 imported=2 skipped_duplicate=1 skipped_invalid=0 failed=0
 ```
 
-Last changed: #41 (2026-12-05)
+Last changed: #40 (2026-12-05)
