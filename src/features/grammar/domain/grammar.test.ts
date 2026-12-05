@@ -13,10 +13,8 @@ import {
   resolveGrammarAnalysis,
   resolveGrammarTree,
   resolveMainVerbs,
-  validateStoredGrammar,
   type RawGrammarOutput,
   type RawTreeNode,
-  type SentenceGrammar,
 } from './grammar.ts';
 
 const DEMO_SENTENCE =
@@ -383,12 +381,16 @@ describe('resolveGrammarTree', () => {
   });
 });
 
-describe('resolveGrammarAnalysis and validateStoredGrammar', () => {
-  it('resolves a complete valid output that also passes validateStoredGrammar', () => {
-    const result = resolveGrammarAnalysis(DEMO_SENTENCE, validDemoRaw());
+describe('resolveGrammarAnalysis', () => {
+  it('resolves a complete valid output', () => {
+    const raw = validDemoRaw();
+    const result = resolveGrammarAnalysis(DEMO_SENTENCE, raw);
     expect(result.problems).toEqual([]);
     expect(result.value).not.toBeNull();
-    expect(validateStoredGrammar(DEMO_SENTENCE, result.value!)).toEqual([]);
+    expect(result.value?.chunks).toHaveLength(raw.chunks.length);
+    expect(result.value?.mainVerbs).toHaveLength(raw.mainVerbs.length);
+    expect(result.value?.tree).toHaveLength(raw.tree.length);
+    expect(result.value?.translationZh).toBe(raw.translationZh);
   });
 
   it('rejects empty, non-Chinese, or overly long translationZh', () => {
@@ -416,46 +418,5 @@ describe('resolveGrammarAnalysis and validateStoredGrammar', () => {
     expect(
       resolveGrammarAnalysis(DEMO_SENTENCE, { ...validDemoRaw(), translationZh: over300 }).problems,
     ).toContain(`translationZh must have at most ${GRAMMAR_MAX_TRANSLATION_LENGTH} characters`);
-  });
-
-  it('detects corrupted stored grammar ranges, order, tree constraints and translation', () => {
-    const valid = resolveGrammarAnalysis(DEMO_SENTENCE, validDemoRaw()).value!;
-
-    const badChunks: SentenceGrammar = { ...valid, chunks: [[0, 5]] };
-    expect(validateStoredGrammar(DEMO_SENTENCE, badChunks)).toContain(
-      'chunks must cover the entire sentence',
-    );
-
-    const badChunkBoundary: SentenceGrammar = { ...valid, chunks: [[1, DEMO_SENTENCE.length]] };
-    expect(validateStoredGrammar(DEMO_SENTENCE, badChunkBoundary)[0]).toContain('invalid range');
-
-    const badVerbs: SentenceGrammar = {
-      ...valid,
-      mainVerbs: [
-        [10, 20],
-        [15, 25],
-      ],
-    };
-    expect(validateStoredGrammar(DEMO_SENTENCE, badVerbs)).toContain(
-      'mainVerbs must be sorted and non-overlapping',
-    );
-
-    const outOfBoundsTree: SentenceGrammar = {
-      ...valid,
-      tree: [
-        { role: '谓语动词', start: 0, end: DEMO_SENTENCE.length + 1, noteZh: null, children: [] },
-      ],
-    };
-    expect(validateStoredGrammar(DEMO_SENTENCE, outOfBoundsTree)).toContain(
-      'tree node has an invalid range',
-    );
-
-    const noVerbTree: SentenceGrammar = {
-      ...valid,
-      tree: [{ role: '主语', start: 0, end: 5, noteZh: null, children: [] }],
-    };
-    expect(validateStoredGrammar(DEMO_SENTENCE, noVerbTree)).toContain(
-      'tree must include at least one "谓语动词" node',
-    );
   });
 });

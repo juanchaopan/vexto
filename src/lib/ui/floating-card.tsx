@@ -55,8 +55,13 @@ export function FloatingCardHost({ zIndexClass = 'z-20', children }: FloatingCar
     if (!host) {
       return;
     }
+    let lastMax: number | null = null;
     const update = () => {
-      host.style.setProperty('--float-max', `${measureMaxHeight(host, barHeight)}px`);
+      const next = measureMaxHeight(host, barHeight);
+      if (next !== lastMax) {
+        lastMax = next;
+        host.style.setProperty('--float-max', `${next}px`);
+      }
     };
     update();
     window.addEventListener('resize', update);
@@ -160,12 +165,8 @@ function useOverflowIndicator(
     if (content) {
       observer.observe(content);
     }
-    window.addEventListener('resize', sync);
-    window.addEventListener('scroll', sync, { passive: true });
     return () => {
       observer.disconnect();
-      window.removeEventListener('resize', sync);
-      window.removeEventListener('scroll', sync);
     };
   }, [bodyRef, contentRef, sync]);
 

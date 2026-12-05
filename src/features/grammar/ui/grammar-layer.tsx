@@ -15,7 +15,8 @@ import { FloatingCard } from '../../../lib/ui/floating-card.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import { useLookupBridge, type LookupBridge } from '../../../lib/ui/lookup-bridge.ts';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
-import { useTextSelectionRelease } from '../../../lib/ui/text-selection.ts';
+import { renderTappableWords } from '../../../lib/ui/tappable-words.tsx';
+import { offsetIn, useTextSelectionRelease } from '../../../lib/ui/text-selection.ts';
 import type { GrammarRange, GrammarTreeNode } from '../domain/grammar.ts';
 import type { SentenceGrammarResult } from './grammar-api.ts';
 import {
@@ -27,7 +28,6 @@ import {
 
 const OFFLINE = "You're offline. Connect to analyze sentences.";
 const FAILED = "Couldn't analyze this sentence.";
-const WORD = /[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu;
 const SKELETON_WIDTHS = ['34%', '82%', '66%', '90%', '58%'];
 
 type StyledSegment = { start: number; end: number; mainVerb: boolean };
@@ -55,34 +55,6 @@ function splitChunkByMainVerbs(
     segments.push({ start: cursor, end: chunkEnd, mainVerb: false });
   }
   return segments;
-}
-
-function renderWords(text: string, baseStart: number): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  let at = 0;
-  for (const match of text.matchAll(WORD)) {
-    if (match.index > at) {
-      nodes.push(text.slice(at, match.index));
-    }
-    const start = baseStart + match.index;
-    nodes.push(
-      <span key={start} data-word-start={start} data-word-end={start + match[0].length}>
-        {match[0]}
-      </span>,
-    );
-    at = match.index + match[0].length;
-  }
-  if (at < text.length) {
-    nodes.push(text.slice(at));
-  }
-  return nodes;
-}
-
-function offsetIn(container: HTMLElement, node: Node, offset: number): number {
-  const range = document.createRange();
-  range.setStart(container, 0);
-  range.setEnd(node, offset);
-  return range.toString().length;
 }
 
 type SpanPoint = { group: string; offset: number };
@@ -157,7 +129,7 @@ function PlainSentence({ text }: { text: string }) {
         data-grammar-group="sentence"
         className="text-[15px] leading-[1.8] [overflow-wrap:normal] select-text"
       >
-        <span data-span-start={0}>{renderWords(text, 0)}</span>
+        <span data-span-start={0}>{renderTappableWords(text)}</span>
       </p>
     </Section>
   );
@@ -186,7 +158,7 @@ function ChunkedSentence({
             ) : null}
             <span data-span-start={chunkStart}>
               {splitChunkByMainVerbs(chunkStart, chunkEnd, result.mainVerbs).map((segment) => {
-                const words = renderWords(
+                const words = renderTappableWords(
                   sentenceText.slice(segment.start, segment.end),
                   segment.start,
                 );
@@ -229,7 +201,7 @@ function TreeBranch({
             data-span-start={node.start}
             className="select-text"
           >
-            {renderWords(sentenceText.slice(node.start, node.end), node.start)}
+            {renderTappableWords(sentenceText.slice(node.start, node.end), node.start)}
           </span>
         </div>
         {node.noteZh ? <div className="text-xs leading-[1.5] text-muted">{node.noteZh}</div> : null}

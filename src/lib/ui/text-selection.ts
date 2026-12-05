@@ -14,6 +14,14 @@ export type TextSelectionRange = {
   endOffset: number;
 };
 
+/** Character offset of `(node, offset)` from the start of `container`'s rendered text. */
+export function offsetIn(container: Node, node: Node, offset: number): number {
+  const range = document.createRange();
+  range.setStart(container, 0);
+  range.setEnd(node, offset);
+  return range.toString().length;
+}
+
 function sameSelection(previous: TextSelectionRange | null, current: TextSelectionRange): boolean {
   return (
     previous !== null &&

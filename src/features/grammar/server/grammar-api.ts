@@ -22,8 +22,7 @@ import {
 } from '../../lookup/index.ts';
 import type { GrammarRefreshTarget, GrammarSentenceTarget } from './grammar-request.ts';
 import {
-  findSentenceGrammar,
-  readReadyArticleSentence,
+  readReadySentenceWithGrammar,
   replaceSentenceGrammar,
   storeSentenceGrammar,
 } from './grammar-store.ts';
@@ -41,19 +40,22 @@ export async function sentenceGrammarResult(
   { model = modelServices }: GrammarDependencies = {},
 ): Promise<ApiResult> {
   const database = getDatabase();
-  const sentence = await readReadyArticleSentence(database, target.articleId, target.sentenceIndex);
-  if (sentence === undefined) {
+  const current = await readReadySentenceWithGrammar(
+    database,
+    target.articleId,
+    target.sentenceIndex,
+  );
+  if (!current) {
     throw new ApiError('NOT_FOUND', 'The article sentence was not found.');
   }
-  const cached = await findSentenceGrammar(database, target.articleId, target.sentenceIndex);
-  if (cached) {
-    return dataResult(cached, 200);
+  if (current.grammar) {
+    return dataResult(current.grammar, 200);
   }
   const services = model();
   const analysis = await runModelTask(
     services,
     sentenceGrammarTask({
-      sentence,
+      sentence: current.text,
       articleId: target.articleId,
       ownerId: member.ownerId,
       config: services.config,
@@ -89,12 +91,15 @@ export async function refreshSentenceGrammarResult(
   if (replayed) {
     return replayed;
   }
-  const sentence = await readReadyArticleSentence(database, target.articleId, target.sentenceIndex);
-  if (sentence === undefined) {
+  const current = await readReadySentenceWithGrammar(
+    database,
+    target.articleId,
+    target.sentenceIndex,
+  );
+  if (!current) {
     throw new ApiError('NOT_FOUND', 'The article sentence was not found.');
   }
-  const current = await findSentenceGrammar(database, target.articleId, target.sentenceIndex);
-  if (!current || current.id !== target.analysisId) {
+  if (!current.grammar || current.grammar.id !== target.analysisId) {
     throw new ApiError(
       'CONFLICT',
       'This sentence grammar analysis was already refreshed or removed.',
@@ -104,7 +109,7 @@ export async function refreshSentenceGrammarResult(
   const analysis = await runModelTask(
     services,
     sentenceGrammarTask({
-      sentence,
+      sentence: current.text,
       articleId: target.articleId,
       ownerId,
       config: services.config,

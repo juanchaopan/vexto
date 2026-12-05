@@ -37,18 +37,31 @@ function readyArticleSentenceCondition(articleId: string, sentenceIndex: number)
   );
 }
 
-/** Reads the sentence text when the article is `ready` and holds `sentenceIndex`; else undefined. */
-export async function readReadyArticleSentence(
+/**
+ * Reads the sentence text and any cached grammar analysis when the article is `ready` and holds
+ * `sentenceIndex`; returns undefined when the article or sentence does not exist or is not ready.
+ */
+export async function readReadySentenceWithGrammar(
   executor: Executor,
   articleId: string,
   sentenceIndex: number,
-): Promise<string | undefined> {
+): Promise<{ text: string; grammar: SentenceGrammarPayload | null } | undefined> {
   const [row] = await executor
-    .select({ text: articleSentences.text })
+    .select({
+      text: articleSentences.text,
+      grammar: grammarPayloadColumns,
+    })
     .from(articleSentences)
     .innerJoin(articles, eq(articles.id, articleSentences.articleId))
+    .leftJoin(
+      sentenceGrammar,
+      and(
+        eq(sentenceGrammar.articleId, articleSentences.articleId),
+        eq(sentenceGrammar.sentenceIndex, articleSentences.sentenceIndex),
+      ),
+    )
     .where(readyArticleSentenceCondition(articleId, sentenceIndex));
-  return row?.text;
+  return row;
 }
 
 /** Reads the cached grammar analysis of an article's sentence, or undefined when none is stored. */
@@ -69,6 +82,22 @@ export async function findSentenceGrammar(
   return row;
 }
 
+async function lockReadyArticleSentence(
+  tx: Transaction,
+  target: GrammarSentenceTarget,
+  mode: 'share' | 'update',
+): Promise<void> {
+  const [sentence] = await tx
+    .select({ sentenceIndex: articleSentences.sentenceIndex })
+    .from(articleSentences)
+    .innerJoin(articles, eq(articles.id, articleSentences.articleId))
+    .where(readyArticleSentenceCondition(target.articleId, target.sentenceIndex))
+    .for(mode);
+  if (!sentence) {
+    throw new ApiError('NOT_FOUND', 'The article sentence was not found.');
+  }
+}
+
 /**
  * Re-verifies the ready sentence inside the transaction, then inserts the analysis if no
  * concurrent request already stored one; otherwise returns the first-written row.
@@ -78,15 +107,7 @@ export async function storeSentenceGrammar(
   target: GrammarSentenceTarget,
   analysis: SentenceGrammar,
 ): Promise<{ grammar: SentenceGrammarPayload; created: boolean }> {
-  const [sentence] = await tx
-    .select({ sentenceIndex: articleSentences.sentenceIndex })
-    .from(articleSentences)
-    .innerJoin(articles, eq(articles.id, articleSentences.articleId))
-    .where(readyArticleSentenceCondition(target.articleId, target.sentenceIndex))
-    .for('share');
-  if (!sentence) {
-    throw new ApiError('NOT_FOUND', 'The article sentence was not found.');
-  }
+  await lockReadyArticleSentence(tx, target, 'share');
   const [inserted] = await tx
     .insert(sentenceGrammar)
     .values({
@@ -118,15 +139,7 @@ export async function replaceSentenceGrammar(
   target: GrammarRefreshTarget,
   analysis: SentenceGrammar,
 ): Promise<SentenceGrammarPayload> {
-  const [sentence] = await tx
-    .select({ sentenceIndex: articleSentences.sentenceIndex })
-    .from(articleSentences)
-    .innerJoin(articles, eq(articles.id, articleSentences.articleId))
-    .where(readyArticleSentenceCondition(target.articleId, target.sentenceIndex))
-    .for('update');
-  if (!sentence) {
-    throw new ApiError('NOT_FOUND', 'The article sentence was not found.');
-  }
+  await lockReadyArticleSentence(tx, target, 'update');
   const [existing] = await tx
     .select({ id: sentenceGrammar.id })
     .from(sentenceGrammar)

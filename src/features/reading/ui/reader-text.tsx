@@ -14,7 +14,7 @@ import { useGrammarBridge } from '../../../lib/ui/grammar-bridge.ts';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import { blurOnPointerClick } from '../../../lib/ui/keyboard.ts';
 import { useLookupBridge, type LookupBridge } from '../../../lib/ui/lookup-bridge.ts';
-import { useTextSelectionRelease } from '../../../lib/ui/text-selection.ts';
+import { offsetIn, useTextSelectionRelease } from '../../../lib/ui/text-selection.ts';
 import {
   articleSelection,
   wordPieces,
@@ -50,10 +50,7 @@ function pointOf(node: Node, offset: number): SentencePoint | null {
   if (!row) {
     return null;
   }
-  const range = document.createRange();
-  range.setStart(row, 0);
-  range.setEnd(node, offset);
-  return { sentence: Number(row.dataset.sentence), offset: range.toString().length };
+  return { sentence: Number(row.dataset.sentence), offset: offsetIn(row, node, offset) };
 }
 
 function lookUpRange(

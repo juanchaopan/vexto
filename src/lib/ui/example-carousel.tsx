@@ -20,7 +20,8 @@
 import { useRef, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { Button } from './button.tsx';
 import { Icon } from './icon.tsx';
-import { useTextSelectionRelease } from './text-selection.ts';
+import { renderTappableWords } from './tappable-words.tsx';
+import { offsetIn, useTextSelectionRelease } from './text-selection.ts';
 import { showToast } from './toast.tsx';
 
 /** A part of an example: shown text at its place in the whole example, or a hidden word. */
@@ -51,7 +52,6 @@ export type ExampleCarouselProps = {
 const SWIPE_MIN_PX = 45;
 const SWIPE_RATIO = 1.3;
 const TAP_AFTER_SWIPE_MS = 400;
-const WORD = /[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu;
 
 type Piece = { text: string; start: number; target: boolean };
 
@@ -68,35 +68,6 @@ function pieces(example: CarouselExample): Piece[] {
     start,
     target: example.targetRanges.some(([from, to]) => from <= start && start < to),
   }));
-}
-
-/** A piece's words as tappable spans, with the text between them as it is. */
-function words(piece: Piece): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  let at = 0;
-  for (const match of piece.text.matchAll(WORD)) {
-    if (match.index > at) {
-      nodes.push(piece.text.slice(at, match.index));
-    }
-    const start = piece.start + match.index;
-    nodes.push(
-      <span key={start} data-word-start={start} data-word-end={start + match[0].length}>
-        {match[0]}
-      </span>,
-    );
-    at = match.index + match[0].length;
-  }
-  if (at < piece.text.length) {
-    nodes.push(piece.text.slice(at));
-  }
-  return nodes;
-}
-
-function offsetIn(container: HTMLElement, node: Node, offset: number): number {
-  const range = document.createRange();
-  range.setStart(container, 0);
-  range.setEnd(node, offset);
-  return range.toString().length;
 }
 
 /** A selection end's place in the whole example, or null outside the shown text. */
@@ -134,10 +105,10 @@ function WholeText({ example }: { example: CarouselExample }) {
       {pieces(example).map((piece) =>
         piece.target ? (
           <mark key={piece.start} className="bg-soft py-px text-accent">
-            {words(piece)}
+            {renderTappableWords(piece.text, piece.start)}
           </mark>
         ) : (
-          <span key={piece.start}>{words(piece)}</span>
+          <span key={piece.start}>{renderTappableWords(piece.text, piece.start)}</span>
         ),
       )}
     </span>
@@ -155,7 +126,7 @@ function SegmentedText({ segments }: { segments: readonly ExampleSegment[] }) {
       />
     ) : (
       <span key={segment.start} data-segment-start={segment.start}>
-        {words({ text: segment.text, start: segment.start, target: false })}
+        {renderTappableWords(segment.text, segment.start)}
       </span>
     ),
   );

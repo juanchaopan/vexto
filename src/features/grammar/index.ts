@@ -16,7 +16,6 @@ export {
   resolveGrammarAnalysis,
   resolveGrammarTree,
   resolveMainVerbs,
-  validateStoredGrammar,
   type GrammarRange,
   type GrammarRole,
   type GrammarTreeNode,

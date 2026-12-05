@@ -1,8 +1,8 @@
 // Pure grammar-analysis rules (.docs/design/rules.md, 句子语法分析): the 19 fixed Chinese
 // grammatical role labels, structural limits, span resolution from raw AI output into UTF-16
-// half-open ranges [start, end) without splitting surrogate pairs, and validation of both raw
-// model output and stored analyses. Every validation problem is written in English so a rejected
-// answer can be sent back to the model for repair.
+// half-open ranges [start, end) without splitting surrogate pairs, and validation of raw model
+// output. Every validation problem is written in English so a rejected answer can be sent back to
+// the model for repair.
 
 export const GRAMMAR_ROLES = [
   '主语',
@@ -403,99 +403,4 @@ export function resolveGrammarAnalysis(
     },
     problems: [],
   };
-}
-
-function storedChunkProblems(sentence: string, chunks: readonly GrammarRange[]): string[] {
-  if (chunks.length < GRAMMAR_MIN_CHUNKS || chunks.length > GRAMMAR_MAX_CHUNKS) {
-    return [`chunks must have ${GRAMMAR_MIN_CHUNKS} to ${GRAMMAR_MAX_CHUNKS} items`];
-  }
-  let cursor = skipWhitespace(sentence, 0);
-  for (let index = 0; index < chunks.length; index += 1) {
-    const [start, end] = chunks[index];
-    cursor = skipWhitespace(sentence, cursor);
-    if (!isValidRange(sentence, start, end) || start !== cursor) {
-      return [`chunk ${index + 1} has an invalid range`];
-    }
-    if (sentence.slice(start, end).trim() === '') {
-      return [`chunk ${index + 1} must not be blank`];
-    }
-    cursor = end;
-  }
-  if (skipWhitespace(sentence, cursor) !== sentence.length) {
-    return ['chunks must cover the entire sentence'];
-  }
-  return [];
-}
-
-function storedMainVerbProblems(sentence: string, mainVerbs: readonly GrammarRange[]): string[] {
-  if (mainVerbs.length < GRAMMAR_MIN_MAIN_VERBS || mainVerbs.length > GRAMMAR_MAX_MAIN_VERBS) {
-    return [`mainVerbs must have ${GRAMMAR_MIN_MAIN_VERBS} to ${GRAMMAR_MAX_MAIN_VERBS} items`];
-  }
-  const problems: string[] = [];
-  for (let index = 0; index < mainVerbs.length; index += 1) {
-    const [start, end] = mainVerbs[index];
-    if (!isValidRange(sentence, start, end)) {
-      problems.push(`mainVerbs[${index}] has an invalid range`);
-    } else if (index > 0 && start < mainVerbs[index - 1][1]) {
-      problems.push('mainVerbs must be sorted and non-overlapping');
-    }
-  }
-  return problems;
-}
-
-function walkStoredTree(
-  sentence: string,
-  nodes: readonly GrammarTreeNode[],
-  depth: number,
-  state: TreeWalkState,
-): void {
-  for (const node of nodes) {
-    state.totalNodes += 1;
-    if (depth > GRAMMAR_MAX_TREE_DEPTH && !state.exceededDepth) {
-      state.exceededDepth = true;
-      state.problems.push(`tree depth must be at most ${GRAMMAR_MAX_TREE_DEPTH}`);
-    }
-    resolveNodeRole(node.role, state);
-    if (!isValidRange(sentence, node.start, node.end)) {
-      state.problems.push('tree node has an invalid range');
-    }
-    validateNoteZh(node.noteZh, state.problems);
-    walkStoredTree(sentence, node.children, depth + 1, state);
-  }
-}
-
-function storedTreeProblems(sentence: string, tree: readonly GrammarTreeNode[]): string[] {
-  if (tree.length === 0) {
-    return ['tree must have at least one top-level node'];
-  }
-  const state: TreeWalkState = {
-    totalNodes: 0,
-    hasPredicateVerb: false,
-    exceededDepth: false,
-    problems: [],
-  };
-  walkStoredTree(sentence, tree, 1, state);
-  if (state.totalNodes > GRAMMAR_MAX_TREE_NODES) {
-    state.problems.push(
-      `tree must have at most ${GRAMMAR_MAX_TREE_NODES} nodes, got ${state.totalNodes}`,
-    );
-  }
-  if (!state.hasPredicateVerb) {
-    state.problems.push('tree must include at least one "谓语动词" node');
-  }
-  return state.problems;
-}
-
-/**
- * Checks an already-resolved `SentenceGrammar` against `sentence`; returns an empty array when
- * every invariant holds, or the list of violations otherwise.
- */
-export function validateStoredGrammar(sentence: string, analysis: SentenceGrammar): string[] {
-  const problems = [
-    ...storedChunkProblems(sentence, analysis.chunks),
-    ...storedMainVerbProblems(sentence, analysis.mainVerbs),
-    ...storedTreeProblems(sentence, analysis.tree),
-  ];
-  validateTranslationZh(analysis.translationZh, problems);
-  return problems;
 }
