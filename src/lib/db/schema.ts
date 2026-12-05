@@ -40,6 +40,7 @@ export const members = pgTable(
 export const OPERATION_KINDS = [
   'lookup.create',
   'lookup.refresh-example',
+  'grammar.refresh',
   'vocabulary.save',
   'vocabulary.replace',
   'vocabulary.refresh-example',

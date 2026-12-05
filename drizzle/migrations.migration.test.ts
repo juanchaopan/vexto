@@ -65,6 +65,7 @@ const tables = [
   'operation_receipts',
   'review_progress',
   'seen_items',
+  'sentence_grammar',
   'synthesis_cpu_months',
   'translation_sets',
   'usage_records',
@@ -88,7 +89,7 @@ describe('the first migration scripts', () => {
 
     const [{ count }] = await sql<{ count: number }[]>`
       select count(*)::int as count from drizzle.__drizzle_migrations`;
-    expect(count).toBe(4);
+    expect(count).toBe(5);
   });
 
   it('create the keys, foreign keys and checks', async () => {
@@ -118,6 +119,13 @@ describe('the first migration scripts', () => {
         'audio_assets_object_key_key',
         'operation_receipts_pkey',
         'operation_receipts_owner_id_members_id_fk',
+        'sentence_grammar_pkey',
+        'sentence_grammar_article_sentence_key',
+        'sentence_grammar_article_sentence_fk',
+        'sentence_grammar_chunks_check',
+        'sentence_grammar_main_verbs_check',
+        'sentence_grammar_tree_check',
+        'sentence_grammar_translation_zh_check',
         'usage_records_owner_id_members_id_fk',
         'synthesis_cpu_months_month_check',
       ]),
@@ -362,6 +370,8 @@ describe('the constraints', () => {
         values ('speak_transcribe', 'openai', 'gpt-transcribe', 'pending')`;
       await tx`insert into usage_records (kind, provider, model, status)
         values ('speak_homophone', 'openai', 'gpt-6-luna', 'pending')`;
+      await tx`insert into usage_records (kind, provider, model, status)
+        values ('grammar', 'openai', 'gpt-6-luna', 'pending')`;
     });
   });
 });
@@ -434,7 +444,7 @@ describe('incremental migration 0002_speak_usage_kinds', () => {
 
       const [{ count }] = await upgradeSql<{ count: number }[]>`
         select count(*)::int as count from drizzle.__drizzle_migrations`;
-      expect(count).toBe(4);
+      expect(count).toBe(5);
 
       const [sparse] = await upgradeSql`select * from usage_records where id = ${sparseId}`;
       expect(sparse).toMatchObject({
@@ -603,7 +613,7 @@ describe('incremental migration 0003_article_origin_and_nullable_source_url', ()
 
       const [{ count }] = await upgradeSql<{ count: number }[]>`
         select count(*)::int as count from drizzle.__drizzle_migrations`;
-      expect(count).toBe(4);
+      expect(count).toBe(5);
 
       const [ready] = await upgradeSql`select * from articles where id = ${readyId}`;
       expect(ready).toMatchObject({
@@ -689,6 +699,235 @@ describe('incremental migration 0003_article_origin_and_nullable_source_url', ()
       const [{ definition }] = await upgradeSql<{ definition: string }[]>`
         select indexdef as definition from pg_indexes where indexname = 'articles_audio_asset_id_idx'`;
       expect(definition).toMatch(/^CREATE INDEX .* WHERE \(audio_asset_id IS NOT NULL\)$/);
+    } finally {
+      rmSync(stagedDir, { recursive: true, force: true });
+      await upgradeSql.end();
+      await sql.unsafe(`drop database if exists ${upgradeDb}`);
+    }
+  });
+});
+
+describe('incremental migration 0004_sentence_grammar', () => {
+  it('preserves 0003 rows, creates sentence_grammar with checks and cascade FK, and widens kind checks', async () => {
+    const upgradeDb = 'vexto_upgrade_0004';
+    await sql.unsafe(`create database ${upgradeDb}`);
+    const upgradeUri = container.getConnectionUri().replace(/\/vexto(\?|$)/, `/${upgradeDb}$1`);
+    const upgradeSql = postgres(upgradeUri, { max: 2, onnotice: () => {} });
+    const stagedDir = mkdtempSync(path.join(tmpdir(), 'vexto-mig-0003-'));
+
+    try {
+      const drizzleDir = path.resolve(import.meta.dirname);
+      const journal = JSON.parse(
+        readFileSync(path.join(drizzleDir, 'meta', '_journal.json'), 'utf8'),
+      ) as { version: string; dialect: string; entries: Array<{ tag: string }> };
+      const priorEntries = journal.entries.slice(0, 4);
+      mkdirSync(path.join(stagedDir, 'meta'), { recursive: true });
+      for (const entry of priorEntries) {
+        copyFileSync(
+          path.join(drizzleDir, `${entry.tag}.sql`),
+          path.join(stagedDir, `${entry.tag}.sql`),
+        );
+      }
+      writeFileSync(
+        path.join(stagedDir, 'meta', '_journal.json'),
+        JSON.stringify({ ...journal, entries: priorEntries }),
+      );
+
+      await migrate(drizzle(upgradeSql), { migrationsFolder: stagedDir });
+
+      const [{ id: memberId }] = await upgradeSql<{ id: string }[]>`
+        insert into members (email, status) values ('grammar-upgrade@example.com', 'active') returning id`;
+      const [{ id: audioId }] = await upgradeSql<{ id: string }[]>`
+        insert into audio_assets (
+          cache_key, object_key, state, byte_size, duration_ms, voice, model_revision, encoding
+        )
+        values (
+          'upgrade-0004-audio', 'articles/upgrade-0004.mp3', 'ready', 40960, 8000,
+          'F1', 'rev-1', 'mp3-mono-32k-v1'
+        )
+        returning id`;
+
+      const sentence0 = `NASA's "Lunar" gloves — designed for flexibility — remain tough.`;
+      const sentence1 = `Café telemetry stayed steady.`;
+      const [{ id: articleId }] = await upgradeSql<{ id: string }[]>`
+        insert into articles (
+          feed_key, category_key, origin, source_url, title, author, body_text, body_hash,
+          state, audio_asset_id, collected_at
+        )
+        values (
+          'nasa-technology', 'technology', 'import', null, 'Grammar Upgrade', null,
+          ${`${sentence0} ${sentence1}`}, 'hash-0004-article', 'ready', ${audioId},
+          '2026-12-05T09:00:00Z'
+        )
+        returning id`;
+      await upgradeSql`
+        insert into article_sentences (
+          article_id, sentence_index, paragraph_index, text, body_start, body_end, start_ms, end_ms
+        )
+        values
+          (${articleId}, 0, 0, ${sentence0}, 0, ${sentence0.length}, 0, 5000),
+          (${articleId}, 1, 0, ${sentence1}, ${sentence0.length + 1}, ${sentence0.length + 1 + sentence1.length}, 5300, 8000)`;
+
+      const sparseOpId = crypto.randomUUID();
+      const richOpId = crypto.randomUUID();
+      const richDigest = 'f'.repeat(64);
+      const richBody = { note: `quoted "value" & 中文\\slash` };
+      await upgradeSql`
+        insert into operation_receipts (
+          owner_id, operation_id, kind, request_digest, response_status, response_body
+        )
+        values
+          (${memberId}, ${sparseOpId}, 'vocabulary.delete', 'digest-sparse', 204, null),
+          (${memberId}, ${richOpId}, 'lookup.create', ${richDigest}, 201, ${JSON.stringify(richBody)}::jsonb)`;
+
+      const [{ id: existingUsageId }] = await upgradeSql<{ id: string }[]>`
+        insert into usage_records (kind, provider, model, status, request_id, owner_id)
+        values ('lookup', 'openai', 'gpt-6-luna', 'succeeded', ${`req_${'a'.repeat(120)}`}, ${memberId})
+        returning id`;
+
+      // At schema 0003, grammar usage and grammar.refresh receipt kinds are rejected.
+      await expect(
+        upgradeSql`insert into usage_records (kind, provider, model, status)
+          values ('grammar', 'openai', 'gpt-6-luna', 'pending')`,
+      ).rejects.toMatchObject({ constraint_name: 'usage_records_kind_check' });
+      await expect(
+        upgradeSql`insert into operation_receipts (
+            owner_id, operation_id, kind, request_digest, response_status
+          )
+          values (${memberId}, ${crypto.randomUUID()}, 'grammar.refresh', 'digest-0003', 200)`,
+      ).rejects.toMatchObject({ constraint_name: 'operation_receipts_kind_check' });
+
+      await migrateTestDatabase(upgradeUri);
+
+      const [{ count }] = await upgradeSql<{ count: number }[]>`
+        select count(*)::int as count from drizzle.__drizzle_migrations`;
+      expect(count).toBe(5);
+
+      // Existing rows survive the upgrade unchanged.
+      const [existingArticle] = await upgradeSql`select * from articles where id = ${articleId}`;
+      expect(existingArticle).toMatchObject({
+        id: articleId,
+        origin: 'import',
+        source_url: null,
+        author: null,
+      });
+      const existingReceipts = await upgradeSql`
+        select operation_id, kind, request_digest, response_status, response_body
+        from operation_receipts
+        where owner_id = ${memberId}
+        order by response_status asc`;
+      expect(existingReceipts).toEqual([
+        {
+          operation_id: richOpId,
+          kind: 'lookup.create',
+          request_digest: richDigest,
+          response_status: 201,
+          response_body: richBody,
+        },
+        {
+          operation_id: sparseOpId,
+          kind: 'vocabulary.delete',
+          request_digest: 'digest-sparse',
+          response_status: 204,
+          response_body: null,
+        },
+      ]);
+      const [existingUsage] = await upgradeSql`
+        select id, kind, status from usage_records where id = ${existingUsageId}`;
+      expect(existingUsage).toMatchObject({
+        id: existingUsageId,
+        kind: 'lookup',
+        status: 'succeeded',
+      });
+
+      // Widened usage_records and operation_receipts checks accept grammar kinds and reject unknown ones.
+      await upgradeSql`
+        insert into usage_records (kind, provider, model, status, input_tokens, output_tokens, owner_id, resource_type, resource_id)
+        values ('grammar', 'openai', 'gpt-6-luna', 'succeeded', 300, 900, ${memberId}, 'article', ${articleId})`;
+      await upgradeSql`
+        insert into operation_receipts (owner_id, operation_id, kind, request_digest, response_status, response_body)
+        values (${memberId}, ${crypto.randomUUID()}, 'grammar.refresh', 'digest-refresh', 200, ${JSON.stringify({ id: crypto.randomUUID() })}::jsonb)`;
+      await expect(
+        upgradeSql`insert into usage_records (kind, provider, model, status)
+          values ('grammar_bad', 'openai', 'gpt-6-luna', 'pending')`,
+      ).rejects.toMatchObject({ constraint_name: 'usage_records_kind_check' });
+      await expect(
+        upgradeSql`insert into operation_receipts (owner_id, operation_id, kind, request_digest, response_status)
+          values (${memberId}, ${crypto.randomUUID()}, 'grammar.bad', 'digest-bad', 200)`,
+      ).rejects.toMatchObject({ constraint_name: 'operation_receipts_kind_check' });
+
+      // Valid sentence_grammar inserts succeed, including max 300-char translation_zh.
+      const sampleTree = JSON.stringify([
+        { role: '谓语动词', start: 0, end: 5, noteZh: null, children: [] },
+      ]);
+      const oneSpan = JSON.stringify([[0, 5]]);
+      const maxTranslation = '译'.repeat(300);
+      await upgradeSql`
+        insert into sentence_grammar (article_id, sentence_index, chunks, main_verbs, tree, translation_zh)
+        values
+          (${articleId}, 0, ${JSON.stringify([[0, sentence0.length]])}::jsonb, ${JSON.stringify([[51, 57]])}::jsonb, ${sampleTree}::jsonb, ${maxTranslation}),
+          (${articleId}, 1, ${JSON.stringify([[0, sentence1.length]])}::jsonb, ${JSON.stringify([[15, 21]])}::jsonb, ${sampleTree}::jsonb, '咖啡馆遥测保持稳定。')`;
+
+      // Unique and foreign key constraints are enforced.
+      await expect(
+        upgradeSql`insert into sentence_grammar (article_id, sentence_index, chunks, main_verbs, tree, translation_zh)
+          values (${articleId}, 0, ${oneSpan}::jsonb, ${oneSpan}::jsonb, ${sampleTree}::jsonb, '重复句。')`,
+      ).rejects.toMatchObject({ constraint_name: 'sentence_grammar_article_sentence_key' });
+      await expect(
+        upgradeSql`insert into sentence_grammar (article_id, sentence_index, chunks, main_verbs, tree, translation_zh)
+          values (${articleId}, 99, ${oneSpan}::jsonb, ${oneSpan}::jsonb, ${sampleTree}::jsonb, '越界句。')`,
+      ).rejects.toMatchObject({ constraint_name: 'sentence_grammar_article_sentence_fk' });
+
+      // All 4 CHECK constraints reject invalid payloads.
+      await upgradeSql`
+        insert into article_sentences (article_id, sentence_index, paragraph_index, text, body_start, body_end)
+        values (${articleId}, 2, 0, 'Extra.', 0, 6)`;
+      const thirteenChunks = JSON.stringify(Array.from({ length: 13 }, (_, i) => [i, i + 1]));
+      const fiveVerbs = JSON.stringify(Array.from({ length: 5 }, (_, i) => [i, i + 1]));
+      await expect(
+        upgradeSql`insert into sentence_grammar (article_id, sentence_index, chunks, main_verbs, tree, translation_zh)
+          values (${articleId}, 2, '[]'::jsonb, ${oneSpan}::jsonb, ${sampleTree}::jsonb, '空断句。')`,
+      ).rejects.toMatchObject({ constraint_name: 'sentence_grammar_chunks_check' });
+      await expect(
+        upgradeSql`insert into sentence_grammar (article_id, sentence_index, chunks, main_verbs, tree, translation_zh)
+          values (${articleId}, 2, '{}'::jsonb, ${oneSpan}::jsonb, ${sampleTree}::jsonb, '非数组断句。')`,
+      ).rejects.toMatchObject({ constraint_name: 'sentence_grammar_chunks_check' });
+      await expect(
+        upgradeSql`insert into sentence_grammar (article_id, sentence_index, chunks, main_verbs, tree, translation_zh)
+          values (${articleId}, 2, ${thirteenChunks}::jsonb, ${oneSpan}::jsonb, ${sampleTree}::jsonb, '过多断句。')`,
+      ).rejects.toMatchObject({ constraint_name: 'sentence_grammar_chunks_check' });
+      await expect(
+        upgradeSql`insert into sentence_grammar (article_id, sentence_index, chunks, main_verbs, tree, translation_zh)
+          values (${articleId}, 2, ${oneSpan}::jsonb, '[]'::jsonb, ${sampleTree}::jsonb, '空谓语。')`,
+      ).rejects.toMatchObject({ constraint_name: 'sentence_grammar_main_verbs_check' });
+      await expect(
+        upgradeSql`insert into sentence_grammar (article_id, sentence_index, chunks, main_verbs, tree, translation_zh)
+          values (${articleId}, 2, ${oneSpan}::jsonb, ${fiveVerbs}::jsonb, ${sampleTree}::jsonb, '过多谓语。')`,
+      ).rejects.toMatchObject({ constraint_name: 'sentence_grammar_main_verbs_check' });
+      await expect(
+        upgradeSql`insert into sentence_grammar (article_id, sentence_index, chunks, main_verbs, tree, translation_zh)
+          values (${articleId}, 2, ${oneSpan}::jsonb, ${oneSpan}::jsonb, '[]'::jsonb, '空语法树。')`,
+      ).rejects.toMatchObject({ constraint_name: 'sentence_grammar_tree_check' });
+      await expect(
+        upgradeSql`insert into sentence_grammar (article_id, sentence_index, chunks, main_verbs, tree, translation_zh)
+          values (${articleId}, 2, ${oneSpan}::jsonb, ${oneSpan}::jsonb, ${sampleTree}::jsonb, '')`,
+      ).rejects.toMatchObject({ constraint_name: 'sentence_grammar_translation_zh_check' });
+      await expect(
+        upgradeSql`insert into sentence_grammar (article_id, sentence_index, chunks, main_verbs, tree, translation_zh)
+          values (${articleId}, 2, ${oneSpan}::jsonb, ${oneSpan}::jsonb, ${sampleTree}::jsonb, ${'译'.repeat(301)})`,
+      ).rejects.toMatchObject({ constraint_name: 'sentence_grammar_translation_zh_check' });
+
+      // Deleting one sentence cascades only its grammar row; deleting the article cascades the rest.
+      await upgradeSql`
+        delete from article_sentences where article_id = ${articleId} and sentence_index = 0`;
+      const remainingAfterSentenceDelete = await upgradeSql<{ sentence_index: number }[]>`
+        select sentence_index from sentence_grammar where article_id = ${articleId}`;
+      expect(remainingAfterSentenceDelete).toEqual([{ sentence_index: 1 }]);
+
+      await upgradeSql`delete from articles where id = ${articleId}`;
+      const [{ left }] = await upgradeSql<{ left: number }[]>`
+        select count(*)::int as left from sentence_grammar where article_id = ${articleId}`;
+      expect(left).toBe(0);
     } finally {
       rmSync(stagedDir, { recursive: true, force: true });
       await upgradeSql.end();

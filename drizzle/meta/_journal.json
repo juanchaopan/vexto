@@ -29,6 +29,13 @@
       "when": 1796497715654,
       "tag": "0003_article_origin_and_nullable_source_url",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796507189712,
+      "tag": "0004_sentence_grammar",
+      "breakpoints": true
     }
   ]
 }

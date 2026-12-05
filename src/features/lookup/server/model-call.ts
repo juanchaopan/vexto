@@ -1,7 +1,7 @@
-// Interactive calls to OpenAI (.docs/design/rules.md, 输出, Speak and 用量记录):
-//   - Responses API tasks (`runModelTask`): a lookup, a new example, the Translate options, the
-//     same-meaning check or the Speak homophone check, with structured output in the task's JSON
-//     schema, no tools and nothing stored on OpenAI's side.
+// Interactive calls to OpenAI (.docs/design/rules.md, 输出, 句子语法分析, Speak and 用量记录):
+//   - Responses API tasks (`runModelTask`): a lookup, a sentence grammar analysis, a new example,
+//     the Translate options, the same-meaning check or the Speak homophone check, with structured
+//     output in the task's JSON schema, no tools and nothing stored on OpenAI's side.
 //   - Blind speech transcription (`runTranscription`): Audio Transcriptions API for Speak review,
 //     with no target word supplied.
 // Every call has its own timeout and usage record:
@@ -27,8 +27,18 @@ export type JsonSchema = Readonly<Record<string, unknown>>;
 /** What the task's checks made of an answer: its value, or why it is not acceptable. */
 export type TaskVerdict<T> = { ok: true; value: T } | { ok: false; problems: string[] };
 
+/** Optional per-task call overrides; omitted fields fall back to the shared AI config. */
+export type ModelCallParams = {
+  model?: string;
+  requestTimeoutMs?: number;
+  maxOutputTokens?: number;
+  reasoningEffort?: AiConfig['reasoningEffort'];
+};
+
 export type ModelTask<T> = {
   usage: { kind: UsageKind; ownerId: string; resourceType?: string; resourceId?: string };
+  /** Optional per-task call parameters; omitted fields fall back to `services.config`. */
+  call?: ModelCallParams;
   /** The rules the model follows; the data goes in `input`, never here. */
   instructions: string;
   /** The task's data, as the user message. */
@@ -128,19 +138,29 @@ function parseJson(text: string): unknown {
 
 type Attempt<T> = TaskVerdict<T> & { answerText: string };
 
+function resolvedCallParams(config: AiConfig, override?: ModelCallParams) {
+  return {
+    model: override?.model ?? config.model,
+    requestTimeoutMs: override?.requestTimeoutMs ?? config.requestTimeoutMs,
+    maxOutputTokens: override?.maxOutputTokens ?? config.maxOutputTokens,
+    reasoningEffort: override?.reasoningEffort ?? config.reasoningEffort,
+  };
+}
+
 function callOnce<T>(
   { client, config, database }: ModelServices,
   task: ModelTask<T>,
   messages: readonly Message[],
 ): Promise<Attempt<T>> {
-  const start = { ...task.usage, provider: config.provider, model: config.model };
+  const params = resolvedCallParams(config, task.call);
+  const start = { ...task.usage, provider: config.provider, model: params.model };
   return trackUsage(
     database,
     start,
     async () => {
       const response = await client.responses.create(
         {
-          model: config.model,
+          model: params.model,
           instructions: task.instructions,
           input: messages.map((message) => ({ role: message.role, content: message.content })),
           text: {
@@ -151,11 +171,11 @@ function callOnce<T>(
               strict: true,
             },
           },
-          reasoning: { effort: config.reasoningEffort },
-          max_output_tokens: config.maxOutputTokens,
+          reasoning: { effort: params.reasoningEffort },
+          max_output_tokens: params.maxOutputTokens,
           store: false,
         },
-        { timeout: config.requestTimeoutMs, maxRetries: 0 },
+        { timeout: params.requestTimeoutMs, maxRetries: 0 },
       );
       // An answer cut short, such as by the output limit, is not acceptable JSON.
       const answerText = response.status === 'completed' ? response.output_text : '';

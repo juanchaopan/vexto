@@ -14,12 +14,18 @@ function problems(value: unknown) {
 }
 
 describe('aiConfig', () => {
-  it('reads the committed provider, model, transcription and call parameters', () => {
+  it('reads the committed provider, model, transcription, grammar and call parameters', () => {
     expect(aiConfig).toEqual(committed);
     expect(aiConfig.provider).toBe('openai');
     expect(aiConfig.transcription).toEqual({
       model: 'gpt-transcribe',
       requestTimeoutMs: 15_000,
+    });
+    expect(aiConfig.grammar).toEqual({
+      model: 'gpt-6-luna',
+      requestTimeoutMs: 30_000,
+      maxOutputTokens: 4_000,
+      reasoningEffort: 'low',
     });
   });
 });
@@ -66,5 +72,32 @@ describe('parseAiConfig', () => {
         transcription: { ...committed.transcription, prompt: 'leak' },
       }),
     ).toContain('transcription');
+  });
+
+  it('refuses invalid or missing grammar configuration', () => {
+    const { grammar: _, ...withoutGrammar } = committed;
+    void _;
+    expect(problems(withoutGrammar)).toContain('grammar');
+    expect(
+      problems({ ...committed, grammar: { ...committed.grammar, model: 'Bad Name' } }),
+    ).toContain('grammar.model');
+    expect(
+      problems({ ...committed, grammar: { ...committed.grammar, requestTimeoutMs: 500 } }),
+    ).toContain('grammar.requestTimeoutMs');
+    expect(
+      problems({ ...committed, grammar: { ...committed.grammar, requestTimeoutMs: 120_000 } }),
+    ).toContain('grammar.requestTimeoutMs');
+    expect(
+      problems({ ...committed, grammar: { ...committed.grammar, maxOutputTokens: 100 } }),
+    ).toContain('grammar.maxOutputTokens');
+    expect(
+      problems({ ...committed, grammar: { ...committed.grammar, maxOutputTokens: 50_000 } }),
+    ).toContain('grammar.maxOutputTokens');
+    expect(
+      problems({ ...committed, grammar: { ...committed.grammar, reasoningEffort: 'extreme' } }),
+    ).toContain('grammar.reasoningEffort');
+    expect(
+      problems({ ...committed, grammar: { ...committed.grammar, temperature: 0.5 } }),
+    ).toContain('grammar');
   });
 });

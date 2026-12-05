@@ -7,5 +7,11 @@
   "transcription": {
     "model": "gpt-transcribe",
     "requestTimeoutMs": 15000
+  },
+  "grammar": {
+    "model": "gpt-6-luna",
+    "requestTimeoutMs": 30000,
+    "maxOutputTokens": 4000,
+    "reasoningEffort": "low"
   }
 }

@@ -1,13 +1,21 @@
-// Unit tests for OpenAI blind transcription calls (.docs/design/rules.md, Speak and 用量记录):
-// duration-based usage tracking, unknown-duration handling, single retry on temporary failures,
-// non-retryable API errors, and timeout usage outcomes.
+// Unit tests for OpenAI Responses API tasks and blind transcription calls (.docs/design/rules.md,
+// 输出, 句子语法分析, Speak and 用量记录): per-task call overrides, duration-based usage tracking,
+// unknown-duration handling, single retry on temporary failures, non-retryable API errors, and
+// timeout usage outcomes.
 import OpenAI, { APIConnectionTimeoutError, APIError } from 'openai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../../lib/api/errors.ts';
 import { aiConfig } from '../../../lib/config/ai-config.ts';
 import type { Executor } from '../../../lib/db/client.ts';
 import type { TrackedCall, UsageOutcome, UsageStart } from '../../usage/index.ts';
-import { runTranscription, type ModelServices, type TranscriptionTask } from './model-call.ts';
+import {
+  runModelTask,
+  runTranscription,
+  strictObject,
+  type ModelServices,
+  type ModelTask,
+  type TranscriptionTask,
+} from './model-call.ts';
 
 const recorded: { start: UsageStart; outcome: UsageOutcome }[] = [];
 
@@ -44,6 +52,32 @@ const task: TranscriptionTask = {
 function servicesWith(create: ReturnType<typeof vi.fn>): ModelServices {
   const client = { audio: { transcriptions: { create } } } as unknown as OpenAI;
   return { database: {} as Executor, client, config: aiConfig };
+}
+
+function responseServicesWith(create: ReturnType<typeof vi.fn>): ModelServices {
+  const client = { responses: { create } } as unknown as OpenAI;
+  return { database: {} as Executor, client, config: aiConfig };
+}
+
+function sampleModelTask(overrides?: Partial<ModelTask<string>>): ModelTask<string> {
+  return {
+    usage: {
+      kind: 'grammar',
+      ownerId: 'owner-1',
+      resourceType: 'article',
+      resourceId: 'article-1',
+    },
+    instructions: 'Analyze the sentence.',
+    input: JSON.stringify({ sentence: 'Satellites orbit Earth.' }),
+    format: { name: 'grammar_test', schema: strictObject({ ok: { type: 'string' } }) },
+    check: (answer) => {
+      if (typeof answer === 'object' && answer !== null && 'ok' in answer) {
+        return { ok: true, value: String((answer as { ok: unknown }).ok) };
+      }
+      return { ok: false, problems: ['missing ok'] };
+    },
+    ...overrides,
+  };
 }
 
 beforeEach(() => {
@@ -227,5 +261,127 @@ describe('runTranscription', () => {
       errorCode: 'invalid_output',
       byteCount: 5,
     });
+  });
+});
+
+describe('runModelTask', () => {
+  it('uses shared config defaults when task.call is omitted', async () => {
+    const create = vi.fn().mockResolvedValue({
+      status: 'completed',
+      output_text: JSON.stringify({ ok: 'done' }),
+      usage: { input_tokens: 120, output_tokens: 45 },
+      _request_id: 'req_default_1',
+    });
+
+    const result = await runModelTask(responseServicesWith(create), sampleModelTask());
+
+    expect(result).toBe('done');
+    const [params, options] = create.mock.calls[0] as [
+      Record<string, unknown>,
+      Record<string, unknown>,
+    ];
+    expect(params).toMatchObject({
+      model: aiConfig.model,
+      reasoning: { effort: aiConfig.reasoningEffort },
+      max_output_tokens: aiConfig.maxOutputTokens,
+      store: false,
+    });
+    expect(options).toEqual({ timeout: aiConfig.requestTimeoutMs, maxRetries: 0 });
+    expect(recorded).toEqual([
+      {
+        start: {
+          kind: 'grammar',
+          ownerId: 'owner-1',
+          resourceType: 'article',
+          resourceId: 'article-1',
+          provider: aiConfig.provider,
+          model: aiConfig.model,
+        },
+        outcome: {
+          status: 'succeeded',
+          requestId: 'req_default_1',
+          inputTokens: 120,
+          outputTokens: 45,
+          errorCode: undefined,
+        },
+      },
+    ]);
+  });
+
+  it('passes per-task call overrides to OpenAI and records the overridden model on usage', async () => {
+    const create = vi.fn().mockResolvedValue({
+      status: 'completed',
+      output_text: JSON.stringify({ ok: 'analyzed' }),
+      usage: { input_tokens: 240, output_tokens: 910 },
+      _request_id: 'req_grammar_1',
+    });
+
+    const taskWithOverrides = sampleModelTask({
+      call: {
+        model: 'gpt-6-luna-alt',
+        requestTimeoutMs: 30_000,
+        maxOutputTokens: 4_000,
+        reasoningEffort: 'medium',
+      },
+    });
+    const result = await runModelTask(responseServicesWith(create), taskWithOverrides);
+
+    expect(result).toBe('analyzed');
+    const [params, options] = create.mock.calls[0] as [
+      Record<string, unknown>,
+      Record<string, unknown>,
+    ];
+    expect(params).toMatchObject({
+      model: 'gpt-6-luna-alt',
+      reasoning: { effort: 'medium' },
+      max_output_tokens: 4_000,
+      store: false,
+    });
+    expect(options).toEqual({ timeout: 30_000, maxRetries: 0 });
+    expect(recorded).toEqual([
+      {
+        start: {
+          kind: 'grammar',
+          ownerId: 'owner-1',
+          resourceType: 'article',
+          resourceId: 'article-1',
+          provider: aiConfig.provider,
+          model: 'gpt-6-luna-alt',
+        },
+        outcome: {
+          status: 'succeeded',
+          requestId: 'req_grammar_1',
+          inputTokens: 240,
+          outputTokens: 910,
+          errorCode: undefined,
+        },
+      },
+    ]);
+  });
+
+  it('supports partial task.call overrides by falling back to shared config for unset fields', async () => {
+    const create = vi.fn().mockResolvedValue({
+      status: 'completed',
+      output_text: JSON.stringify({ ok: 'partial' }),
+      usage: { input_tokens: 80, output_tokens: 20 },
+      _request_id: 'req_partial_1',
+    });
+
+    await runModelTask(
+      responseServicesWith(create),
+      sampleModelTask({ call: { requestTimeoutMs: aiConfig.grammar.requestTimeoutMs } }),
+    );
+
+    const [params, options] = create.mock.calls[0] as [
+      Record<string, unknown>,
+      Record<string, unknown>,
+    ];
+    expect(params).toMatchObject({
+      model: aiConfig.model,
+      reasoning: { effort: aiConfig.reasoningEffort },
+      max_output_tokens: aiConfig.maxOutputTokens,
+    });
+    expect(options).toEqual({ timeout: aiConfig.grammar.requestTimeoutMs, maxRetries: 0 });
+    expect(recorded[0].start.model).toBe(aiConfig.model);
   });
 });
