@@ -12,7 +12,7 @@ import {
   storageSettingsFromEnv,
 } from '../../../lib/storage/object-storage.ts';
 import type { ObjectStorage } from '../../../lib/storage/object-storage.ts';
-import { articleSentences, articles, visits } from '../../articles/index.ts';
+import { articleSentences, articles, visits, type ArticleOrigin } from '../../articles/index.ts';
 import { audioAssets, type AudioState } from '../../audio/index.ts';
 import {
   failingStorage,
@@ -83,13 +83,14 @@ async function audio(
 }
 
 /** A ready article whose audio is this row, with a sentence and a member's visit. */
-async function articleWith(audioRow: StoredRow) {
+async function articleWith(audioRow: StoredRow, origin: ArticleOrigin = 'feed') {
   const id = randomUUID();
   await database.insert(articles).values({
     id,
     feedKey: 'nasa-technology',
     categoryKey: 'technology',
-    sourceUrl: `https://news.example.org/${id}`,
+    origin,
+    sourceUrl: origin === 'import' ? null : `https://news.example.org/${id}`,
     title: 'Stored',
     bodyText: 'One sentence.',
     bodyHash: randomUUID(),
@@ -208,5 +209,81 @@ describe('the audio storage room', () => {
       ['ready', 0],
       ['ready', 0],
     ]);
+  });
+
+  it('never evicts imported article audio even when it is older than feed articles and speech audio', async () => {
+    const importedAudio = await audio(30_000, 60, 'articles');
+    const oldFeedAudio = await audio(25_000, 45, 'articles');
+    const speechAudio = await audio(25_000, 30, 'speech');
+    const newerFeedAudio = await audio(20_000, 10, 'articles');
+    const importedArticle = await articleWith(importedAudio, 'import');
+    const oldFeedArticle = await articleWith(oldFeedAudio, 'feed');
+    const newerFeedArticle = await articleWith(newerFeedAudio, 'feed');
+
+    await room().makeRoomFor(smallArticle);
+
+    // 100 000 stored (including the 30 000 imported article) + 24 000 coming is 34 000 over
+    // the 90 000 target. Evicting the 25 000 feed article and 25 000 speech audio brings the
+    // total below 90 000 while skipping the oldest imported article.
+    expect((await rows()).map((row) => row.id)).toEqual([importedAudio.id, newerFeedAudio.id]);
+    expect(await bucket().has(importedAudio.objectKey)).toBe(true);
+    expect(await bucket().has(newerFeedAudio.objectKey)).toBe(true);
+    expect(await bucket().has(oldFeedAudio.objectKey)).toBe(false);
+    expect(await bucket().has(speechAudio.objectKey)).toBe(false);
+    expect(
+      await database.select().from(articles).where(eq(articles.id, importedArticle)),
+    ).toHaveLength(1);
+    expect(
+      await database
+        .select()
+        .from(articleSentences)
+        .where(eq(articleSentences.articleId, importedArticle)),
+    ).toHaveLength(1);
+    expect(
+      await database.select().from(visits).where(eq(visits.articleId, importedArticle)),
+    ).toHaveLength(1);
+    expect(
+      await database.select().from(articles).where(eq(articles.id, newerFeedArticle)),
+    ).toHaveLength(1);
+    expect(await database.select().from(articles).where(eq(articles.id, oldFeedArticle))).toEqual(
+      [],
+    );
+    expect(
+      await database
+        .select()
+        .from(articleSentences)
+        .where(eq(articleSentences.articleId, oldFeedArticle)),
+    ).toEqual([]);
+    expect(
+      await database.select().from(visits).where(eq(visits.articleId, oldFeedArticle)),
+    ).toEqual([]);
+  });
+
+  it('stops cleanly with a warning when only imported article audio remains above the cap', async () => {
+    const writes: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    const firstImportAudio = await audio(60_000, 60, 'articles');
+    const secondImportAudio = await audio(40_000, 30, 'articles');
+    const firstImport = await articleWith(firstImportAudio, 'import');
+    const secondImport = await articleWith(secondImportAudio, 'import');
+
+    await room().makeRoomFor(smallArticle);
+
+    expect(await rows()).toEqual([
+      { id: firstImportAudio.id, state: 'ready', retireAttempts: 0 },
+      { id: secondImportAudio.id, state: 'ready', retireAttempts: 0 },
+    ]);
+    expect(await bucket().has(firstImportAudio.objectKey)).toBe(true);
+    expect(await bucket().has(secondImportAudio.objectKey)).toBe(true);
+    expect(await database.select().from(articles).where(eq(articles.id, firstImport))).toHaveLength(
+      1,
+    );
+    expect(
+      await database.select().from(articles).where(eq(articles.id, secondImport)),
+    ).toHaveLength(1);
+    expect(writes.some((line) => line.includes('"severity":"WARNING"'))).toBe(true);
   });
 });

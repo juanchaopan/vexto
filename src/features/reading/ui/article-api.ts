@@ -38,7 +38,7 @@ const articleSchema = z.object({
   feedKey: z.string(),
   categoryKey: z.string(),
   author: z.string().nullable(),
-  sourceUrl: z.string(),
+  sourceUrl: z.string().nullable(),
   collectedAt: isoTime,
   durationMs: z.number().int(),
   sentences: z.array(

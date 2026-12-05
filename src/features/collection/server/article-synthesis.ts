@@ -6,7 +6,6 @@
 // marks the audio and the article ready and writes the timeline in one transaction, after checking
 // that neither changed meanwhile.
 import { and, asc, eq, lte, sql, TransactionRollbackError } from 'drizzle-orm';
-import { z } from 'zod';
 import { monthlySynthesisBudget, synthesisUsageOf } from '../../../lib/config/collection-config.ts';
 import type { Transaction } from '../../../lib/db/client.ts';
 import { errorFields, log } from '../../../lib/log.ts';
@@ -24,6 +23,7 @@ import {
 } from '../domain/synthesis-plan.ts';
 import {
   ArticleSynthesisError,
+  checkedSynthesizedResult,
   type ArticleSynthesizer,
   type SentenceTiming,
   type SynthesizedArticle,
@@ -32,40 +32,6 @@ import type { CollectionRun } from './run-context.ts';
 import { addSynthesisSeconds, synthesisSecondsOf } from './synthesis-months.ts';
 
 type PreparingArticle = { id: string; attempts: number; bodyText: string };
-
-const synthesizedSchema = z.object({
-  byteSize: z.int().positive(),
-  durationMs: z.int().positive(),
-  cpuMs: z.int().nonnegative(),
-  sentenceTimings: z.array(z.object({ startMs: z.int().nonnegative(), endMs: z.int() })),
-});
-
-/** Timings that cover the sentences in order, inside the audio, never going back. */
-function timingsFit(timings: readonly SentenceTiming[], count: number, durationMs: number) {
-  return (
-    timings.length === count &&
-    timings.every(
-      (timing, index) =>
-        timing.startMs <= timing.endMs &&
-        timing.endMs <= durationMs &&
-        (index === 0 || timing.startMs >= timings[index - 1].endMs),
-    )
-  );
-}
-
-function checkedResult(result: unknown, sentenceCount: number): SynthesizedArticle {
-  const parsed = synthesizedSchema.safeParse(result);
-  if (
-    !parsed.success ||
-    !timingsFit(parsed.data.sentenceTimings, sentenceCount, parsed.data.durationMs)
-  ) {
-    throw new ArticleSynthesisError(
-      'tts_error',
-      'The synthesizer returned audio that does not fit the sentences.',
-    );
-  }
-  return parsed.data;
-}
 
 function outcomeOfError(error: unknown): UsageOutcome {
   return {
@@ -179,7 +145,7 @@ function trackedSynthesis(
     start,
     async () => {
       const result = await synthesizer.synthesize({ articleId, objectKey, sentences });
-      const synthesized = checkedResult(result, sentences.length);
+      const synthesized = checkedSynthesizedResult(result, sentences.length);
       const outcome: UsageOutcome = {
         status: 'succeeded',
         audioMs: synthesized.durationMs,

@@ -12,7 +12,7 @@ import { defineConfig } from 'vitest/config';
 // against the throwaway PostgreSQL and S3Mock containers of scripts/lib/test-services.ts.
 const nodeTestKinds = [
   { kind: 'integration', roots: ['src', 'scripts'], services: true },
-  { kind: 'security', roots: ['src'], services: true },
+  { kind: 'security', roots: ['src', 'scripts'], services: true },
   { kind: 'migration', roots: ['src', 'drizzle'], services: false },
 ];
 const namedNodeTests = nodeTestKinds.map(({ kind }) => `**/*.${kind}.test.ts`);

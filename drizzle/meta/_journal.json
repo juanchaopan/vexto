@@ -22,6 +22,13 @@
       "when": 1796239742232,
       "tag": "0002_speak_usage_kinds",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796497715654,
+      "tag": "0003_article_origin_and_nullable_source_url",
+      "breakpoints": true
     }
   ]
 }

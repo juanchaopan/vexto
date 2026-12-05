@@ -157,6 +157,26 @@ describe('the article', () => {
     expect(row(1).className).not.toContain('mt-[17px]');
     expect(row(2).className).toContain('mt-[17px]');
   });
+
+  it('omits the Original link and keeps the collected time right-aligned when sourceUrl is null', async () => {
+    answer({
+      article: (id) => json(200, { data: readerArticle(id, { sourceUrl: null }) }),
+    });
+    await openReader();
+
+    const source = screen.getByRole('contentinfo', { name: 'Source' });
+    expect(within(source).getByText('Inside Adams')).toBeVisible();
+    expect(
+      within(source).getByText(
+        'Courtesy of the Library of Congress, Inside Adams blog. By Dana Whitfield.',
+      ),
+    ).toBeVisible();
+    expect(within(source).queryByRole('link', { name: 'Original' })).toBeNull();
+    const collected = formatFullDateTime(new Date('2026-11-20T09:06:00.000Z'));
+    const time = within(source).getByLabelText(`Collected ${collected}`);
+    expect(time).toHaveTextContent(collected);
+    expect(time.className).toContain('ml-auto');
+  });
 });
 
 describe('playing', () => {

@@ -1,5 +1,6 @@
-// Articles the collection job writes, their sentences with the timeline, and each member's visits
-// (.docs/design/data.md, 文章). Indexes follow the sorts, filters and searches of the article list.
+// Articles from the collection job or local import, their sentences with the timeline, and each
+// member's visits (.docs/design/data.md, 文章). Indexes follow the sorts, filters, searches and
+// storage eviction rules.
 import { sql } from 'drizzle-orm';
 import {
   check,
@@ -22,9 +23,11 @@ import {
 import { members } from '../../../lib/db/schema.ts';
 import { audioAssets } from '../../audio/index.ts';
 import {
+  ARTICLE_ORIGINS,
   ARTICLE_STATES,
   MAX_SYNTHESIS_ATTEMPTS,
   SYNTHESIS_ERROR_CODES,
+  type ArticleOrigin,
   type ArticleState,
   type SynthesisErrorCode,
 } from '../domain/article.ts';
@@ -35,7 +38,8 @@ export const articles = pgTable(
     id: uuidPrimaryKey(),
     feedKey: text('feed_key').notNull(),
     categoryKey: text('category_key').notNull(),
-    sourceUrl: text('source_url').notNull(),
+    origin: text('origin').$type<ArticleOrigin>().notNull().default('feed'),
+    sourceUrl: text('source_url'),
     title: text('title').notNull(),
     author: text('author'),
     bodyText: text('body_text').notNull(),
@@ -58,6 +62,10 @@ export const articles = pgTable(
     index('articles_state_category_key_id_idx').on(t.state, t.categoryKey, t.id),
     index('articles_body_fts_idx').using('gin', t.bodyFts),
     index('articles_state_retry_at_idx').on(t.state, t.retryAt),
+    index('articles_audio_asset_id_idx')
+      .on(t.audioAssetId)
+      .where(sql`${t.audioAssetId} is not null`),
+    check('articles_origin_check', isOneOf(t.origin, ARTICLE_ORIGINS)),
     check('articles_state_check', isOneOf(t.state, ARTICLE_STATES)),
     check('articles_attempts_check', isBetween(t.attempts, 0, MAX_SYNTHESIS_ATTEMPTS)),
     check('articles_last_error_code_check', isOneOf(t.lastErrorCode, SYNTHESIS_ERROR_CODES)),

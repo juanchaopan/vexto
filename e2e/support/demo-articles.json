@@ -322,6 +322,8 @@
   },
   {
     "feed": "loc-inside-adams",
+    "origin": "import",
+    "sourceUrl": null,
     "title": "What old cookbooks reveal about kitchen technology",
     "collected": "2026-11-08T09:03:00Z",
     "visited": null,
@@ -329,7 +331,11 @@
     "paragraphs": [
       [
         "Recipes written a century ago hint at the new stoves, iceboxes and gadgets that were arriving in kitchens.",
-        "The rest of this article is not part of the prototype data."
+        "Historian Dr. M. A. Carter notes that cast-iron pans needed a resilient coating to survive daily coal fires."
+      ],
+      [
+        "Early cookbooks explained each appliance step by step;",
+        "readers could adapt older family dishes to modern ovens without guesswork."
       ]
     ]
   }

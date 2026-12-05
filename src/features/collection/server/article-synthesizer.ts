@@ -3,6 +3,7 @@
 // attempts, audio row, usage record, monthly synthesis tally and the publishing transaction; the
 // synthesizer only turns sentences into one uploaded MP3 (speech-synthesizer.ts), and the storage
 // room keeps the stored audio under its cap (storage-room.ts). Tests give stand-ins for both.
+import { z } from 'zod';
 import type { SynthesisErrorCode } from '../../articles/index.ts';
 
 /** How the audio is made; recorded on the audio row and the usage record. */
@@ -77,4 +78,46 @@ export class ArticleSynthesisError extends Error {
     this.name = 'ArticleSynthesisError';
     this.code = code;
   }
+}
+
+const synthesizedSchema = z.object({
+  byteSize: z.int().positive(),
+  durationMs: z.int().positive(),
+  cpuMs: z.int().nonnegative(),
+  sentenceTimings: z.array(z.object({ startMs: z.int().nonnegative(), endMs: z.int() })),
+});
+
+/** Timings that cover the sentences in order, inside the audio, never going back. */
+function timingsFit(
+  timings: readonly SentenceTiming[],
+  count: number,
+  durationMs: number,
+): boolean {
+  return (
+    timings.length === count &&
+    timings.every(
+      (timing, index) =>
+        timing.startMs <= timing.endMs &&
+        timing.endMs <= durationMs &&
+        (index === 0 || timing.startMs >= timings[index - 1].endMs),
+    )
+  );
+}
+
+/** Validates synthesizer output and verifies its timings fit every sentence in order. */
+export function checkedSynthesizedResult(
+  result: unknown,
+  sentenceCount: number,
+): SynthesizedArticle {
+  const parsed = synthesizedSchema.safeParse(result);
+  if (
+    !parsed.success ||
+    !timingsFit(parsed.data.sentenceTimings, sentenceCount, parsed.data.durationMs)
+  ) {
+    throw new ArticleSynthesisError(
+      'tts_error',
+      'The synthesizer returned audio that does not fit the sentences.',
+    );
+  }
+  return parsed.data;
 }

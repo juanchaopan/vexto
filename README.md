@@ -92,4 +92,15 @@ task member -- list --target staging            # 按加入时间列出名单
 
 命令用 Neon CLI 取得目标数据库的连接地址，地址不会显示出来。第一次用之前先登录 Neon：`pnpm dlx neonctl@<版本> auth`，版本是 `Taskfile.yml` 里的 `NEON_CLI_VERSION`。每个目标对应的 Neon 项目、分支和数据库写在 `scripts/neon-targets.json` 里。
 
+## 本机导入文章
+
+项目所有者可以在本机把 `.json`/`.md`/`.txt` 文章离线合成音频并导入目标环境：
+
+```sh
+task import-articles -- --input <文件或目录> --target staging --source <来源键>
+task import-articles -- --input <文件或目录> --target staging --source <来源键> --dry-run
+```
+
+运行前需已登录 Neon（同上）；非 `--dry-run` 时需已运行 `task model-download`，并安装本机 `lame`（或传 `--lame` / 设 `LAME_BIN`，或先运行 `task build-worker` 构建本机 worker 镜像）。目标的数据库连接串和存储凭据均通过 `neonctl` 读入进程内存，不会显示或落盘。
+
 全部命令和开发规则见 [`AGENTS.md`](AGENTS.md)。

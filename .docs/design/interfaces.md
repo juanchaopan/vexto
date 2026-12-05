@@ -131,11 +131,11 @@ Cache-Control: no-store
 
 ### 一篇文章
 
-| 项   | 内容                                                                                                                                                                 |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 路径 | `GET /api/articles/:id`                                                                                                                                              |
-| 响应 | 200 `{ id, title, feedKey, categoryKey, author, sourceUrl, collectedAt, durationMs, sentences }`；`sentences` 每项 `{ index, paragraphIndex, text, startMs, endMs }` |
-| 错误 | 404                                                                                                                                                                  |
+| 项   | 内容                                                                                                                                                                                                                                  |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 路径 | `GET /api/articles/:id`                                                                                                                                                                                                               |
+| 响应 | 200 `{ id, title, feedKey, categoryKey, author, sourceUrl, collectedAt, durationMs, sentences }`；`sourceUrl` 为 `string \| null`（本机导入文章无原文地址时为空）；`sentences` 每项 `{ index, paragraphIndex, text, startMs, endMs }` |
+| 错误 | 404                                                                                                                                                                                                                                   |
 
 字数由客户端按句子计算，时长用 `durationMs`。
 
@@ -341,4 +341,30 @@ Cloud Run 任务（Job），一次只运行 1 个任务实例，并行度为 1�
 | 输出   | `articles`、`article_sentences`、`seen_items`、`feed_cursors`、`job_leases`、`synthesis_cpu_months`、`audio_assets`、`usage_records` 的行；存储桶里的 MP3；Cloud Logging 的日志（不含文章正文） |
 | 退出码 | 0：正常结束，包括没拿到租约、合成预算用完、单篇文章或单个订阅源失败；非 0：这次执行本身失败，例如配置校验不通过、连不上数据库或存储桶、没有预料到的异常                                         |
 
-Last changed: #28 (2026-12-04)
+## 本机导入命令 task import-articles
+
+项目所有者在本机运行，将本地文章批量导入目标环境（`staging` 或 `production`）并完成离线朗读合成。脚本入口在 `scripts/import-articles.ts`，不通过 GitHub Actions 或 Web 接口执行。
+
+| 项       | 内容                                                                                                                                                                                                                                                                                                                                                                                                         |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 命令     | `task import-articles -- --input <路径> --target <环境> --source <来源键> [--category <分类键>] [--dry-run] [--lame <路径>]`                                                                                                                                                                                                                                                                                 |
+| 参数     | `--input`：必填，本机单个 `.json`/`.md`/`.txt` 文件或目录路径；`--target`：必填，`scripts/neon-targets.json` 中配置的目标名（如 `staging`、`production`）；`--source`：必填，`config/shared.json` 中的来源键（允许静态展示来源）；`--category`：可选，默认取该来源在 `config/shared.json` 的分类键；`--dry-run`：可选，仅校验与去重预检；`--lame`：可选，覆盖本机 `lame` 可执行文件路径（也可设 `LAME_BIN`） |
+| 前置依赖 | 本机已通过 `pnpm dlx neonctl@<版本> auth` 登录 Neon；非 `--dry-run` 时已执行 `task model-download`，且具备本机 `lame` 或已构建本机 `vexto-worker:local` Docker 镜像                                                                                                                                                                                                                                          |
+| 凭据读取 | 经 `neonctl` 按 `scripts/neon-targets.json` 读取目标数据库连接串与分支对象存储 S3 凭据到进程内存，不写文件、不进命令行、不打印；测试或本地容器运行支持通过显式依赖注入覆盖                                                                                                                                                                                                                                   |
+| 写入     | `audio_assets`（`ready`）、`articles`（`state = 'ready'`、`origin = 'import'`）、`article_sentences`（含时间轴）以及目标对象存储的 `articles/<音频 ID>.mp3`；不写 `seen_items`、`feed_cursors`、`job_leases`、`synthesis_cpu_months` 和 `usage_records`                                                                                                                                                      |
+| 退出码   | `0`：全部条目成功导入或按正文哈希去重跳过（含 `--dry-run` 无错误）；非 `0`：参数/配置/前置条件/凭据错误，或批量中存在校验不合格或合成/上传/写库失败的条目                                                                                                                                                                                                                                                    |
+
+终端输出示例（仅显示文件名或序号、状态与计数，绝不打印文章正文或密钥）：
+
+```text
+$ task import-articles -- --input /path/to/articles --target staging --source curated-essays
+Resolved target staging via Neon CLI (database + storage).
+Loaded Supertonic 3 model from .models/supertonic-3/aafc6e32416a594460b32413efc49d7fe4ce6d46.
+MP3 encoder: docker (vexto-worker:local).
+[1/3] 01-essay.md -> imported (842 words, 34 sentences, 318.4s audio)
+[2/3] 02-essay.md -> skipped (duplicate body_hash)
+[3/3] 03-long-essay.md -> imported (1240 words, 48 sentences, 471.2s audio)
+Summary: total=3 imported=2 skipped_duplicate=1 skipped_invalid=0 failed=0
+```
+
+Last changed: #41 (2026-12-05)

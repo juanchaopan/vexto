@@ -101,7 +101,7 @@ async function collectOccurrence(
     !seen.has(candidate.urlHash) && !tried.has(candidate.urlHash);
   for (const candidate of takeNew(ordered, isNew, feed.settings.perRun)) {
     tried.add(candidate.urlHash);
-    await collectEntry(run, feed.key, feed.settings.body, candidate);
+    await collectEntry(run, feed.key, feed.settings.type, candidate);
   }
 }
 

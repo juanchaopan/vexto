@@ -60,12 +60,27 @@ describe('the committed collection configuration', () => {
   it('has the global values of the first version', () => {
     expect(collectionConfig).toMatchObject({
       words: { min: 150, max: 1000 },
+      importWords: { min: 150, max: 3000 },
       planningAverageWords: 600,
       dailyArticleLimit: 10,
       job: { vcpu: 2, memoryGiB: 2 },
       freeTier: { vcpuSeconds: 240000, gibSeconds: 450000 },
       budgetRatio: 0.8,
       storage: { capBytes: 5_000_000_000, evictAtRatio: 0.95, evictToRatio: 0.9 },
+    });
+  });
+
+  it('assigns each committed feed its expected RSS source type', () => {
+    expect(
+      Object.fromEntries(
+        Object.entries(collectionConfig.feeds).map(([key, feed]) => [key, feed.type]),
+      ),
+    ).toEqual({
+      'nasa-technology': 'rss-feed',
+      'nasa-aeronautics': 'rss-feed',
+      'nih-research-matters': 'rss-page',
+      'nist-news': 'rss-page',
+      'loc-inside-adams': 'rss-feed',
     });
   });
 
@@ -154,6 +169,15 @@ describe('parseCollectionConfig', () => {
     expect(problems(variant((c) => (c.words = { min: 1000, max: 150 })))).toMatch(
       /words min must be below max/,
     );
+    expect(problems(variant((c) => (c.words = { min: 500, max: 500 })))).toMatch(
+      /words min must be below max/,
+    );
+    expect(problems(variant((c) => (c.importWords = { min: 3000, max: 150 })))).toMatch(
+      /importWords min must be below max/,
+    );
+    expect(problems(variant((c) => (c.importWords = { min: 300, max: 300 })))).toMatch(
+      /importWords min must be below max/,
+    );
     expect(problems(variant((c) => (c.planningAverageWords = 100)))).toMatch(
       /planningAverageWords must be within the word limits/,
     );
@@ -174,7 +198,17 @@ describe('parseCollectionConfig', () => {
     expect(problems(variant((c) => (c.repositoryUrl = 'not a url')))).toMatch(/repositoryUrl/);
   });
 
-  it('refuses an unknown time zone, malformed or repeated times, and an unknown body source', () => {
+  it('accepts valid rss-feed and rss-page source types', () => {
+    const swapped = variant((c) => {
+      c.feeds['nasa-aeronautics'].type = 'rss-page';
+      c.feeds['nist-news'].type = 'rss-feed';
+    });
+
+    expect(parseCollectionConfig(swapped).feeds['nasa-aeronautics'].type).toBe('rss-page');
+    expect(parseCollectionConfig(swapped).feeds['nist-news'].type).toBe('rss-feed');
+  });
+
+  it('refuses an unknown time zone, malformed or repeated times, and an unknown source type', () => {
     const feed = 'nasa-aeronautics';
     expect(problems(variant((c) => (c.feeds[feed].timeZone = 'Mars/Olympus')))).toMatch(
       /feeds\.nasa-aeronautics\.timeZone must be an IANA time zone/,
@@ -185,8 +219,11 @@ describe('parseCollectionConfig', () => {
     expect(problems(variant((c) => (c.feeds[feed].times = ['09:00', '09:00'])))).toMatch(
       /must not repeat a time/,
     );
-    expect(problems(variant((c) => Object.assign(c.feeds[feed], { body: 'html' })))).toMatch(
-      /feeds\.nasa-aeronautics\.body/,
+    expect(problems(variant((c) => Object.assign(c.feeds[feed], { type: 'html' })))).toMatch(
+      /feeds\.nasa-aeronautics\.type/,
+    );
+    expect(problems(variant((c) => Object.assign(c.feeds[feed], { type: 'feed' })))).toMatch(
+      /feeds\.nasa-aeronautics\.type/,
     );
   });
 
@@ -203,10 +240,26 @@ describe('parseCollectionConfig', () => {
     expect(problems(config)).toMatch(/feeds\.nasa-science is not a feed of config\/shared\.json/);
   });
 
-  it('refuses a shown feed without collection settings', () => {
-    const config = variant((c) => delete c.feeds['loc-inside-adams']);
+  it('allows extra static display-only sources in shared configuration without collection settings', () => {
+    const sharedWithStatic = {
+      ...sharedConfig,
+      feeds: [
+        ...sharedConfig.feeds,
+        {
+          key: 'curated-essays',
+          name: 'Curated Essays',
+          category: 'history',
+          mark: 'CE',
+          color: '#345678',
+          attribution: 'Courtesy of Curated Essays.',
+        },
+      ],
+    };
 
-    expect(problems(config)).toMatch(/no collection settings for loc-inside-adams/);
+    expect(parseCollectionConfig(committed, sharedWithStatic)).toEqual(collectionConfig);
+    expect(() =>
+      parseCollectionConfig(variant((c) => delete c.feeds['loc-inside-adams'])),
+    ).not.toThrow();
   });
 
   it('refuses fields it does not know', () => {
