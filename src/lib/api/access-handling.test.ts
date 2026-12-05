@@ -25,7 +25,7 @@ const ok = () => json(200, { data: { ok: true } });
 const schema = dataBody(z.object({ ok: z.boolean() }));
 
 /** The answers to the requests in order; the last one answers every later request too. */
-let answers: (() => Response)[];
+let answers: (() => Response | Promise<Response>)[];
 let sent: string[];
 
 let renewSession: Mock<AccessHandling['renewSession']>;
@@ -116,6 +116,102 @@ describe('a refused read', () => {
     const { stop } = watchRead();
 
     await vi.waitFor(() => expect(openSignIn).toHaveBeenCalledTimes(1));
+    stop();
+  });
+
+  it('cancels an in-flight uncached read carrying the old token once the session is renewed', async () => {
+    let releaseRenewal!: (alive: boolean) => void;
+    renewSession.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          releaseRenewal = resolve;
+        }),
+    );
+    let releaseStale!: (response: Response) => void;
+    const staleResponse = new Promise<Response>((resolve) => {
+      releaseStale = resolve;
+    });
+    answers = [unauthenticated, () => staleResponse, ok];
+
+    const { observer, stop } = watchRead();
+    await vi.waitFor(() => expect(renewSession).toHaveBeenCalledTimes(1));
+    expect(sent).toHaveLength(1);
+
+    const staleFetch = observer.refetch();
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+
+    releaseRenewal(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    releaseStale(unauthenticated());
+
+    const result = await staleFetch;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(result.data).toEqual({ data: { ok: true } });
+    expect(observer.getCurrentResult().data).toEqual({ data: { ok: true } });
+    expect(sent).toHaveLength(3);
+    expect(renewSession).toHaveBeenCalledTimes(1);
+    expect(openSignIn).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('sends one renewed read when a second refusal arrives before renewal finishes', async () => {
+    let releaseRenewal!: (alive: boolean) => void;
+    renewSession.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          releaseRenewal = resolve;
+        }),
+    );
+    answers = [unauthenticated, unauthenticated, ok];
+
+    const { observer, stop } = watchRead();
+    await vi.waitFor(() => expect(renewSession).toHaveBeenCalledTimes(1));
+    expect(sent).toHaveLength(1);
+
+    await observer.refetch();
+    expect(sent).toHaveLength(2);
+    expect(openSignIn).not.toHaveBeenCalled();
+
+    releaseRenewal(true);
+    await vi.waitFor(() =>
+      expect(observer.getCurrentResult().data).toEqual({ data: { ok: true } }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(sent).toHaveLength(3);
+    expect(renewSession).toHaveBeenCalledTimes(1);
+    expect(openSignIn).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('opens the sign-in page when the post-renewal read after cancelling a stale fetch is refused', async () => {
+    let releaseRenewal!: (alive: boolean) => void;
+    renewSession.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          releaseRenewal = resolve;
+        }),
+    );
+    let releaseStale!: (response: Response) => void;
+    const staleResponse = new Promise<Response>((resolve) => {
+      releaseStale = resolve;
+    });
+    answers = [unauthenticated, () => staleResponse, unauthenticated];
+
+    const { observer, stop } = watchRead();
+    await vi.waitFor(() => expect(renewSession).toHaveBeenCalledTimes(1));
+
+    const staleFetch = observer.refetch();
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+
+    releaseRenewal(true);
+    await vi.waitFor(() => expect(sent).toHaveLength(3));
+    releaseStale(unauthenticated());
+    await staleFetch;
+
+    await vi.waitFor(() => expect(openSignIn).toHaveBeenCalledTimes(1));
+    expect(sent).toHaveLength(3);
     stop();
   });
 
