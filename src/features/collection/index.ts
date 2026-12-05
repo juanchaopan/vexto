@@ -1,5 +1,14 @@
 export type { ArticleBody, BodySentence } from './domain/article-body.ts';
 export {
+  remapArticleSentences,
+  resplitBodyText,
+  sentencesMatch,
+  type ArticleSentenceState,
+  type ExistingArticleSentence,
+  type RemapArticleSentencesInput,
+  type RemappedArticleSentence,
+} from './domain/sentence-remap.ts';
+export {
   ArticleSynthesisError,
   type ArticleSynthesisRequest,
   type ArticleSynthesizer,
