@@ -34,7 +34,27 @@ export type AccessHandling = {
 };
 
 /** A read is sent again after a renewal at most once in this time. */
-const RENEWED_READ_PAUSE_MS = 60_000;
+export const RENEWED_READ_PAUSE_MS = 60_000;
+
+/**
+ * Re-runs a refused read once the session is renewed. TanStack Query's cancelRefetch only
+ * cancels an in-flight fetch when the query already holds data; an uncached read triggered again
+ * with an outdated token while renewal was pending is silently cancelled first so the fresh fetch
+ * replaces it instead of reusing the outdated request.
+ */
+function refetchRead(queryClient: QueryClient, query: AnyQuery) {
+  if (
+    queryClient.getQueryCache().get(query.queryHash) !== query ||
+    query.isDisabled() ||
+    query.isStatic()
+  ) {
+    return;
+  }
+  if (query.state.data === undefined && query.state.fetchStatus !== 'idle') {
+    void query.cancel({ silent: true });
+  }
+  void queryClient.refetchQueries({ queryKey: query.queryKey, exact: true });
+}
 
 /** How each query client's access handling answers a refused write: true when the page changes. */
 const writeAnswers = new WeakMap<QueryClient, (error: unknown) => Promise<boolean>>();
@@ -48,6 +68,7 @@ export function createAccessHandledClient(
   defaultOptions?: DefaultOptions,
 ): QueryClient {
   const renewedReads = new WeakMap<AnyQuery, number>();
+  const renewingReads = new WeakSet<AnyQuery>();
   let renewal: Promise<boolean> | null = null;
 
   const queryClient: QueryClient = new QueryClient({
@@ -72,10 +93,20 @@ export function createAccessHandledClient(
   }
 
   async function readRefused(query: AnyQuery) {
+    if (renewingReads.has(query)) {
+      return;
+    }
     const readAgain = mayReadAgain(query);
-    if ((await renewOnce()) && readAgain) {
+    renewingReads.add(query);
+    let renewed = false;
+    try {
+      renewed = await renewOnce();
+    } finally {
+      renewingReads.delete(query);
+    }
+    if (renewed && readAgain) {
       renewedReads.set(query, Date.now());
-      void queryClient.refetchQueries({ queryKey: query.queryKey, exact: true });
+      refetchRead(queryClient, query);
       return;
     }
     handling.openSignIn();

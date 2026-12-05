@@ -12,7 +12,7 @@ import {
   type QueryClient,
 } from '@tanstack/react-query';
 import { z } from 'zod';
-import { writeRequest } from '../../../lib/api/access-handling.ts';
+import { RENEWED_READ_PAUSE_MS, writeRequest } from '../../../lib/api/access-handling.ts';
 import { apiRequest, dataBody, isoTime, listBody } from '../../../lib/api/client.ts';
 import type { ArticleQuery } from '../domain/article-query.ts';
 
@@ -62,6 +62,13 @@ const playbackSchema = z.object({
 
 export type PlaybackAddress = z.infer<typeof playbackSchema>;
 
+/**
+ * Imperative reads have no observers, so keeping their cache entries beyond the renewal refusal
+ * pause lets an asynchronous session renewal refetch a refused read and enforce the pause before
+ * opening sign-in. Each call still sets staleTime: 0 so fresh data is always fetched.
+ */
+const ARTICLE_READ_GC_MS = RENEWED_READ_PAUSE_MS * 2;
+
 const listRoot = ['articles', 'list'] as const;
 
 export const articleListKey = (query: ArticleQuery) => [...listRoot, query] as const;
@@ -107,7 +114,7 @@ export async function fetchArticleIds(queryClient: QueryClient, query: ArticleQu
         { signal },
       ),
     staleTime: 0,
-    gcTime: 0,
+    gcTime: ARTICLE_READ_GC_MS,
   });
   return body.data.ids;
 }
@@ -192,6 +199,6 @@ export function fetchPlaybackAddress(queryClient: QueryClient, articleId: string
         })
       ).data,
     staleTime: 0,
-    gcTime: 0,
+    gcTime: ARTICLE_READ_GC_MS,
   });
 }
