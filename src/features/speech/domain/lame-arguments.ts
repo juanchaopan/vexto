@@ -43,3 +43,8 @@ export function lameArguments(settings: Mp3Settings): string[] {
     '-',
   ];
 }
+
+/** Arguments for running the worker image's lame binary over standard input and output. */
+export function dockerLameArguments(settings: Mp3Settings, image: string): string[] {
+  return ['run', '--rm', '-i', '--entrypoint', 'lame', image, ...lameArguments(settings)];
+}

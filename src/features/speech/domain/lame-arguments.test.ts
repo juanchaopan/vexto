@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { kilohertz, lameArguments } from './lame-arguments.ts';
+import { dockerLameArguments, kilohertz, lameArguments } from './lame-arguments.ts';
 
 describe('kilohertz', () => {
   it('writes sample rates the way lame reads them', () => {
@@ -53,5 +53,26 @@ describe('lameArguments', () => {
     expect(args[args.indexOf('--tc') + 1]).toBe('a "quoted" comment; rm -rf /');
     expect(args.slice(1, 3)).toEqual(['-s', '24']);
     expect(args[args.indexOf('--resample') + 1]).toBe('48');
+  });
+});
+
+describe('dockerLameArguments', () => {
+  it('runs the image with lame as entrypoint and appends the lame arguments', () => {
+    const settings = {
+      inputSampleRateHz: 44_100,
+      bitrateKbps: 32,
+      outputSampleRateHz: 44_100,
+      comment: 'AI-generated voice (Supertonic 3)',
+    };
+
+    expect(dockerLameArguments(settings, 'vexto-worker:local')).toEqual([
+      'run',
+      '--rm',
+      '-i',
+      '--entrypoint',
+      'lame',
+      'vexto-worker:local',
+      ...lameArguments(settings),
+    ]);
   });
 });

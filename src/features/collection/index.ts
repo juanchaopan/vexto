@@ -21,4 +21,15 @@ export {
   type CollectionDependencies,
   type CollectionSummary,
 } from './server/collection-run.ts';
+export {
+  importLocalArticles,
+  type LocalArticleImportItemResult,
+  type LocalArticleImportOptions,
+  type LocalArticleImportStatus,
+  type LocalArticleImportSummary,
+} from './server/local-article-import.ts';
 export { splitEnglishSentences } from './server/sentence-splitter.ts';
+export {
+  createSpeechSynthesizer,
+  type SpeechSynthesizerParts,
+} from './server/speech-synthesizer.ts';
