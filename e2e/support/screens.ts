@@ -278,6 +278,11 @@ export async function settleScreen(page: Page): Promise<void> {
 /**
  * Captures the page as the design's image `name` (e.g. `05-articles`) and compares it with the
  * baseline. `mask` covers areas whose content is not the application's own.
+ *
+ * Floating cards cap their height to the phone viewport (`SCREEN_SIZE.height`). Before growing the
+ * viewport to the full document height for the screenshot, we pin each open floating card's
+ * computed max-height so tall cards keep their phone-height cap, overflow indicator and scroll
+ * position instead of expanding to the taller screenshot viewport.
  */
 export async function captureScreen(
   page: Page,
@@ -285,6 +290,18 @@ export async function captureScreen(
   options: { mask?: Locator[] } = {},
 ): Promise<void> {
   await page.evaluate(() => document.fonts.ready);
+  const frozen = await page.evaluate(() => {
+    const cards = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-grammar-layer], [data-lookup-layer]'),
+    );
+    for (const card of cards) {
+      const cap = getComputedStyle(card).maxHeight;
+      if (cap && cap !== 'none') {
+        card.style.setProperty('max-height', cap, 'important');
+      }
+    }
+    return cards.length > 0;
+  });
   const height = await page.evaluate(() => document.documentElement.scrollHeight);
   await page.setViewportSize({
     width: SCREEN_SIZE.width,
@@ -297,6 +314,16 @@ export async function captureScreen(
     });
   } finally {
     await page.setViewportSize(SCREEN_SIZE);
+    if (frozen) {
+      await page.evaluate(() => {
+        for (const card of document.querySelectorAll<HTMLElement>(
+          '[data-grammar-layer], [data-lookup-layer]',
+        )) {
+          card.style.setProperty('max-height', 'var(--float-max, none)');
+        }
+        window.dispatchEvent(new Event('resize'));
+      });
+    }
   }
 }
 

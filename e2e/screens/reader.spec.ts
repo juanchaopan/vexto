@@ -151,7 +151,7 @@ test('81 playing with keyboard focus on another sentence button', async () => {
     page.getByRole('button', { name: 'Pause article at sentence 3', exact: true }),
   ).toBeVisible();
   const target = page.locator('[data-sentence-play="4"]');
-  await page.locator('[data-sentence-play="3"]').focus();
+  await page.locator('[data-sentence-grammar="3"]').focus();
   await page.keyboard.press('Tab');
   await expect(target).toBeFocused();
   await expect

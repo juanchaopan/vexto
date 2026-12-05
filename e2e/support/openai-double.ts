@@ -8,13 +8,16 @@
 //   - the same-meaning check of a save names the saved meaning that is written like the new one
 //     or is one of the prototype's two meanings of `resilient`, or none;
 //   - the Translate options of a save get three fixed wrong meanings;
-//   - a Speak homophone check matches known homophone pairs and rejects everything else.
+//   - a Speak homophone check matches known homophone pairs and rejects everything else;
+//   - a sentence grammar analysis returns the prototype's confirmed tree for the demo sentence and
+//     a deterministic (versioned on repeat calls) valid grammar analysis for any other sentence.
 // It also answers `POST /v1/audio/transcriptions` from marker text carried inside the uploaded
 // audio bytes (`transcript:<text>`, `transcript-blank`, or a default `Resilient.`).
 // `GET /health` tells Playwright it is up.
 // Usage: node e2e/support/openai-double.ts <port>
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { fixedGrammarOutput } from '../../src/features/grammar/testing.ts';
 import { normalizeSpokenText } from '../../src/features/review/domain/speak.ts';
 
 type Explanation = {
@@ -77,7 +80,122 @@ const KNOWN: Record<string, Explanation> = {
     ],
     acceptedForms: ['sticky'],
   },
+  flexible: {
+    lemma: 'flexible',
+    pos: 'adjective',
+    meaningZh: '灵活的；可弯曲的',
+    examples: [
+      'Thin rubber keeps the gloves flexible in freezing weather.',
+      'A flexible schedule lets the team test new ideas quickly.',
+    ],
+    acceptedForms: ['flexible'],
+  },
 };
+
+// The confirmed prototype's grammar analysis for sentence 2 of DEMO_ARTICLES[0]
+// (.docs/design/screens, screens 83–84 and 87–90). Always returned deterministically so screen
+// comparisons stay pixel-identical across runs and browsers.
+const DEMO_GRAMMAR_SENTENCE =
+  "While the helmet of a pressure suit protects the astronaut's head, the gloves, designed to keep fingers flexible, often limit how long a spacewalk can last.";
+
+const DEMO_GRAMMAR_ANALYSIS = {
+  chunks: [
+    'While the helmet of a pressure suit',
+    "protects the astronaut's head,",
+    'the gloves,',
+    'designed to keep fingers flexible,',
+    'often limit',
+    'how long a spacewalk can last.',
+  ],
+  mainVerbs: [{ text: 'limit', occurrence: 1 }],
+  tree: [
+    {
+      role: '状语从句',
+      text: "While the helmet of a pressure suit protects the astronaut's head",
+      occurrence: 1,
+      noteZh: '说明背景，与主句形成对比',
+      children: [
+        {
+          role: '主语',
+          text: 'the helmet of a pressure suit',
+          occurrence: 1,
+          noteZh: null,
+          children: [
+            {
+              role: '介词短语',
+              text: 'of a pressure suit',
+              occurrence: 1,
+              noteZh: '修饰 the helmet',
+              children: [],
+            },
+          ],
+        },
+        {
+          role: '谓语动词',
+          text: 'protects',
+          occurrence: 1,
+          noteZh: null,
+          children: [],
+        },
+        {
+          role: '宾语',
+          text: "the astronaut's head",
+          occurrence: 1,
+          noteZh: null,
+          children: [],
+        },
+      ],
+    },
+    {
+      role: '主语',
+      text: 'the gloves',
+      occurrence: 1,
+      noteZh: null,
+      children: [
+        {
+          role: '过去分词短语（-ed）',
+          text: 'designed to keep fingers flexible',
+          occurrence: 1,
+          noteZh: '修饰 the gloves，说明手套的用途',
+          children: [
+            {
+              role: '不定式短语',
+              text: 'to keep fingers flexible',
+              occurrence: 1,
+              noteZh: '说明 designed 的目的',
+              children: [],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      role: '状语',
+      text: 'often',
+      occurrence: 1,
+      noteZh: '修饰 limit',
+      children: [],
+    },
+    {
+      role: '谓语动词',
+      text: 'limit',
+      occurrence: 1,
+      noteZh: '主句的谓语',
+      children: [],
+    },
+    {
+      role: '名词性从句',
+      text: 'how long a spacewalk can last',
+      occurrence: 1,
+      noteZh: '作 limit 的宾语',
+      children: [],
+    },
+  ],
+  translationZh:
+    '压力服的头盔保护着宇航员的头部，而为了让手指保持灵活而设计的手套，却常常限制了一次太空行走能持续多久。',
+};
+
+const grammarCalls = new Map<string, number>();
 
 /**
  * Meanings that count as the same: the saved `resilient` of the demo account and the one its
@@ -165,6 +283,19 @@ const answers: Record<string, (data: Data) => unknown> = {
     return isKnownHomophone(heard, acceptable)
       ? { match: true, reason: 'Exact homophone.' }
       : { match: false, reason: 'Different pronunciation.' };
+  },
+  sentence_grammar(data) {
+    const sentence = String(data.sentence ?? '');
+    if (sentence === DEMO_GRAMMAR_SENTENCE) {
+      return DEMO_GRAMMAR_ANALYSIS;
+    }
+    const count = (grammarCalls.get(sentence) ?? 0) + 1;
+    grammarCalls.set(sentence, count);
+    const translation =
+      count === 1
+        ? '这是该英文句子的自然中文翻译。'
+        : `这是该英文句子的自然中文翻译（已刷新第 ${count} 版）。`;
+    return fixedGrammarOutput(sentence, translation);
   },
 };
 
