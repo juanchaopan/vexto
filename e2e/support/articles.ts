@@ -1,4 +1,5 @@
 import { PutObjectCommand } from '@aws-sdk/client-s3';
+import type { ArticleOrigin } from '../../src/features/articles/index.ts';
 import { AUDIO_CONTENT_TYPE } from '../../src/features/audio/domain/audio-asset.ts';
 import { fakeMp3 } from '../../src/features/speech/testing.ts';
 import { sharedConfig } from '../../src/lib/config/shared-config.ts';
@@ -21,13 +22,39 @@ const SAMPLE_RATE = 44_100;
 
 const serial = (index: number) => String(index + 1).padStart(12, '0');
 
-export const DEMO_ARTICLES = demo.map((article, index) => ({
-  ...article,
-  id: `e2e00000-0000-4000-8000-${serial(index)}`,
-  audioId: `e2e00000-0000-4000-9000-${serial(index)}`,
-}));
+type RawDemoArticle = {
+  feed: string;
+  title: string;
+  collected: string;
+  visited: string | null;
+  author: string | null;
+  paragraphs: string[][];
+  origin?: ArticleOrigin;
+  sourceUrl?: string | null;
+};
 
-export type DemoArticle = (typeof DEMO_ARTICLES)[number];
+export type DemoArticle = RawDemoArticle & {
+  id: string;
+  audioId: string;
+};
+
+export const DEMO_ARTICLES: readonly DemoArticle[] = (demo as RawDemoArticle[]).map(
+  (article, index) => ({
+    ...article,
+    id: `e2e00000-0000-4000-8000-${serial(index)}`,
+    audioId: `e2e00000-0000-4000-9000-${serial(index)}`,
+  }),
+);
+
+function findImportedDemoArticle(): DemoArticle {
+  const article = DEMO_ARTICLES.find((one) => one.origin === 'import');
+  if (!article) {
+    throw new Error('e2e/support/demo-articles.json has no imported article.');
+  }
+  return article;
+}
+
+export const IMPORTED_DEMO_ARTICLE: DemoArticle = findImportedDemoArticle();
 
 function categoryOf(feedKey: string) {
   const feed = sharedConfig.feeds.find((one) => one.key === feedKey);
@@ -87,6 +114,11 @@ export function seedDemoArticles(): Promise<void> {
   seeded ??= withDatabase(async (sql) => {
     for (const article of DEMO_ARTICLES) {
       const { body, sentences, durationMs } = sentencesOf(article);
+      const origin: ArticleOrigin = article.origin ?? 'feed';
+      const sourceUrl =
+        article.sourceUrl === undefined
+          ? `https://example.org/articles/${article.id}`
+          : article.sourceUrl;
       await uploadAudio(article, durationMs);
       await sql.begin(async (tx) => {
         await tx`
@@ -97,11 +129,11 @@ export function seedDemoArticles(): Promise<void> {
           ON CONFLICT DO NOTHING`;
         await tx`
           INSERT INTO articles
-            (id, feed_key, category_key, source_url, title, author, body_text, body_hash, state,
-             audio_asset_id, collected_at)
-          VALUES (${article.id}, ${article.feed}, ${categoryOf(article.feed)},
-            ${`https://example.org/articles/${article.id}`}, ${article.title}, ${article.author},
-            ${body}, ${`e2e-${article.id}`}, 'ready', ${article.audioId}, ${article.collected})
+            (id, feed_key, category_key, origin, source_url, title, author, body_text, body_hash,
+             state, audio_asset_id, collected_at)
+          VALUES (${article.id}, ${article.feed}, ${categoryOf(article.feed)}, ${origin},
+            ${sourceUrl}, ${article.title}, ${article.author}, ${body}, ${`e2e-${article.id}`},
+            'ready', ${article.audioId}, ${article.collected})
           ON CONFLICT DO NOTHING`;
         for (const [index, sentence] of sentences.entries()) {
           await tx`

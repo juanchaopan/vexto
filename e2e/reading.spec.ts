@@ -1,5 +1,12 @@
 import { expect as baseExpect, test, type Page, type TestInfo } from '@playwright/test';
-import { DEMO_ARTICLES, lengthText, seedDemoArticles, seedDemoVisits } from './support/articles.ts';
+import { formatFullDateTime } from '../src/lib/format/time-text.ts';
+import {
+  DEMO_ARTICLES,
+  IMPORTED_DEMO_ARTICLE,
+  lengthText,
+  seedDemoArticles,
+  seedDemoVisits,
+} from './support/articles.ts';
 import { ensureClerkUser, signInAndOpen, testEmail } from './support/clerk.ts';
 import { inviteMember } from './support/members.ts';
 
@@ -23,6 +30,7 @@ test.beforeAll(async () => {
 
 const newest = DEMO_ARTICLES[0];
 const second = DEMO_ARTICLES[1];
+const imported = IMPORTED_DEMO_ARTICLE;
 
 /** A signed-in member who accepted the terms, with the demo visits, on the Articles screen. */
 async function memberOnArticles(signInPage: Page, role: string, testInfo: TestInfo) {
@@ -452,4 +460,68 @@ test('an article that no longer exists sends the member back to the list', async
   await expect(page.getByText('This article is no longer available.')).toBeVisible();
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('heading', { name: 'Articles', level: 1 })).toBeVisible();
+});
+
+test('an imported article without an original url plays, looks up words, and omits the Original link', async ({
+  page: signInPage,
+}, testInfo) => {
+  const page = await memberOnArticles(signInPage, 'imported-reader', testInfo);
+
+  const search = page.getByRole('textbox', { name: 'Search article text' });
+  await search.fill('cookbooks');
+  await search.press('Enter');
+  await expect(page.getByText('1 article')).toBeVisible();
+  await expect(card(page, imported.title)).toBeVisible();
+  await cardTitle(page, imported.title).click();
+
+  await expect(page).toHaveURL(new RegExp(`/articles/${imported.id}$`));
+  await expect(page.getByRole('heading', { name: imported.title, level: 1 })).toBeVisible();
+  await expect(page.getByText(lengthText(imported))).toBeVisible();
+
+  await expect(page.locator('[data-sentence-row]')).toHaveCount(4);
+  await expect(page.locator('[data-sentence-row="1"]')).toContainText('Dr. M. A. Carter');
+  await expect(page.locator('[data-sentence-row="2"]')).toContainText(
+    'Early cookbooks explained each appliance step by step;',
+  );
+  await expect(page.locator('[data-sentence-row="3"]')).toContainText(
+    'readers could adapt older family dishes to modern ovens without guesswork.',
+  );
+
+  const playback = page.waitForResponse(
+    (response) => response.url().endsWith('/api/media/playback') && response.status() === 200,
+  );
+  await page.getByRole('button', { name: 'Play article' }).first().click();
+  await playback;
+  await expectPlaying(page);
+  await expect(page.locator('[data-sentence-row="0"][data-active]')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Pause article at sentence 1', exact: true }),
+  ).toBeVisible();
+  await expect(playerOf(page).getByText(`${imported.title} · 1/4`)).toBeVisible();
+
+  await playerOf(page).getByRole('button', { name: 'Pause article' }).click();
+  await expect(playerOf(page).getByRole('button', { name: 'Resume article' })).toBeVisible();
+  await playerOf(page).getByRole('button', { name: 'Next sentence' }).click();
+  await expect(page.locator('[data-sentence-row="1"][data-active]')).toBeVisible();
+  await expect(playerOf(page).getByText(`${imported.title} · 2/4`)).toBeVisible();
+
+  await page.locator('[data-sentence="1"] span', { hasText: /^resilient$/ }).click();
+  const explanation = page.getByRole('region', { name: 'Explanation of resilient' });
+  await expect(explanation.getByRole('heading', { name: 'resilient', level: 2 })).toBeVisible();
+  await expect(explanation.getByText('adjective')).toBeVisible();
+  await expect(explanation.getByText('有韧性的；经得起损耗的')).toBeVisible();
+  await expect(explanation.getByText('1 / 2')).toBeVisible();
+  await explanation.getByRole('button', { name: 'Close this explanation' }).click();
+  await expect(explanation).toHaveCount(0);
+
+  const footer = page.locator('footer[aria-label="Source"]');
+  await expect(footer.getByText('IA', { exact: true })).toBeVisible();
+  await expect(footer.getByText('Inside Adams', { exact: true })).toBeVisible();
+  await expect(
+    footer.getByText('Courtesy of the Library of Congress, Inside Adams blog. By Dana Whitfield.'),
+  ).toBeVisible();
+  const collected = formatFullDateTime(new Date(imported.collected), { timeZone: 'UTC' });
+  await expect(footer.getByLabel(`Collected ${collected}`)).toHaveText(collected);
+  await expect(footer.getByRole('link', { name: /Original/i })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: /Original/i })).toHaveCount(0);
 });
