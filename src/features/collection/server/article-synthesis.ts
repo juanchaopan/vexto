@@ -220,11 +220,31 @@ async function recordFailure(
   );
 }
 
+async function sentencesUnchanged(
+  tx: Transaction,
+  articleId: string,
+  sentences: readonly string[],
+): Promise<boolean> {
+  const current = await tx
+    .select({ sentenceIndex: articleSentences.sentenceIndex, text: articleSentences.text })
+    .from(articleSentences)
+    .where(eq(articleSentences.articleId, articleId))
+    .orderBy(asc(articleSentences.sentenceIndex))
+    .for('update');
+  return (
+    current.length === sentences.length &&
+    current.every((row, index) => row.sentenceIndex === index && row.text === sentences[index])
+  );
+}
+
 async function writeTimings(
   tx: Transaction,
   articleId: string,
   timings: readonly SentenceTiming[],
 ) {
+  if (timings.length === 0) {
+    return;
+  }
   const rows = sql.join(
     timings.map(
       (timing, index) => sql`(${index}::int, ${timing.startMs}::int, ${timing.endMs}::int)`,
@@ -238,14 +258,20 @@ async function writeTimings(
     where s.article_id = ${articleId} and s.sentence_index = v.sentence_index`);
 }
 
-/** Publishes in one transaction; false when the audio row or the article changed meanwhile. */
-async function publish(
-  run: CollectionRun,
-  articleId: string,
-  attempt: number,
-  audioId: string,
-  synthesized: SynthesizedArticle,
-): Promise<boolean> {
+type PublishInput = {
+  articleId: string;
+  attempt: number;
+  audioId: string;
+  sentences: readonly string[];
+  synthesized: SynthesizedArticle;
+};
+
+/**
+ * Publishes in one transaction; false when the audio row, article state, or stored sentences
+ * changed while synthesis was running.
+ */
+async function publish(run: CollectionRun, input: PublishInput): Promise<boolean> {
+  const { articleId, attempt, audioId, sentences, synthesized } = input;
   try {
     await run.database.transaction(async (tx) => {
       if (!(await markAudioReady(tx, audioId, synthesized))) {
@@ -263,6 +289,9 @@ async function publish(
         .where(whilePreparing(articleId, attempt))
         .returning({ id: articles.id });
       if (published.length !== 1) {
+        tx.rollback();
+      }
+      if (!(await sentencesUnchanged(tx, articleId, sentences))) {
         tx.rollback();
       }
       await writeTimings(tx, articleId, synthesized.sentenceTimings);
@@ -301,7 +330,13 @@ async function attemptSynthesis(run: CollectionRun, article: PreparingArticle) {
     }
     throw error;
   }
-  const published = await publish(run, article.id, attempt, audio.id, synthesized);
+  const published = await publish(run, {
+    articleId: article.id,
+    attempt,
+    audioId: audio.id,
+    sentences,
+    synthesized,
+  });
   log(
     published ? 'INFO' : 'WARNING',
     published

@@ -1,4 +1,10 @@
 export {
+  remapArticleSentences,
+  sentencesMatch,
+  type ArticleSentenceState,
+  type ExistingArticleSentence,
+} from './domain/sentence-remap.ts';
+export {
   ArticleSynthesisError,
   type ArticleSynthesisRequest,
   type ArticleSynthesizer,
@@ -15,3 +21,4 @@ export {
   type CollectionDependencies,
   type CollectionSummary,
 } from './server/collection-run.ts';
+export { splitEnglishSentences } from './server/sentence-splitter.ts';

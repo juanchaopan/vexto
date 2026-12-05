@@ -26,6 +26,7 @@ const workerOnlyPackages = [
   'node_modules/jsdom/',
   'node_modules/@mozilla/readability/',
   'node_modules/onnxruntime-node/',
+  'node_modules/sentencex/',
 ];
 
 // Configuration only the server reads. The browser bundle takes what it imports, so browser code
@@ -98,7 +99,7 @@ module.exports = {
       name: 'app-not-to-worker-only-packages',
       severity: 'error',
       comment:
-        'jsdom, @mozilla/readability and onnxruntime-node run only in Cloud Run and must not be reachable from the web application.',
+        'jsdom, @mozilla/readability, onnxruntime-node and sentencex run only in Cloud Run and must not be reachable from the web application.',
       from: { path: '^src/app/' },
       to: { path: workerOnlyPackages, reachable: true },
     },

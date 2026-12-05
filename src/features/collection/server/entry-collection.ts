@@ -8,7 +8,6 @@ import { sha256Hex } from '../../../lib/digest.ts';
 import { log } from '../../../lib/log.ts';
 import { articleSentences, articles } from '../../articles/index.ts';
 import {
-  buildArticleBody,
   normalizeParagraph,
   withinWordLimits,
   withoutTitleParagraph,
@@ -20,6 +19,7 @@ import type { FeedItem } from './feed-document.ts';
 import { FetchFailure } from './limited-fetch.ts';
 import type { CollectionRun } from './run-context.ts';
 import { markSeen } from './seen-items.ts';
+import { buildEnglishArticleBody } from './sentence-splitter.ts';
 import { decodeText } from './text-decoding.ts';
 
 /** An entry with the absolute link it is fetched from and the hash it is remembered by. */
@@ -151,7 +151,7 @@ export async function collectEntry(
   if (entry.kind === 'skip') {
     return skip(run, place, entry.reason, entry.detail);
   }
-  const body = buildArticleBody(withoutTitleParagraph(entry.paragraphs, entry.title));
+  const body = buildEnglishArticleBody(withoutTitleParagraph(entry.paragraphs, entry.title));
   if (!withinWordLimits(body.wordCount, run.config.words)) {
     return skip(run, place, 'word_count', `${body.wordCount} words`);
   }

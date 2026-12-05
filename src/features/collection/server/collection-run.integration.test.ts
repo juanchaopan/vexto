@@ -376,6 +376,74 @@ describe('collecting and publishing', () => {
     expect(await articleRows()).toHaveLength(2);
   });
 
+  it('splits collected English articles by complete sentences and independent clauses', async () => {
+    const longSentence =
+      'After carefully reviewing four decades of orbital telemetry, checking every thermal sensor ' +
+      'across the solar array, verifying ground-station clock drift against atomic references, ' +
+      'comparing archival radar images from three previous flybys, and running fresh simulations ' +
+      'for the upcoming maneuver, the flight engineers confirmed that the spacecraft remained ' +
+      'well within its nominal operating margins for the next phase of exploration.';
+    const html = [
+      '<p>Dr. Elena Carter visited the U.S. archive (p. 42). The rover landed safely; its cameras began scanning the bright ridge.</p>',
+      '<p>Scientists shipped samples from Paris, France; Berlin, Germany; and Tokyo, Japan for calibration. Firmware v2.1.0 measured 3.14 volts cleanly.</p>',
+      `<p>${longSentence}</p>`,
+    ].join('\n');
+    const config = testConfig({ 'nasa-technology': { url: FEED_URL, body: 'feed', perRun: 1 } });
+    config.words = { min: 50, max: 1000 };
+    serveFeed(FEED_URL, [
+      {
+        link: 'https://news.example.org/splitting',
+        title: 'Orbital Telemetry Report',
+        published: 'Thu, 05 Nov 2026 12:00:00 GMT',
+        html,
+      },
+    ]);
+    await makeFeedDue(database, 'nasa-technology', config);
+
+    await run({ config });
+
+    const [article] = await articleRows();
+    expect(article).toMatchObject({ title: 'Orbital Telemetry Report', state: 'ready' });
+    const sentences = await database
+      .select()
+      .from(articleSentences)
+      .where(eq(articleSentences.articleId, article.id))
+      .orderBy(asc(articleSentences.sentenceIndex));
+
+    expect(
+      sentences.map((row) => ({
+        sentenceIndex: row.sentenceIndex,
+        paragraphIndex: row.paragraphIndex,
+        text: row.text,
+      })),
+    ).toEqual([
+      {
+        sentenceIndex: 0,
+        paragraphIndex: 0,
+        text: 'Dr. Elena Carter visited the U.S. archive (p. 42).',
+      },
+      { sentenceIndex: 1, paragraphIndex: 0, text: 'The rover landed safely;' },
+      { sentenceIndex: 2, paragraphIndex: 0, text: 'its cameras began scanning the bright ridge.' },
+      {
+        sentenceIndex: 3,
+        paragraphIndex: 1,
+        text: 'Scientists shipped samples from Paris, France; Berlin, Germany; and Tokyo, Japan for calibration.',
+      },
+      { sentenceIndex: 4, paragraphIndex: 1, text: 'Firmware v2.1.0 measured 3.14 volts cleanly.' },
+      { sentenceIndex: 5, paragraphIndex: 2, text: longSentence },
+    ]);
+
+    let previousEndMs = 0;
+    for (const row of sentences) {
+      expect(article.bodyText.slice(row.bodyStart, row.bodyEnd)).toBe(row.text);
+      expect(row.startMs).not.toBeNull();
+      expect(row.endMs).not.toBeNull();
+      expect(row.startMs!).toBeGreaterThanOrEqual(previousEndMs);
+      expect(row.endMs!).toBeGreaterThanOrEqual(row.startMs!);
+      previousEndMs = row.endMs!;
+    }
+  });
+
   describe('from original pages', () => {
     const pageConfig = testConfig({
       'nist-news': { url: PAGE_FEED_URL, body: 'page', perRun: 5 },
