@@ -151,7 +151,7 @@ GitHub 环境里没有设置的名字会跳过，原有的副本不动，所以�
 
 成员名单：`task member` 修改目标环境数据库里的 `members` 表，目标名就是部署目标的名字。连接地址由 Neon CLI（`neonctl`，用 `pnpm dlx` 临时运行，版本是 `Taskfile.yml` 里的 `NEON_CLI_VERSION`）按 `scripts/neon-targets.json` 里该目标的 Neon 项目、分支和数据库取得；没写数据库时，用分支里唯一的那个。地址只在脚本的内存里，不显示，不写进文件，也不传给别的命令；出错时只报错误的种类。第一次用之前，先用 `pnpm dlx neonctl@<NEON_CLI_VERSION> auth` 登录 Neon。邮箱存成小写，比对不分大小写。`add` 对取消过的人把他设回有效；`revoke` 在一个事务里删除这个人的个人数据，清空绑定的 Clerk 用户和条款确认记录，再设为 `revoked`。个人数据表的删除语句写在 `scripts/lib/members.ts` 的 `memberDataRemovals` 里，每加一张存个人数据的表，就在那里加上它的语句。不用 GitHub 工作流管理名单，因为公开仓库的运行日志谁都能看。
 
-本机导入文章：`task import-articles` 在项目所有者的电脑上批量导入本地 `.json`/`.md`/`.txt` 文章到目标环境（`scripts/import-articles.ts`）。数据库连接地址与分支对象存储的 S3 凭据同样按 `scripts/neon-targets.json`（含各目标非密钥的 `storage` 配置）经 `neonctl` 读入进程内存，不写文件、不进命令行、不打印。非 `--dry-run` 时先核对 `.models/` 下固定版本的朗读模型校验和，再依次探测 `--lame`/`LAME_BIN`、本机 `lame` 与 `vexto-worker:local` 镜像完成离线 MP3 编码；导入的文章记为 `origin = 'import'`，不碰收集租约、月度额度、用量记录，也不被 95% 存储淘汰。
+本机导入文章：`task import-articles` 在项目所有者的电脑上批量导入本地 `.json`/`.md`/`.txt` 文章到目标环境（`scripts/import-articles.ts`）。数据库连接地址与分支对象存储的 S3 凭据同样按 `scripts/neon-targets.json`（含各目标非密钥的 `storage` 配置）经 `neonctl` 读入进程内存，不写文件、不进命令行、不打印。非 `--dry-run` 时先依次探测 `--lame`/`LAME_BIN`、本机 `lame` 与 `vexto-worker:local` 镜像完成离线 MP3 编码准备，再核对 `.models/` 下固定版本的朗读模型校验和；导入的文章记为 `origin = 'import'`，不碰收集租约、月度额度、用量记录，也不被 95% 存储淘汰。
 
 ## 分支和提交
 

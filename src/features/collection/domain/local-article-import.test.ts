@@ -142,10 +142,8 @@ describe('parseJsonImportText', () => {
     const both = parseJsonImportText(
       JSON.stringify({ title: 'T', paragraphs: [secretBody], body: secretBody }),
     );
-    expect(both[0]).toMatchObject({ ok: false, code: 'invalid_body' });
-    if (!both[0].ok) {
-      expect(both[0].reason).not.toContain(secretBody);
-    }
+    expect(both[0]).toEqual({ ok: false, code: 'invalid_body' });
+    expect(JSON.stringify(both[0])).not.toContain(secretBody);
 
     expect(parseJsonImportText(JSON.stringify({ title: 'T' }))[0]).toMatchObject({
       ok: false,
@@ -306,10 +304,8 @@ describe('parseTextImportFile', () => {
   it('rejects unclosed frontmatter, unknown keys, duplicate keys, malformed quotes and empty bodies', () => {
     const secretBody = 'DO_NOT_ECHO_THIS_TEXT';
     const unclosed = parseTextImportFile(`---\ntitle: Test\n${secretBody}`, 'fallback');
-    expect(unclosed).toMatchObject({ ok: false, code: 'invalid_frontmatter' });
-    if (!unclosed.ok) {
-      expect(unclosed.reason).not.toContain(secretBody);
-    }
+    expect(unclosed).toEqual({ ok: false, code: 'invalid_frontmatter' });
+    expect(JSON.stringify(unclosed)).not.toContain(secretBody);
 
     expect(
       parseTextImportFile('---\nunknownKey: value\n---\nBody text.', 'fallback'),

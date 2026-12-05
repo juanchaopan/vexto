@@ -23,6 +23,7 @@ export {
 } from './server/collection-run.ts';
 export {
   importLocalArticles,
+  LocalArticleImportError,
   type LocalArticleImportItemResult,
   type LocalArticleImportOptions,
   type LocalArticleImportStatus,

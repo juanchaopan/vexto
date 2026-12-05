@@ -88,7 +88,7 @@ const synthesizedSchema = z.object({
 });
 
 /** Timings that cover the sentences in order, inside the audio, never going back. */
-export function timingsFit(
+function timingsFit(
   timings: readonly SentenceTiming[],
   count: number,
   durationMs: number,

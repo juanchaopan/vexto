@@ -61,7 +61,6 @@ export type NeonTarget = z.infer<typeof neonTargetSchema>;
 export type NeonTargets = Readonly<Record<string, NeonTarget>>;
 
 const cliVersion = /^\d+\.\d+\.\d+$/;
-const nonEmptyNoWhitespace = (value: string) => value.length > 0 && !/\s/.test(value);
 
 const credentialSummarySchema = z.object({
   token_id: z.string(),
@@ -70,8 +69,8 @@ const credentialSummarySchema = z.object({
 });
 
 const revealedCredentialSchema = z.object({
-  token_id: z.string(),
-  s3_secret_access_key: z.string(),
+  token_id: z.string().regex(/^\S+$/),
+  s3_secret_access_key: z.string().regex(/^\S+$/),
 });
 
 function describeIssues(error: z.ZodError) {
@@ -85,6 +84,25 @@ function requireCliVersion(version: string | undefined): string {
     throw new Error('NEON_CLI_VERSION must be a version such as 1.2.3.');
   }
   return version;
+}
+
+function neonctlArgs(version: string | undefined, subcommand: readonly string[]): string[] {
+  const validVersion = requireCliVersion(version);
+  return ['--silent', 'dlx', `neonctl@${validVersion}`, ...subcommand, '--no-analytics'];
+}
+
+function parseNeonJson<T>(stdout: string, schema: z.ZodType<T>, errorMessage: string): T {
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(stdout);
+  } catch {
+    throw new Error(errorMessage);
+  }
+  const result = schema.safeParse(parsedJson);
+  if (!result.success) {
+    throw new Error(errorMessage);
+  }
+  return result.data;
 }
 
 /** Reads the JSON of scripts/neon-targets.json: `{ "<target>": { projectId, branchId, database?, storage? } }`. */
@@ -122,19 +140,14 @@ export function requireTargetStorage(target: NeonTarget, name: string): NeonStor
  * messages to standard error. Analytics are off, so the command is not reported to Neon.
  */
 export function connectionStringArgs(version: string | undefined, target: NeonTarget) {
-  const validVersion = requireCliVersion(version);
   const database = target.database ? ['--database-name', target.database] : [];
-  return [
-    '--silent',
-    'dlx',
-    `neonctl@${validVersion}`,
+  return neonctlArgs(version, [
     'connection-string',
     target.branchId,
     '--project-id',
     target.projectId,
     ...database,
-    '--no-analytics',
-  ];
+  ]);
 }
 
 /**
@@ -142,11 +155,7 @@ export function connectionStringArgs(version: string | undefined, target: NeonTa
  * analytics.
  */
 export function storageCredentialsListArgs(version: string | undefined, target: NeonTarget) {
-  const validVersion = requireCliVersion(version);
-  return [
-    '--silent',
-    'dlx',
-    `neonctl@${validVersion}`,
+  return neonctlArgs(version, [
     'credentials',
     'list',
     '--project-id',
@@ -155,8 +164,7 @@ export function storageCredentialsListArgs(version: string | undefined, target: 
     target.branchId,
     '-o',
     'json',
-    '--no-analytics',
-  ];
+  ]);
 }
 
 /**
@@ -168,14 +176,11 @@ export function storageCredentialRevealArgs(
   target: NeonTarget,
   tokenId: string,
 ) {
-  const validVersion = requireCliVersion(version);
+  requireCliVersion(version);
   if (!plainWordPattern.test(tokenId)) {
     throw new Error('The Neon storage token ID is invalid.');
   }
-  return [
-    '--silent',
-    'dlx',
-    `neonctl@${validVersion}`,
+  return neonctlArgs(version, [
     'credentials',
     'reveal',
     tokenId,
@@ -185,8 +190,7 @@ export function storageCredentialRevealArgs(
     target.branchId,
     '-o',
     'json',
-    '--no-analytics',
-  ];
+  ]);
 }
 
 /**
@@ -213,17 +217,12 @@ export function readConnectionString(stdout: string) {
  * messages never include CLI output or token values.
  */
 export function parseStorageTokenId(stdout: string, credentialName: string): string {
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(stdout);
-  } catch {
-    throw new Error('The Neon CLI did not print a valid storage credentials list.');
-  }
-  const result = z.array(credentialSummarySchema).safeParse(parsedJson);
-  if (!result.success) {
-    throw new Error('The Neon CLI did not print a valid storage credentials list.');
-  }
-  const matches = result.data.filter(
+  const entries = parseNeonJson(
+    stdout,
+    z.array(credentialSummarySchema),
+    'The Neon CLI did not print a valid storage credentials list.',
+  );
+  const matches = entries.filter(
     (entry) => entry.name === credentialName && entry.scopes.includes('storage:write'),
   );
   if (matches.length === 0) {
@@ -251,25 +250,16 @@ export function parseStorageCredentials(
   stdout: string,
   storage: NeonStorageTarget,
 ): StorageSettings {
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(stdout);
-  } catch {
-    throw new Error('The Neon CLI did not print valid storage credentials.');
-  }
-  const result = revealedCredentialSchema.safeParse(parsedJson);
-  if (
-    !result.success ||
-    !nonEmptyNoWhitespace(result.data.token_id) ||
-    !nonEmptyNoWhitespace(result.data.s3_secret_access_key)
-  ) {
-    throw new Error('The Neon CLI did not print valid storage credentials.');
-  }
+  const data = parseNeonJson(
+    stdout,
+    revealedCredentialSchema,
+    'The Neon CLI did not print valid storage credentials.',
+  );
   return {
     endpoint: storage.endpoint,
     region: storage.region,
     bucket: storage.bucket,
-    accessKeyId: result.data.token_id,
-    secretAccessKey: result.data.s3_secret_access_key,
+    accessKeyId: data.token_id,
+    secretAccessKey: data.s3_secret_access_key,
   };
 }

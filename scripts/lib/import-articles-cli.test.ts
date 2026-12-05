@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type {
-  LocalArticleImportItemResult,
-  LocalArticleImportSummary,
+import {
+  LocalArticleImportError,
+  type LocalArticleImportItemResult,
+  type LocalArticleImportSummary,
 } from '../../src/features/collection/index.ts';
 import { sharedConfig, type SharedConfig } from '../../src/lib/config/shared-config.ts';
 import {
@@ -314,13 +315,15 @@ describe('describeImportError', () => {
   const s3Secret = 'aws_secret_access_key_should_not_leak';
   const bodySnippet = 'Confidential essay body paragraph that must never be logged.';
 
-  it('returns safe messages for ImportCommandError and known static input messages', () => {
+  it('returns safe messages for ImportCommandError and LocalArticleImportError', () => {
     expect(describeImportError(new ImportCommandError('Unknown source "foo".'))).toBe(
       'Unknown source "foo".',
     );
     expect(
       describeImportError(
-        new Error('No supported .json, .md, or .txt files found in input directory.'),
+        new LocalArticleImportError(
+          'No supported .json, .md, or .txt files found in input directory.',
+        ),
       ),
     ).toBe('No supported .json, .md, or .txt files found in input directory.');
   });

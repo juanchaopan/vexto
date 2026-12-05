@@ -10,8 +10,6 @@
 // environment variables, or passed on any command line.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { drizzle } from 'drizzle-orm/postgres-js';
-import postgres from 'postgres';
 import {
   createSpeechSynthesizer,
   importLocalArticles,
@@ -24,6 +22,7 @@ import {
 } from '../src/features/speech/index.ts';
 import { sharedConfig } from '../src/lib/config/shared-config.ts';
 import { speechConfig } from '../src/lib/config/speech-config.ts';
+import { createDatabase } from '../src/lib/db/client.ts';
 import { createObjectStorage, type ObjectStorage } from '../src/lib/storage/object-storage.ts';
 import {
   describeImportError,
@@ -79,6 +78,14 @@ const dryRunSynthesizer: ArticleSynthesizerLoader = async () => {
 async function verifyLocalSpeechSetup(
   command: ImportArticlesCommand,
 ): Promise<VerifiedSpeechSetup> {
+  let encoder: ResolvedMp3Encoder;
+  try {
+    encoder = resolveLocalMp3Encoder(speechConfig, { lameBin: command.lameBin });
+  } catch (error) {
+    throw new ImportCommandError(
+      error instanceof Error ? error.message : 'No MP3 encoder is available.',
+    );
+  }
   const model = readSpeechModel();
   const modelDir = localModelDir(model);
   for (const file of model.files) {
@@ -88,14 +95,7 @@ async function verifyLocalSpeechSetup(
       );
     }
   }
-  try {
-    const encoder = resolveLocalMp3Encoder(speechConfig, { lameBin: command.lameBin });
-    return { model, modelDir, encoder };
-  } catch (error) {
-    throw new ImportCommandError(
-      error instanceof Error ? error.message : 'No MP3 encoder is available.',
-    );
-  }
+  return { model, modelDir, encoder };
 }
 
 async function fetchDatabaseUrl(
@@ -221,15 +221,12 @@ const synthesizer: ArticleSynthesizerLoader = command.dryRun
       });
     };
 
-const sql = postgres(connectionString, {
+const { database, client } = createDatabase(connectionString, {
   max: 1,
-  prepare: false,
-  onnotice: () => {},
-  connection: { application_name: 'vexto-import-articles' },
+  applicationName: 'vexto-import-articles',
 });
 
 try {
-  const database = drizzle({ client: sql });
   const summary = await importLocalArticles({
     inputPath: command.inputPath,
     feedKey: command.feedKey,
@@ -248,5 +245,5 @@ try {
   console.error(describeImportError(error));
   process.exitCode = 1;
 } finally {
-  await sql.end({ timeout: 5 }).catch(() => undefined);
+  await client.end({ timeout: 5 }).catch(() => undefined);
 }

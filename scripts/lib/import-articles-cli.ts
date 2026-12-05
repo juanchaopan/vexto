@@ -2,9 +2,10 @@
 // `task import-articles` (.docs/design/interfaces.md, 本机导入命令 task import-articles).
 // None of the formatting or error functions ever echo secrets, connection strings or raw
 // article body text.
-import type {
-  LocalArticleImportItemResult,
-  LocalArticleImportSummary,
+import {
+  LocalArticleImportError,
+  type LocalArticleImportItemResult,
+  type LocalArticleImportSummary,
 } from '../../src/features/collection/index.ts';
 import type { SharedConfig } from '../../src/lib/config/shared-config.ts';
 import { neonTarget, requireTargetStorage, type NeonTargets } from './neon-targets.ts';
@@ -220,12 +221,6 @@ export function formatImportSummary(summary: LocalArticleImportSummary): string 
   );
 }
 
-const SAFE_PIPELINE_MESSAGES = new Set([
-  'Input file must be a non-hidden .json, .md, or .txt file.',
-  'Input path must be a file or directory.',
-  'No supported .json, .md, or .txt files found in input directory.',
-]);
-
 const SQL_STATE = /^[0-9A-Z]{5}$/;
 const ERROR_CODE = /^[A-Z][A-Z0-9_]+$/;
 
@@ -242,10 +237,7 @@ function stringProperty(error: unknown, key: 'name' | 'code'): string {
  * may hold database passwords, S3 keys, or raw article body text.
  */
 export function describeImportError(error: unknown): string {
-  if (error instanceof ImportCommandError) {
-    return error.message;
-  }
-  if (error instanceof Error && SAFE_PIPELINE_MESSAGES.has(error.message)) {
+  if (error instanceof ImportCommandError || error instanceof LocalArticleImportError) {
     return error.message;
   }
   const code = stringProperty(error, 'code');

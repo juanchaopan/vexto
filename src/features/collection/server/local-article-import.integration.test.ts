@@ -1,5 +1,5 @@
 // Integration tests for local article import against real PostgreSQL and S3Mock: file/directory
-// parsing, static display sources, 150-3000 import word limits, #39 sentence splitting and
+// parsing, static display sources, 150-3000 import word limits, English sentence splitting and
 // timings, body_hash deduplication, dry-run mode, partial failure cleanup, concurrent body_hash
 // rollback, isolation from collection state tables, and storage eviction exemption.
 import { randomUUID } from 'node:crypto';
@@ -276,7 +276,7 @@ describe('importLocalArticles', () => {
     expect(lease.holder).toBeNull();
   });
 
-  it('applies #39 sentence splitting (abbreviations and independent-clause semicolons) and stores sentence timings', async () => {
+  it('applies English sentence splitting (abbreviations and independent-clause semicolons) and stores sentence timings', async () => {
     const specialParagraph =
       'Dr. Elena Vance visited the U.S. observatory in winter (p. 42). ' +
       'The atmospheric sensors stabilized quickly; the engineers recorded every thermal reading overnight.';

@@ -1,7 +1,7 @@
 // Pure parser and validator for locally imported English articles (.docs/design/rules.md,
 // 本机导入文章). Accepts single-article or batched JSON files and Markdown/plain-text files with
-// optional scalar YAML frontmatter. Error reasons name only the validation category and never
-// echo raw article body text.
+// optional scalar YAML frontmatter. Validation failures return only a fixed category code and
+// never echo raw article body text.
 import { normalizeParagraph } from './article-body.ts';
 
 export type ParsedImportArticle = {
@@ -23,11 +23,9 @@ export type ImportValidationCode =
   | 'invalid_collected_at';
 
 export type ImportParseOutcome =
-  | { ok: true; article: ParsedImportArticle }
-  | { ok: false; code: ImportValidationCode; reason: string };
+  { ok: true; article: ParsedImportArticle } | { ok: false; code: ImportValidationCode };
 
-type FieldResult<T> =
-  { ok: true; value: T } | { ok: false; code: ImportValidationCode; reason: string };
+type FieldResult<T> = { ok: true; value: T } | { ok: false; code: ImportValidationCode };
 
 const SUPPORTED_EXTENSIONS = new Set(['.json', '.md', '.txt']);
 const ALLOWED_JSON_KEYS = new Set([
@@ -47,11 +45,8 @@ const URL_FORBIDDEN_CHARS = /[\s\p{Cc}]/u;
 const ISO_TIMESTAMP =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-](\d{2}):(\d{2}))$/;
 
-function fail(
-  code: ImportValidationCode,
-  reason: string,
-): { ok: false; code: ImportValidationCode; reason: string } {
-  return { ok: false, code, reason };
+function fail(code: ImportValidationCode): { ok: false; code: ImportValidationCode } {
+  return { ok: false, code };
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -80,11 +75,11 @@ function splitParagraphs(body: string): string[] {
 
 function parseRequiredTitle(raw: unknown): FieldResult<string> {
   if (typeof raw !== 'string') {
-    return fail('invalid_title', 'Article title must be a non-empty string.');
+    return fail('invalid_title');
   }
   const normalized = normalizeParagraph(raw);
   if (!normalized) {
-    return fail('invalid_title', 'Article title must not be empty.');
+    return fail('invalid_title');
   }
   return { ok: true, value: normalized };
 }
@@ -94,7 +89,7 @@ function parseOptionalAuthor(raw: unknown): FieldResult<string | null> {
     return { ok: true, value: null };
   }
   if (typeof raw !== 'string') {
-    return fail('invalid_author', 'Article author must be a string or null.');
+    return fail('invalid_author');
   }
   const normalized = normalizeParagraph(raw);
   return { ok: true, value: normalized || null };
@@ -105,17 +100,17 @@ function parseOptionalSourceUrl(raw: unknown): FieldResult<string | null> {
     return { ok: true, value: null };
   }
   if (typeof raw !== 'string') {
-    return fail('invalid_source_url', 'sourceUrl must be a string or null.');
+    return fail('invalid_source_url');
   }
   if (raw.trim() === '') {
     return { ok: true, value: null };
   }
   if (URL_FORBIDDEN_CHARS.test(raw) || !URL.canParse(raw)) {
-    return fail('invalid_source_url', 'sourceUrl must be a valid https URL without whitespace.');
+    return fail('invalid_source_url');
   }
   const parsed = new URL(raw);
   if (parsed.protocol !== 'https:' || !parsed.hostname) {
-    return fail('invalid_source_url', 'sourceUrl must use the https protocol.');
+    return fail('invalid_source_url');
   }
   return { ok: true, value: parsed.href };
 }
@@ -156,33 +151,27 @@ function parseOptionalCollectedAt(raw: unknown): FieldResult<Date | null> {
     return { ok: true, value: null };
   }
   if (typeof raw !== 'string') {
-    return fail(
-      'invalid_collected_at',
-      'collectedAt must be an ISO 8601 timestamp string or null.',
-    );
+    return fail('invalid_collected_at');
   }
   if (raw.trim() === '') {
     return { ok: true, value: null };
   }
   const parsed = parseIsoTimestamp(raw);
   if (!parsed) {
-    return fail(
-      'invalid_collected_at',
-      'collectedAt must be a valid ISO 8601 timestamp with timezone.',
-    );
+    return fail('invalid_collected_at');
   }
   return { ok: true, value: parsed };
 }
 
 function parseJsonParagraphs(raw: unknown): FieldResult<string[]> {
   if (!Array.isArray(raw) || raw.some((item) => typeof item !== 'string')) {
-    return fail('invalid_body', 'paragraphs must be an array of strings.');
+    return fail('invalid_body');
   }
   const paragraphs = (raw as string[])
     .map(normalizeParagraph)
     .filter((paragraph) => paragraph.length > 0);
   if (paragraphs.length === 0) {
-    return fail('invalid_body', 'paragraphs must contain at least one non-empty paragraph.');
+    return fail('invalid_body');
   }
   return { ok: true, value: paragraphs };
 }
@@ -191,20 +180,20 @@ function parseJsonBody(item: Record<string, unknown>): FieldResult<string[]> {
   const hasParagraphs = Object.hasOwn(item, 'paragraphs') && item.paragraphs !== undefined;
   const hasBody = Object.hasOwn(item, 'body') && item.body !== undefined;
   if (hasParagraphs && hasBody) {
-    return fail('invalid_body', 'Article must specify either paragraphs or body, not both.');
+    return fail('invalid_body');
   }
   if (!hasParagraphs && !hasBody) {
-    return fail('invalid_body', 'Article must specify either paragraphs or body.');
+    return fail('invalid_body');
   }
   if (hasParagraphs) {
     return parseJsonParagraphs(item.paragraphs);
   }
   if (typeof item.body !== 'string') {
-    return fail('invalid_body', 'body must be a string.');
+    return fail('invalid_body');
   }
   const paragraphs = splitParagraphs(item.body);
   if (paragraphs.length === 0) {
-    return fail('invalid_body', 'body must contain at least one non-empty paragraph.');
+    return fail('invalid_body');
   }
   return { ok: true, value: paragraphs };
 }
@@ -246,11 +235,11 @@ function buildArticle(
 
 function parseJsonItem(raw: unknown): ImportParseOutcome {
   if (!isPlainObject(raw)) {
-    return fail('invalid_json', 'Each article item must be a JSON object.');
+    return fail('invalid_json');
   }
   for (const key of Object.keys(raw)) {
     if (!ALLOWED_JSON_KEYS.has(key)) {
-      return fail('unknown_field', 'Article item contains an unsupported field.');
+      return fail('unknown_field');
     }
   }
   return buildArticle(parseRequiredTitle(raw.title), parseJsonBody(raw), {
@@ -269,18 +258,18 @@ export function parseJsonImportText(text: string): ImportParseOutcome[] {
   try {
     parsed = JSON.parse(text);
   } catch {
-    return [fail('invalid_json', 'Input is not valid JSON.')];
+    return [fail('invalid_json')];
   }
   if (Array.isArray(parsed)) {
     if (parsed.length === 0) {
-      return [fail('invalid_json', 'JSON array must contain at least one article.')];
+      return [fail('invalid_json')];
     }
     return parsed.map(parseJsonItem);
   }
   if (isPlainObject(parsed)) {
     return [parseJsonItem(parsed)];
   }
-  return [fail('invalid_json', 'JSON input must be an object or a non-empty array of objects.')];
+  return [fail('invalid_json')];
 }
 
 function unescapeDoubleQuoted(inner: string): string | null {
@@ -324,15 +313,12 @@ function parseQuotedScalar(
   trimmed: string,
   quote: '"' | "'",
   unescape: (inner: string) => string | null,
-  errorMessage: string,
 ): FieldResult<string | null> {
   if (trimmed.length < 2 || !trimmed.endsWith(quote)) {
-    return fail('invalid_frontmatter', errorMessage);
+    return fail('invalid_frontmatter');
   }
   const unescaped = unescape(trimmed.slice(1, -1));
-  return unescaped === null
-    ? fail('invalid_frontmatter', errorMessage)
-    : { ok: true, value: unescaped };
+  return unescaped === null ? fail('invalid_frontmatter') : { ok: true, value: unescaped };
 }
 
 function parseFrontmatterScalar(rawValue: string): FieldResult<string | null> {
@@ -341,20 +327,10 @@ function parseFrontmatterScalar(rawValue: string): FieldResult<string | null> {
     return { ok: true, value: null };
   }
   if (trimmed.startsWith('"')) {
-    return parseQuotedScalar(
-      trimmed,
-      '"',
-      unescapeDoubleQuoted,
-      'Frontmatter contains an invalid double-quoted value.',
-    );
+    return parseQuotedScalar(trimmed, '"', unescapeDoubleQuoted);
   }
   if (trimmed.startsWith("'")) {
-    return parseQuotedScalar(
-      trimmed,
-      "'",
-      unescapeSingleQuoted,
-      'Frontmatter contains an invalid single-quoted value.',
-    );
+    return parseQuotedScalar(trimmed, "'", unescapeSingleQuoted);
   }
   return { ok: true, value: trimmed };
 }
@@ -369,14 +345,14 @@ function parseFrontmatterLines(lines: readonly string[]): FieldResult<Frontmatte
     }
     const match = FRONTMATTER_ENTRY.exec(line);
     if (!match) {
-      return fail('invalid_frontmatter', 'Frontmatter must contain only scalar key: value pairs.');
+      return fail('invalid_frontmatter');
     }
     const [, key, rawValue] = match;
     if (!ALLOWED_FRONTMATTER_KEYS.has(key)) {
-      return fail('unknown_field', 'Frontmatter contains an unsupported field.');
+      return fail('unknown_field');
     }
     if (Object.hasOwn(fields, key)) {
-      return fail('invalid_frontmatter', 'Frontmatter repeats a field.');
+      return fail('invalid_frontmatter');
     }
     const parsed = parseFrontmatterScalar(rawValue);
     if (!parsed.ok) {
@@ -395,7 +371,7 @@ function splitFrontmatter(
   }
   const endIndex = lines.findIndex((line, index) => index > 0 && FRONTMATTER_DELIMITER.test(line));
   if (endIndex < 0) {
-    return fail('invalid_frontmatter', 'Frontmatter must be closed by --- on its own line.');
+    return fail('invalid_frontmatter');
   }
   const parsed = parseFrontmatterLines(lines.slice(1, endIndex));
   if (!parsed.ok) {
@@ -428,9 +404,7 @@ function resolveTextTitleAndBody(
 
   const paragraphs = splitParagraphs(effectiveLines.join('\n'));
   const paragraphResult: FieldResult<string[]> =
-    paragraphs.length > 0
-      ? { ok: true, value: paragraphs }
-      : fail('invalid_body', 'Article body must contain at least one non-empty paragraph.');
+    paragraphs.length > 0 ? { ok: true, value: paragraphs } : fail('invalid_body');
   return { title: titleResult, paragraphs: paragraphResult };
 }
 

@@ -1,5 +1,5 @@
 // Local article import pipeline (.docs/design/rules.md, 本机导入文章): parses .json, .md and .txt
-// files, applies the #39 English sentence splitter and import word limits, deduplicates by
+// files, applies the English sentence splitter and import word limits, deduplicates by
 // body_hash, synthesizes and uploads MP3 audio outside any database transaction, and publishes
 // ready articles (`origin = 'import'`) with sentence timings in one transaction. Never touches
 // collection job leases, seen_items, feed_cursors, synthesis_cpu_months, usage_records or
@@ -35,6 +35,14 @@ import {
   type SynthesizedArticle,
 } from './article-synthesizer.ts';
 import { buildEnglishArticleBody } from './sentence-splitter.ts';
+
+/** A user-facing local import input or configuration error whose message is safe to display. */
+export class LocalArticleImportError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LocalArticleImportError';
+  }
+}
 
 export type LocalArticleImportStatus =
   'imported' | 'skipped_duplicate' | 'skipped_invalid' | 'failed';
@@ -106,11 +114,13 @@ function resolveTargetMetadata(
 ): { feedKey: string; categoryKey: string } {
   const feed = shared.feeds.find((entry) => entry.key === feedKey);
   if (!feed) {
-    throw new Error(`Unknown source key "${feedKey}" in config/shared.json.`);
+    throw new LocalArticleImportError(`Unknown source key "${feedKey}" in config/shared.json.`);
   }
   const resolvedCategory = categoryKey ?? feed.category;
   if (!shared.categories.some((category) => category.key === resolvedCategory)) {
-    throw new Error(`Unknown category key "${resolvedCategory}" in config/shared.json.`);
+    throw new LocalArticleImportError(
+      `Unknown category key "${resolvedCategory}" in config/shared.json.`,
+    );
   }
   return { feedKey: feed.key, categoryKey: resolvedCategory };
 }
@@ -119,12 +129,14 @@ async function resolveInputFiles(inputPath: string): Promise<string[]> {
   const info = await stat(inputPath);
   if (info.isFile()) {
     if (!isSupportedImportFile(path.basename(inputPath))) {
-      throw new Error('Input file must be a non-hidden .json, .md, or .txt file.');
+      throw new LocalArticleImportError(
+        'Input file must be a non-hidden .json, .md, or .txt file.',
+      );
     }
     return [inputPath];
   }
   if (!info.isDirectory()) {
-    throw new Error('Input path must be a file or directory.');
+    throw new LocalArticleImportError('Input path must be a file or directory.');
   }
   const entries = await readdir(inputPath, { withFileTypes: true });
   const files = entries
@@ -133,7 +145,9 @@ async function resolveInputFiles(inputPath: string): Promise<string[]> {
     .sort(compareNames)
     .map((name) => path.join(inputPath, name));
   if (files.length === 0) {
-    throw new Error('No supported .json, .md, or .txt files found in input directory.');
+    throw new LocalArticleImportError(
+      'No supported .json, .md, or .txt files found in input directory.',
+    );
   }
   return files;
 }
