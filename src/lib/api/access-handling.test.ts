@@ -54,6 +54,14 @@ afterEach(() => {
   queryClient.clear();
 });
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 /** Watches a read, as a screen does, until it is stopped. */
 function watchRead() {
   const observer = new QueryObserver(queryClient, {
@@ -120,18 +128,10 @@ describe('a refused read', () => {
   });
 
   it('cancels an in-flight uncached read carrying the old token once the session is renewed', async () => {
-    let releaseRenewal!: (alive: boolean) => void;
-    renewSession.mockImplementationOnce(
-      () =>
-        new Promise<boolean>((resolve) => {
-          releaseRenewal = resolve;
-        }),
-    );
-    let releaseStale!: (response: Response) => void;
-    const staleResponse = new Promise<Response>((resolve) => {
-      releaseStale = resolve;
-    });
-    answers = [unauthenticated, () => staleResponse, ok];
+    const renewal = deferred<boolean>();
+    renewSession.mockImplementationOnce(() => renewal.promise);
+    const staleResponse = deferred<Response>();
+    answers = [unauthenticated, () => staleResponse.promise, ok];
 
     const { observer, stop } = watchRead();
     await vi.waitFor(() => expect(renewSession).toHaveBeenCalledTimes(1));
@@ -140,9 +140,9 @@ describe('a refused read', () => {
     const staleFetch = observer.refetch();
     await vi.waitFor(() => expect(sent).toHaveLength(2));
 
-    releaseRenewal(true);
+    renewal.resolve(true);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    releaseStale(unauthenticated());
+    staleResponse.resolve(unauthenticated());
 
     const result = await staleFetch;
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -156,13 +156,8 @@ describe('a refused read', () => {
   });
 
   it('sends one renewed read when a second refusal arrives before renewal finishes', async () => {
-    let releaseRenewal!: (alive: boolean) => void;
-    renewSession.mockImplementationOnce(
-      () =>
-        new Promise<boolean>((resolve) => {
-          releaseRenewal = resolve;
-        }),
-    );
+    const renewal = deferred<boolean>();
+    renewSession.mockImplementationOnce(() => renewal.promise);
     answers = [unauthenticated, unauthenticated, ok];
 
     const { observer, stop } = watchRead();
@@ -173,7 +168,7 @@ describe('a refused read', () => {
     expect(sent).toHaveLength(2);
     expect(openSignIn).not.toHaveBeenCalled();
 
-    releaseRenewal(true);
+    renewal.resolve(true);
     await vi.waitFor(() =>
       expect(observer.getCurrentResult().data).toEqual({ data: { ok: true } }),
     );
@@ -186,18 +181,10 @@ describe('a refused read', () => {
   });
 
   it('opens the sign-in page when the post-renewal read after cancelling a stale fetch is refused', async () => {
-    let releaseRenewal!: (alive: boolean) => void;
-    renewSession.mockImplementationOnce(
-      () =>
-        new Promise<boolean>((resolve) => {
-          releaseRenewal = resolve;
-        }),
-    );
-    let releaseStale!: (response: Response) => void;
-    const staleResponse = new Promise<Response>((resolve) => {
-      releaseStale = resolve;
-    });
-    answers = [unauthenticated, () => staleResponse, unauthenticated];
+    const renewal = deferred<boolean>();
+    renewSession.mockImplementationOnce(() => renewal.promise);
+    const staleResponse = deferred<Response>();
+    answers = [unauthenticated, () => staleResponse.promise, unauthenticated];
 
     const { observer, stop } = watchRead();
     await vi.waitFor(() => expect(renewSession).toHaveBeenCalledTimes(1));
@@ -205,13 +192,117 @@ describe('a refused read', () => {
     const staleFetch = observer.refetch();
     await vi.waitFor(() => expect(sent).toHaveLength(2));
 
-    releaseRenewal(true);
+    renewal.resolve(true);
     await vi.waitFor(() => expect(sent).toHaveLength(3));
-    releaseStale(unauthenticated());
+    staleResponse.resolve(unauthenticated());
     await staleFetch;
 
     await vi.waitFor(() => expect(openSignIn).toHaveBeenCalledTimes(1));
     expect(sent).toHaveLength(3);
+    stop();
+  });
+
+  it('keeps the renewed read fetching when renewal finishes while a stale 401 is settling', async () => {
+    const renewal = deferred<boolean>();
+    renewSession.mockImplementationOnce(() => renewal.promise);
+    const staleResponse = deferred<Response>();
+    const renewedResponse = deferred<Response>();
+    answers = [unauthenticated, () => staleResponse.promise, () => renewedResponse.promise];
+
+    const { observer, stop } = watchRead();
+    await vi.waitFor(() => expect(renewSession).toHaveBeenCalledTimes(1));
+
+    const staleFetch = observer.refetch();
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+
+    staleResponse.resolve(unauthenticated());
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    renewal.resolve(true);
+
+    await vi.waitFor(() => expect(sent).toHaveLength(3));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(observer.getCurrentResult().fetchStatus).toBe('fetching');
+    expect(observer.getCurrentResult().status).toBe('pending');
+    expect(renewSession).toHaveBeenCalledTimes(1);
+    expect(openSignIn).not.toHaveBeenCalled();
+
+    renewedResponse.resolve(ok());
+    await vi.waitFor(() =>
+      expect(observer.getCurrentResult().data).toEqual({ data: { ok: true } }),
+    );
+    await staleFetch;
+
+    expect(sent).toHaveLength(3);
+    expect(renewSession).toHaveBeenCalledTimes(1);
+    expect(openSignIn).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('opens the sign-in page if the renewed read is refused after a settling stale 401', async () => {
+    const renewal = deferred<boolean>();
+    renewSession.mockImplementationOnce(() => renewal.promise);
+    const staleResponse = deferred<Response>();
+    const renewedResponse = deferred<Response>();
+    answers = [unauthenticated, () => staleResponse.promise, () => renewedResponse.promise];
+
+    const { observer, stop } = watchRead();
+    await vi.waitFor(() => expect(renewSession).toHaveBeenCalledTimes(1));
+
+    const staleFetch = observer.refetch();
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+
+    staleResponse.resolve(unauthenticated());
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    renewal.resolve(true);
+
+    await vi.waitFor(() => expect(sent).toHaveLength(3));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(openSignIn).not.toHaveBeenCalled();
+
+    renewedResponse.resolve(unauthenticated());
+    await staleFetch;
+
+    await vi.waitFor(() => expect(openSignIn).toHaveBeenCalledTimes(1));
+    expect(sent).toHaveLength(3);
+    stop();
+  });
+
+  it('does not spend its retry allowance when disabled before renewal finishes', async () => {
+    const renewal = deferred<boolean>();
+    renewSession.mockImplementationOnce(() => renewal.promise);
+    answers = [unauthenticated, unauthenticated, ok];
+
+    const { observer, stop } = watchRead();
+    await vi.waitFor(() => expect(renewSession).toHaveBeenCalledTimes(1));
+
+    observer.setOptions({
+      queryKey: ['page'],
+      queryFn: () => apiRequest('/api/page', schema),
+      enabled: false,
+    });
+    renewal.resolve(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(sent).toHaveLength(1);
+    expect(openSignIn).not.toHaveBeenCalled();
+
+    observer.setOptions({
+      queryKey: ['page'],
+      queryFn: () => apiRequest('/api/page', schema),
+      enabled: true,
+    });
+
+    await vi.waitFor(() =>
+      expect(observer.getCurrentResult().data).toEqual({ data: { ok: true } }),
+    );
+    expect(sent).toHaveLength(3);
+    expect(renewSession).toHaveBeenCalledTimes(2);
+    expect(openSignIn).not.toHaveBeenCalled();
     stop();
   });
 
@@ -302,20 +393,15 @@ describe('a refused write', () => {
 
 describe('requests refused at the same moment', () => {
   it('share one renewal of the session', async () => {
-    let release!: (alive: boolean) => void;
-    renewSession.mockImplementation(
-      () =>
-        new Promise<boolean>((resolve) => {
-          release = resolve;
-        }),
-    );
+    const renewal = deferred<boolean>();
+    renewSession.mockImplementation(() => renewal.promise);
     answers = [unauthenticated, unauthenticated, ok];
 
     const { observer, stop } = watchRead();
     const writing = failedWrite();
     await vi.waitFor(() => expect(renewSession).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(sent).toHaveLength(2));
-    release(true);
+    renewal.resolve(true);
 
     expect(leavesPage(await writing)).toBe(false);
     await vi.waitFor(() =>

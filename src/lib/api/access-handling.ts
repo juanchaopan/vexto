@@ -36,24 +36,54 @@ export type AccessHandling = {
 /** A read is sent again after a renewal at most once in this time. */
 export const RENEWED_READ_PAUSE_MS = 60_000;
 
+function canRefetchRead(queryClient: QueryClient, query: AnyQuery): boolean {
+  return (
+    queryClient.getQueryCache().get(query.queryHash) === query &&
+    !query.isDisabled() &&
+    !query.isStatic()
+  );
+}
+
 /**
- * Re-runs a refused read once the session is renewed. TanStack Query's cancelRefetch only
- * cancels an in-flight fetch when the query already holds data; an uncached read triggered again
- * with an outdated token while renewal was pending is silently cancelled first so the fresh fetch
- * replaces it instead of reusing the outdated request.
+ * Re-runs a refused read once the session is renewed. Any in-flight fetch carrying an outdated
+ * token is silently cancelled before refetching so the renewed read replaces it instead of
+ * reusing it, and `query` stays in `renewingReads` until that stale promise settles so a stale
+ * refusal completing in the same microtask turn neither re-triggers renewal nor leaves the
+ * renewed read stuck in an idle error state. Returns true when release is deferred to the stale
+ * promise.
  */
-function refetchRead(queryClient: QueryClient, query: AnyQuery) {
-  if (
-    queryClient.getQueryCache().get(query.queryHash) !== query ||
-    query.isDisabled() ||
-    query.isStatic()
-  ) {
-    return;
+function refetchRead(
+  queryClient: QueryClient,
+  query: AnyQuery,
+  renewingReads: WeakSet<AnyQuery>,
+): boolean {
+  const stalePromise = query.state.fetchStatus !== 'idle' ? query.promise : undefined;
+  if (!stalePromise) {
+    renewingReads.delete(query);
+    void queryClient.refetchQueries({ queryKey: query.queryKey, exact: true });
+    return false;
   }
-  if (query.state.data === undefined && query.state.fetchStatus !== 'idle') {
-    void query.cancel({ silent: true });
-  }
+  void query.cancel({ silent: true });
   void queryClient.refetchQueries({ queryKey: query.queryKey, exact: true });
+  const renewedPromise = query.promise;
+  const nextFetchStatus = query.state.fetchStatus;
+  const release = () => {
+    renewingReads.delete(query);
+    if (
+      renewedPromise &&
+      nextFetchStatus !== 'idle' &&
+      query.promise === renewedPromise &&
+      query.state.fetchStatus === 'idle'
+    ) {
+      query.setState(
+        query.state.data === undefined
+          ? { fetchStatus: nextFetchStatus, status: 'pending', error: null }
+          : { fetchStatus: nextFetchStatus },
+      );
+    }
+  };
+  void stalePromise.then(release, release);
+  return true;
 }
 
 /** How each query client's access handling answers a refused write: true when the page changes. */
@@ -99,17 +129,22 @@ export function createAccessHandledClient(
     const readAgain = mayReadAgain(query);
     renewingReads.add(query);
     let renewed = false;
+    let keepGuard = false;
     try {
       renewed = await renewOnce();
+      if (renewed && readAgain && canRefetchRead(queryClient, query)) {
+        renewedReads.set(query, Date.now());
+        keepGuard = refetchRead(queryClient, query, renewingReads);
+        return;
+      }
     } finally {
-      renewingReads.delete(query);
+      if (!keepGuard) {
+        renewingReads.delete(query);
+      }
     }
-    if (renewed && readAgain) {
-      renewedReads.set(query, Date.now());
-      refetchRead(queryClient, query);
-      return;
+    if (!renewed || !readAgain) {
+      handling.openSignIn();
     }
-    handling.openSignIn();
   }
 
   function readFailed(error: unknown, query: AnyQuery) {
