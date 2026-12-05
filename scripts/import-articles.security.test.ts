@@ -18,13 +18,12 @@ import {
   uniqueEmail,
 } from '../src/features/account/testing.ts';
 import { articles } from '../src/features/articles/index.ts';
-import { AUDIO_CONTENT_TYPE } from '../src/features/audio/index.ts';
+import { AUDIO_CONTENT_TYPE, audioAssets } from '../src/features/audio/index.ts';
 import {
   importLocalArticles,
   type ArticleSynthesizerLoader,
   type LocalArticleImportItemResult,
 } from '../src/features/collection/index.ts';
-import { articleParagraphs } from '../src/features/collection/testing.ts';
 import { uniqueWord } from '../src/features/reading/testing.ts';
 import type { ErrorCode } from '../src/lib/api/errors.ts';
 import { expectApiError, jsonRequest, readSuccess } from '../src/lib/api/testing.ts';
@@ -51,6 +50,57 @@ vi.mock('next/server', async () =>
 
 let workDir: string;
 let storage: ObjectStorage;
+const importedArticleIds: string[] = [];
+
+const IMPORT_PLACES = [
+  'river',
+  'orchard',
+  'harbor',
+  'meadow',
+  'canyon',
+  'glacier',
+  'prairie',
+  'delta',
+];
+const IMPORT_ADJECTIVES = [
+  'calm',
+  'bright',
+  'quiet',
+  'swift',
+  'gentle',
+  'coastal',
+  'distant',
+  'northern',
+  'autumn',
+  'golden',
+  'silver',
+  'misty',
+  'breezy',
+  'woodland',
+  'alpine',
+  'narrow',
+  'winding',
+  'sheltered',
+  'tranquil',
+  'open',
+];
+
+/**
+ * Generates English paragraphs (10 words per sentence, 5 sentences per paragraph) without digits
+ * or words used by hostile full-text search tests running against the shared database.
+ */
+function importParagraphs(seed: string, sentenceCount: number): string[] {
+  const sentences = Array.from({ length: sentenceCount }, (_, index) => {
+    const place = IMPORT_PLACES[index % IMPORT_PLACES.length];
+    const adjective = IMPORT_ADJECTIVES[index % IMPORT_ADJECTIVES.length];
+    return `Survey ${seed} spotted ${adjective} birds near the ${place} this morning.`;
+  });
+  const paragraphs: string[] = [];
+  for (let start = 0; start < sentences.length; start += 5) {
+    paragraphs.push(sentences.slice(start, start + 5).join(' '));
+  }
+  return paragraphs;
+}
 
 function buildUploader(): ArticleSynthesizerLoader {
   return async () => ({
@@ -82,16 +132,36 @@ beforeAll(async () => {
 
 afterAll(async () => {
   vi.restoreAllMocks();
-  await closeDatabase();
-  if (workDir) {
-    await rm(workDir, { recursive: true, force: true });
+  try {
+    const database = getDatabase();
+    for (const articleId of importedArticleIds) {
+      const [article] = await database
+        .select({ audioAssetId: articles.audioAssetId })
+        .from(articles)
+        .where(eq(articles.id, articleId));
+      await database.delete(articles).where(eq(articles.id, articleId));
+      if (article?.audioAssetId) {
+        const [asset] = await database
+          .delete(audioAssets)
+          .where(eq(audioAssets.id, article.audioAssetId))
+          .returning({ objectKey: audioAssets.objectKey });
+        if (asset?.objectKey) {
+          await storage.deleteObject(asset.objectKey);
+        }
+      }
+    }
+  } finally {
+    await closeDatabase();
+    if (workDir) {
+      await rm(workDir, { recursive: true, force: true });
+    }
   }
 });
 
 describe('hostile sourceUrl inputs in local JSON and Markdown files', () => {
   it('rejects non-https, script, data, whitespace and control-character URLs without DB writes', async () => {
     const marker = uniqueWord();
-    const paragraphs = articleParagraphs(marker, 20);
+    const paragraphs = importParagraphs(marker, 20);
     const hostileUrls = [
       'javascript:alert(1)',
       'http://insecure.example/a',
@@ -238,7 +308,7 @@ describe('no secret or raw body leakage in CLI errors, credential parsers and ou
   it('keeps progress and summary output free of raw body text and credentials', async () => {
     const subDir = await mkdtemp(path.join(workDir, 'fmt-'));
     const mdPath = path.join(subDir, 'essay.md');
-    const bodyParagraphs = [rawBodyText, ...articleParagraphs(uniqueWord(), 20)];
+    const bodyParagraphs = [rawBodyText, ...importParagraphs(uniqueWord(), 20)];
     await writeFile(mdPath, `# Formatted Output Test\n\n${bodyParagraphs.join('\n\n')}`, 'utf8');
 
     const lines: string[] = [];
@@ -274,7 +344,7 @@ describe('Web API access control for imported articles (origin = import, source_
     importedKeyword = uniqueWord();
     const subDir = await mkdtemp(path.join(workDir, 'auth-'));
     const filePath = path.join(subDir, 'imported-auth.md');
-    const paragraphs = articleParagraphs(importedKeyword, 20);
+    const paragraphs = importParagraphs(importedKeyword, 20);
     await writeFile(
       filePath,
       `# Imported Access Check ${importedKeyword}\n\n${paragraphs.join('\n\n')}`,
@@ -290,6 +360,7 @@ describe('Web API access control for imported articles (origin = import, source_
     });
     expect(summary.imported).toBe(1);
     importedArticleId = summary.items[0].articleId!;
+    importedArticleIds.push(importedArticleId);
 
     const [row] = await getDatabase()
       .select({ origin: articles.origin, sourceUrl: articles.sourceUrl })
