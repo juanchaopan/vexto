@@ -11,7 +11,6 @@ import { userEvent } from 'vitest/browser';
 import {
   getLookupCount,
   onCloseGrammarCard,
-  onFocusGrammarCard,
   setGrammarOpen,
 } from '../../../lib/ui/floating-stack.ts';
 import {
@@ -1035,13 +1034,11 @@ describe('lingering text selection after drag lookup', () => {
 });
 
 describe('floating stack coordination with grammar card', () => {
-  it('renders inside FloatingCard, closes grammar card on root lookup, and stacks nested lookup above grammar card', async () => {
+  it('renders inside FloatingCard, closes grammar card on root lookup, stacks nested lookup above grammar card, and clears lookup count on unmount', async () => {
     const onCloseGrammar = vi.fn();
-    const onFocusGrammar = vi.fn();
     const offClose = onCloseGrammarCard(onCloseGrammar);
-    const offFocus = onFocusGrammarCard(onFocusGrammar);
     try {
-      renderHost();
+      const mounted = renderHost();
 
       setGrammarOpen(true);
       lookUp();
@@ -1053,7 +1050,7 @@ describe('floating stack coordination with grammar card', () => {
       act(() => closeAllLayers());
       expect(getLookupCount()).toBe(0);
 
-      // Nested lookup from an open grammar card stacks without closing it and returns focus on close.
+      // Nested lookup from an open grammar card stacks without closing it.
       setGrammarOpen(true);
       act(() => currentLookup()?.lookUp(wordTarget(), true));
       const stacked = await explained();
@@ -1065,11 +1062,17 @@ describe('floating stack coordination with grammar card', () => {
       );
       noLayers();
       expect(getLookupCount()).toBe(0);
-      expect(onFocusGrammar).toHaveBeenCalledTimes(1);
+
+      // Unmounting LookupHost clears open layers and resets lookupCount.
+      act(() => currentLookup()?.lookUp(wordTarget(), true));
+      await explained();
+      expect(getLookupCount()).toBe(1);
+
+      mounted.unmount();
+      expect(getLookupCount()).toBe(0);
     } finally {
       setGrammarOpen(false);
       offClose();
-      offFocus();
     }
   });
 });

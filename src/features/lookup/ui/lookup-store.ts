@@ -17,12 +17,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
 import { leavesPage } from '../../../lib/api/access-handling.ts';
 import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
-import {
-  closeGrammarCard,
-  focusGrammarCard,
-  isGrammarOpen,
-  setLookupCount,
-} from '../../../lib/ui/floating-stack.ts';
+import { closeGrammarCard, isGrammarOpen, setLookupCount } from '../../../lib/ui/floating-stack.ts';
 import type { LookupContext, LookupTarget } from '../../../lib/ui/lookup-bridge.ts';
 import { CHANGED_ELSEWHERE, NEW_EXAMPLE_FAILED } from '../../../lib/ui/messages.ts';
 import { showToast } from '../../../lib/ui/toast.tsx';
@@ -93,13 +88,8 @@ function changeLayer(key: number, change: (layer: Layer) => Partial<Layer>) {
 function finishEmptyStack(returnFocus: boolean, returnFocusTo: HTMLElement | null) {
   useLookupStore.setState({ layers: [], returnFocusTo: null });
   setLookupCount(0);
-  if (!returnFocus) {
-    return;
-  }
-  if (returnFocusTo?.isConnected) {
+  if (returnFocus && returnFocusTo?.isConnected) {
     returnFocusTo.focus();
-  } else if (isGrammarOpen()) {
-    focusGrammarCard();
   }
 }
 

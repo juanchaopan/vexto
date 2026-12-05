@@ -82,6 +82,8 @@ export async function findSentenceGrammar(
   return row;
 }
 
+// Lock parent `articles` before `article_sentences` (and before `sentence_grammar` in callers)
+// to match the top-down cascade lock order of article retirement and prevent deadlocks.
 async function lockReadyArticleSentence(
   tx: Transaction,
   target: GrammarSentenceTarget,
@@ -89,8 +91,8 @@ async function lockReadyArticleSentence(
 ): Promise<void> {
   const [sentence] = await tx
     .select({ sentenceIndex: articleSentences.sentenceIndex })
-    .from(articleSentences)
-    .innerJoin(articles, eq(articles.id, articleSentences.articleId))
+    .from(articles)
+    .innerJoin(articleSentences, eq(articleSentences.articleId, articles.id))
     .where(readyArticleSentenceCondition(target.articleId, target.sentenceIndex))
     .for(mode);
   if (!sentence) {

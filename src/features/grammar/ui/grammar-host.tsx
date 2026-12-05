@@ -95,6 +95,7 @@ export function GrammarHost() {
 
   useEffect(() => {
     closeGrammar(false);
+    return () => closeGrammar(false);
   }, [pathname]);
 
   useGrammarInteractions();
@@ -105,7 +106,7 @@ export function GrammarHost() {
 
   return (
     <FloatingCardHost zIndexClass="z-[19]">
-      <GrammarLayer card={card} depth={lookupCount} sectionRef={sectionRef} />
+      <GrammarLayer key={card.key} card={card} depth={lookupCount} sectionRef={sectionRef} />
     </FloatingCardHost>
   );
 }

@@ -176,6 +176,7 @@ export function LookupHost() {
 
   useEffect(() => {
     closeEverything();
+    return () => closeEverything();
   }, [pathname]);
 
   useLookupInteractions();

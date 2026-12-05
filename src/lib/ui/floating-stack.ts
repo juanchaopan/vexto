@@ -83,7 +83,7 @@ export function onCloseGrammarCard(listener: () => void): () => void {
   return addListener(closeGrammarListeners, listener);
 }
 
-/** Returns non-modal focus to an exposed grammar card after the last stacked lookup closes. */
+/** Moves non-modal focus to an already-open grammar card (e.g. on keyboard re-activation). */
 export function focusGrammarCard(): void {
   emit(focusGrammarListeners);
 }

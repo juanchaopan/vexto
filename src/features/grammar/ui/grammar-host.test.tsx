@@ -10,6 +10,8 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { createAccessHandledClient } from '../../../lib/api/access-handling.ts';
+import { provideArticleGone } from '../../../lib/ui/article-gone.ts';
+import { isGrammarOpen } from '../../../lib/ui/floating-stack.ts';
 import { currentGrammar, type GrammarRequest } from '../../../lib/ui/grammar-bridge.ts';
 import { currentLookup } from '../../../lib/ui/lookup-bridge.ts';
 import { runSignOutCleanups } from '../../../lib/ui/sign-out-cleanup.ts';
@@ -19,7 +21,7 @@ import { LookupHost } from '../../lookup/ui/lookup-host.tsx';
 import { closeAllLayers } from '../../lookup/ui/lookup-store.ts';
 import type { GrammarTreeNode } from '../domain/grammar.ts';
 import { GrammarHost } from './grammar-host.tsx';
-import { closeGrammar } from './grammar-store.ts';
+import { closeGrammar, useGrammarStore } from './grammar-store.ts';
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }));
 
@@ -414,6 +416,126 @@ describe('sentence grammar analysis', () => {
     expect(router.push).toHaveBeenCalledWith('/');
     noGrammarCard();
   });
+
+  it('delegates 404 article-gone handling to the registered bridge handler when mounted', async () => {
+    const onArticleGone = vi.fn();
+    const remove = provideArticleGone(onArticleGone);
+    try {
+      answer('grammar', () => json(404, errorBody('NOT_FOUND')));
+      renderHosts();
+
+      openSentence({ articleId: 'article-gone' });
+
+      await waitFor(() => expect(onArticleGone).toHaveBeenCalledExactlyOnceWith('article-gone'));
+      noGrammarCard();
+      expect(router.push).not.toHaveBeenCalled();
+      expect(screen.queryByText('This article is no longer available.')).toBeNull();
+    } finally {
+      remove();
+    }
+  });
+
+  it('remounts card when switching directly between sentences, moving focus and resetting scroll', async () => {
+    const overflowingTree = (text: string): GrammarTreeNode[] =>
+      Array.from({ length: 22 }, (_, index) => ({
+        role: index === 0 ? '谓语动词' : '状语',
+        start: 0,
+        end: text.length,
+        noteZh: `第 ${index + 1} 条补充说明文字，用于让语法树高度超过浮窗上限`,
+        children: [],
+      }));
+    answer('/api/articles/article-1/sentences/0/grammar', () =>
+      json(200, { data: grammarResult({ tree: overflowingTree(SENTENCE) }) }),
+    );
+    answer('/api/articles/article-1/sentences/1/grammar', () =>
+      json(200, {
+        data: grammarResult({
+          id: 'analysis-2',
+          chunks: [[0, SECOND_SENTENCE.length]],
+          mainVerbs: [[5, 11]],
+          tree: overflowingTree(SECOND_SENTENCE),
+          translationZh: '灰尘附着在每个表面上。',
+        }),
+      }),
+    );
+    renderHosts(
+      <button type="button" aria-label="Analyze sentence 2">
+        Analyze 2
+      </button>,
+    );
+
+    openSentence({ sentenceIndex: 0, sentenceText: SENTENCE });
+    const firstCard = await waitForReady(0);
+    const firstBody = firstCard.querySelector<HTMLElement>('[data-floating-body]') as HTMLElement;
+    await waitFor(() => expect(firstBody.scrollHeight).toBeGreaterThan(firstBody.clientHeight));
+    act(() => {
+      firstBody.scrollTop = firstBody.scrollHeight;
+      firstBody.dispatchEvent(new Event('scroll'));
+    });
+    expect(firstBody.scrollTop).toBeGreaterThan(0);
+
+    const trigger2 = screen.getByRole('button', { name: 'Analyze sentence 2' });
+    trigger2.focus();
+    expect(document.activeElement).toBe(trigger2);
+
+    openSentence({ sentenceIndex: 1, sentenceText: SECOND_SENTENCE });
+    const secondCard = await waitForReady(1);
+    const secondBody = secondCard.querySelector<HTMLElement>('[data-floating-body]') as HTMLElement;
+
+    expect(secondCard).not.toBe(firstCard);
+    expect(document.activeElement).toBe(secondCard);
+    expect(secondBody.scrollTop).toBe(0);
+  });
+
+  it('aborts in-flight initial and refresh requests and resets floating stack state on unmount', async () => {
+    const initialPending = deferred();
+    let initialSignal: AbortSignal | null | undefined;
+    answer('grammar', (_body, signal) => {
+      initialSignal = signal;
+      return initialPending.promise;
+    });
+    const firstMount = renderHosts();
+
+    openSentence();
+    expect(isGrammarOpen()).toBe(true);
+    expect(initialSignal?.aborted).toBe(false);
+
+    firstMount.unmount();
+    expect(initialSignal?.aborted).toBe(true);
+    expect(isGrammarOpen()).toBe(false);
+    expect(useGrammarStore.getState().card).toBeNull();
+
+    initialPending.settle(json(503, errorBody('UNAVAILABLE', true)));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(isGrammarOpen()).toBe(false);
+    expect(useGrammarStore.getState().card).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
+
+    const refreshPending = deferred();
+    let refreshSignal: AbortSignal | null | undefined;
+    answer('grammar', () => json(200, { data: grammarResult() }));
+    answer('refresh', (_body, signal) => {
+      refreshSignal = signal;
+      return refreshPending.promise;
+    });
+    const secondMount = renderHosts();
+
+    openSentence();
+    const ready = await waitForReady();
+    await userEvent.click(within(ready).getByRole('button', { name: 'Refresh this analysis' }));
+    expect(refreshSignal?.aborted).toBe(false);
+
+    secondMount.unmount();
+    expect(refreshSignal?.aborted).toBe(true);
+    expect(isGrammarOpen()).toBe(false);
+    expect(useGrammarStore.getState().card).toBeNull();
+
+    refreshPending.settle(json(409, errorBody('CONFLICT')));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(isGrammarOpen()).toBe(false);
+    expect(useGrammarStore.getState().card).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
 });
 
 describe('refreshing grammar analysis', () => {
@@ -514,6 +636,25 @@ describe('refreshing grammar analysis', () => {
     expect(await screen.findByText('This article is no longer available.')).toBeVisible();
     expect(router.push).toHaveBeenCalledWith('/');
     noGrammarCard();
+  });
+
+  it('closes card on an access error that leaves the page during refresh', async () => {
+    const accessChanged = vi.fn();
+    const accessClient = createAccessHandledClient({
+      renewSession: async () => false,
+      openSignIn: vi.fn(),
+      accessChanged,
+    });
+    answer('refresh', () => json(403, errorBody('NOT_A_MEMBER')));
+    renderHosts(undefined, accessClient);
+
+    openSentence();
+    const ready = await waitForReady();
+    await userEvent.click(within(ready).getByRole('button', { name: 'Refresh this analysis' }));
+
+    await waitFor(() => expect(accessChanged).toHaveBeenCalledTimes(1));
+    noGrammarCard();
+    expect(isGrammarOpen()).toBe(false);
   });
 });
 
@@ -631,5 +772,22 @@ describe('floating stack, nested lookup and focus flow', () => {
     await userEvent.keyboard('{Escape}');
     noGrammarCard();
     expect(document.activeElement).not.toBe(trigger);
+
+    // Pointer open followed by keyboard re-activation of the same sentence moves focus into the
+    // open card without re-requesting and restores focus to trigger on Escape.
+    const requestsBefore = sent.length;
+    openSentence({ trigger, keyboardOpened: false });
+    const card = await waitForReady();
+    expect(sent).toHaveLength(requestsBefore + 1);
+
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+    openSentence({ trigger, keyboardOpened: true });
+    expect(document.activeElement).toBe(card);
+    expect(sent).toHaveLength(requestsBefore + 1);
+
+    await userEvent.keyboard('{Escape}');
+    noGrammarCard();
+    expect(document.activeElement).toBe(trigger);
   });
 });

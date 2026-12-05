@@ -7,10 +7,13 @@ import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { formatFullDateTime } from '../../../lib/format/time-text.ts';
+import { reportArticleGone } from '../../../lib/ui/article-gone.ts';
 import { provideGrammar } from '../../../lib/ui/grammar-bridge.ts';
 import { provideLookup } from '../../../lib/ui/lookup-bridge.ts';
 import { dragSelectWords, waitSelectionTurn } from '../../../lib/ui/testing.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
+import { DEFAULT_ARTICLE_QUERY } from '../domain/article-query.ts';
+import { articleListKey } from './article-api.ts';
 import { open, stepSentence, toggle } from './player.ts';
 import { PlayerBar } from './player-bar.tsx';
 import { usePlayerStore } from './player-store.ts';
@@ -19,6 +22,7 @@ import {
   errorBody,
   freshPlayer,
   json,
+  listItem,
   readerArticle,
   renderScreen,
   type FakeAudio,
@@ -732,6 +736,41 @@ describe('a continuous play', () => {
     await waitFor(() => expect(router.push).toHaveBeenLastCalledWith('/articles/c'), {
       timeout: 2_000,
     });
+  });
+
+  it('clears cached article data and advances continuous playback when reportArticleGone is triggered', async () => {
+    const { queryClient, unmount } = renderScreen(<ReaderScreen articleId="b" />);
+    await screen.findByRole('heading', { level: 1, name: 'Lunar dust shields b' });
+    const listKey = articleListKey(DEFAULT_ARTICLE_QUERY);
+    queryClient.setQueryData(listKey, {
+      pages: [
+        {
+          data: [listItem(1, { id: 'a' }), listItem(2, { id: 'b' }), listItem(3, { id: 'c' })],
+          meta: { nextCursor: null },
+        },
+      ],
+      pageParams: [null],
+    });
+    expect(queryClient.getQueryData(['articles', 'detail', 'b'])).toBeDefined();
+    act(() => usePlayerStore.setState({ queue: ['a', 'b', 'c'], queueIndex: 1 }));
+
+    let handled = false;
+    act(() => {
+      handled = reportArticleGone('b');
+    });
+
+    expect(handled).toBe(true);
+    expect(queryClient.getQueryData(['articles', 'detail', 'b'])).toBeUndefined();
+    const listData = queryClient.getQueryData<{ pages: { data: { id: string }[] }[] }>(listKey);
+    expect(listData?.pages[0].data.map((item) => item.id)).toEqual(['a', 'c']);
+    expect(await screen.findByText('This article is no longer available.')).toBeVisible();
+    expect(router.push).toHaveBeenCalledWith('/');
+    await waitFor(() => expect(router.push).toHaveBeenLastCalledWith('/articles/c'), {
+      timeout: 2_000,
+    });
+
+    unmount();
+    expect(reportArticleGone('c')).toBe(false);
   });
 });
 

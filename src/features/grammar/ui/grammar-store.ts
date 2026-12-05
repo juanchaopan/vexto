@@ -9,7 +9,12 @@ import type { QueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
 import { leavesPage } from '../../../lib/api/access-handling.ts';
 import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
-import { closeLookupLayers, setGrammarOpen } from '../../../lib/ui/floating-stack.ts';
+import { reportArticleGone } from '../../../lib/ui/article-gone.ts';
+import {
+  closeLookupLayers,
+  focusGrammarCard,
+  setGrammarOpen,
+} from '../../../lib/ui/floating-stack.ts';
 import type { GrammarRequest } from '../../../lib/ui/grammar-bridge.ts';
 import { showToast } from '../../../lib/ui/toast.tsx';
 import {
@@ -60,13 +65,6 @@ export function connectGrammar(client: QueryClient, onArticleGone: () => void): 
   };
 }
 
-function client(): QueryClient {
-  if (!queryClient) {
-    throw new Error('Grammar analysis is not connected to a query client.');
-  }
-  return queryClient;
-}
-
 function isOfflineNow(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
@@ -92,13 +90,45 @@ function updateCard(key: number, patch: Partial<GrammarCardState>): void {
   );
 }
 
-function handleArticleGone(): void {
+function handleArticleGone(articleId: string): void {
   closeGrammar(false);
+  if (reportArticleGone(articleId)) {
+    return;
+  }
   navigateToArticles?.();
   showToast(ARTICLE_GONE);
 }
 
+function handleLoadError(
+  error: unknown,
+  key: number,
+  articleId: string,
+  token: number,
+  signal: AbortSignal,
+): void {
+  if (isStale(token, key, signal)) {
+    return;
+  }
+  if (leavesPage(error)) {
+    closeGrammar(false);
+    return;
+  }
+  if (hasErrorCode(error, 'NOT_FOUND')) {
+    handleArticleGone(articleId);
+    return;
+  }
+  const offline = hasErrorCode(error, 'NO_RESPONSE') || isOfflineNow();
+  updateCard(key, {
+    status: offline ? 'offline' : 'failed',
+    retryable: offline || offersRetry(error),
+  });
+}
+
 async function loadGrammar(key: number, articleId: string, sentenceIndex: number): Promise<void> {
+  const activeClient = queryClient;
+  if (!activeClient) {
+    return;
+  }
   const token = cancelActiveRequest();
   if (isOfflineNow()) {
     updateCard(key, { status: 'offline', retryable: true, refreshing: false });
@@ -109,7 +139,7 @@ async function loadGrammar(key: number, articleId: string, sentenceIndex: number
   activeController = controller;
   try {
     const result = await fetchSentenceGrammar(
-      client(),
+      activeClient,
       articleId,
       sentenceIndex,
       controller.signal,
@@ -118,22 +148,7 @@ async function loadGrammar(key: number, articleId: string, sentenceIndex: number
       updateCard(key, { status: 'ready', result, retryable: false, refreshing: false });
     }
   } catch (error) {
-    if (isStale(token, key, controller.signal)) {
-      return;
-    }
-    if (leavesPage(error)) {
-      closeGrammar(false);
-      return;
-    }
-    if (hasErrorCode(error, 'NOT_FOUND')) {
-      handleArticleGone();
-      return;
-    }
-    const offline = hasErrorCode(error, 'NO_RESPONSE') || isOfflineNow();
-    updateCard(key, {
-      status: offline ? 'offline' : 'failed',
-      retryable: offline || offersRetry(error),
-    });
+    handleLoadError(error, key, articleId, token, controller.signal);
   }
 }
 
@@ -143,11 +158,16 @@ async function reloadAfterConflict(
   sentenceIndex: number,
   token: number,
 ): Promise<void> {
+  const activeClient = queryClient;
+  if (!activeClient) {
+    updateCard(key, { refreshing: false });
+    return;
+  }
   const controller = new AbortController();
   activeController = controller;
   try {
     const result = await fetchSentenceGrammar(
-      client(),
+      activeClient,
       articleId,
       sentenceIndex,
       controller.signal,
@@ -160,16 +180,28 @@ async function reloadAfterConflict(
     if (isStale(token, key, controller.signal)) {
       return;
     }
-    updateCard(key, { refreshing: false });
     if (leavesPage(error)) {
+      closeGrammar(false);
       return;
     }
     if (hasErrorCode(error, 'NOT_FOUND')) {
-      handleArticleGone();
+      handleArticleGone(articleId);
       return;
     }
+    updateCard(key, { refreshing: false });
     showToast(REFRESH_FAILED);
   }
+}
+
+function canRefreshCard(key: number, analysisId: string): boolean {
+  const current = useGrammarStore.getState().card;
+  return (
+    current !== null &&
+    current.key === key &&
+    current.status === 'ready' &&
+    current.result?.id === analysisId &&
+    !current.refreshing
+  );
 }
 
 async function sendRefresh(
@@ -179,14 +211,8 @@ async function sendRefresh(
   analysisId: string,
   operationId: string,
 ): Promise<void> {
-  const current = useGrammarStore.getState().card;
-  if (
-    !current ||
-    current.key !== key ||
-    current.status !== 'ready' ||
-    current.result?.id !== analysisId ||
-    current.refreshing
-  ) {
+  const activeClient = queryClient;
+  if (!activeClient || !canRefreshCard(key, analysisId)) {
     return;
   }
   const retry = () => void sendRefresh(key, articleId, sentenceIndex, analysisId, operationId);
@@ -200,7 +226,7 @@ async function sendRefresh(
   updateCard(key, { refreshing: true });
   try {
     const updated = await refreshSentenceGrammar(
-      client(),
+      activeClient,
       articleId,
       sentenceIndex,
       analysisId,
@@ -236,11 +262,11 @@ function handleRefreshError(error: unknown, context: RefreshErrorContext): void 
     return;
   }
   if (leavesPage(error)) {
-    updateCard(context.key, { refreshing: false });
+    closeGrammar(false);
     return;
   }
   if (hasErrorCode(error, 'NOT_FOUND')) {
-    handleArticleGone();
+    handleArticleGone(context.articleId);
     return;
   }
   if (hasErrorCode(error, 'CONFLICT')) {
@@ -263,11 +289,14 @@ export function openGrammar(request: GrammarRequest): void {
     current !== null &&
     current.articleId === request.articleId &&
     current.sentenceIndex === request.sentenceIndex;
-  if (sameSentence && (current.status === 'loading' || current.status === 'ready')) {
-    return;
-  }
   if (sameSentence) {
-    void loadGrammar(current.key, request.articleId, request.sentenceIndex);
+    if (request.keyboardOpened) {
+      updateCard(current.key, { returnFocusTo: request.trigger ?? null });
+      focusGrammarCard();
+    }
+    if (current.status !== 'loading' && current.status !== 'ready') {
+      void loadGrammar(current.key, request.articleId, request.sentenceIndex);
+    }
     return;
   }
   lastKey += 1;
