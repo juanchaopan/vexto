@@ -1,11 +1,31 @@
-// Brings the database up to the latest migration script in drizzle/. Migrations need a direct
-// connection, so DATABASE_URL_UNPOOLED is used when it is set; otherwise DATABASE_URL, which is
-// what a local database has. drizzle.config.ts reads DATABASE_URL, so the chosen address is
-// handed to drizzle-kit under that name.
+// Brings the database up to the latest SQL migration script in drizzle/ and runs any pending
+// tracked TypeScript data migrations in drizzle/data/. Migrations need a direct connection, so
+// DATABASE_URL_UNPOOLED is used when it is set; otherwise DATABASE_URL, which is what a local
+// database has. drizzle.config.ts reads DATABASE_URL, so the chosen address is handed to
+// drizzle-kit under that name.
 // Usage: node scripts/migrate.ts [drizzle-kit migrate arguments...]
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import postgres from 'postgres';
+import { dataMigrations } from '../drizzle/data/index.ts';
+import { DataMigrationError, runDataMigrations } from '../drizzle/data/runner.ts';
 import { repoRoot, runPackageBin } from './lib/node-tools.ts';
+
+function describeMigrationError(error: unknown): string {
+  if (error instanceof DataMigrationError) {
+    return error.message;
+  }
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) {
+      return `Data migrations failed (SQLSTATE ${code}).`;
+    }
+    if (typeof code === 'string' && /^[A-Z][A-Z0-9_]+$/.test(code)) {
+      return `Data migrations failed (${code}).`;
+    }
+  }
+  return 'Data migrations failed.';
+}
 
 // drizzle-kit lists the generated scripts in this journal; without it there is nothing to run.
 const journal = path.join(repoRoot, 'drizzle', 'meta', '_journal.json');
@@ -26,9 +46,27 @@ if (!databaseUrl) {
   process.exit(1);
 }
 
-process.exitCode = await runPackageBin(
+const drizzleExitCode = await runPackageBin(
   'drizzle-kit',
   'drizzle-kit',
   ['migrate', '--config', 'drizzle.config.ts', ...process.argv.slice(2)],
   { env: { ...process.env, DATABASE_URL: databaseUrl } },
 );
+
+if (drizzleExitCode !== 0) {
+  process.exitCode = drizzleExitCode;
+} else {
+  let sql: postgres.Sql | undefined;
+  try {
+    sql = postgres(databaseUrl, { max: 1, onnotice: () => {} });
+    const applied = await runDataMigrations(sql, dataMigrations);
+    if (applied.length > 0) {
+      console.log(`Applied ${applied.length} data migration(s): ${applied.join(', ')}.`);
+    }
+  } catch (error) {
+    console.error(describeMigrationError(error));
+    process.exitCode = 1;
+  } finally {
+    await sql?.end({ timeout: 5 }).catch(() => undefined);
+  }
+}

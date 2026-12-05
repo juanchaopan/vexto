@@ -230,6 +230,9 @@ importers:
       react-dom:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
+      sentencex:
+        specifier: 1.0.37
+        version: 1.0.37
       server-only:
         specifier: 0.0.1
         version: 0.0.1
@@ -4762,6 +4765,35 @@ packages:
     resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
     hasBin: true
+
+  sentencex-darwin-arm64@1.0.37:
+    resolution: {integrity: sha512-OHPG8yFOjzMRDAABcJvFIhjnUHWti3WTx7SiUs1mQCOxlOmXojFQi8sysFI2vQ2kpLpWq+yCsxwOO7j2C8WbFw==}
+    cpu: [arm64]
+    os: [darwin]
+
+  sentencex-darwin-x64@1.0.37:
+    resolution: {integrity: sha512-NuI3tSsRxP5v1RBZuGGRkG1Mewx2/Q+ZY1rkO2A6RUfyuMpTnzP33nf4B7RPWrM59Z0QeXDYKoCOyNxr+E4L/Q==}
+    cpu: [x64]
+    os: [darwin]
+
+  sentencex-linux-arm64@1.0.37:
+    resolution: {integrity: sha512-Eqs8CQKdKYsgLy7uReBTUZ0wSsAqCWs0Cc4Fac2O93F1dGM1V0Yi77TyAXrbZunH6A4KAp+Ejw/t6pEoiopLTw==}
+    cpu: [arm64]
+    os: [linux]
+
+  sentencex-linux-x64@1.0.37:
+    resolution: {integrity: sha512-1ULdzOT3vhixHgX9Y9g0xVCTCkgt5Dq/JiIwxrvl6FBEU7mEtLjv7RO4lc+2luKQ7NXKz3lXn2JVebbviEQ5kA==}
+    cpu: [x64]
+    os: [linux]
+
+  sentencex-win32-x64@1.0.37:
+    resolution: {integrity: sha512-5SqPaEaidTx93HMyYG4GLhbmneK4W9PP8LQTwOfNMGaaxpIArMUx3NWrisG5k3lvKhGXHPL5z9Cpayy88odO+g==}
+    cpu: [x64]
+    os: [win32]
+
+  sentencex@1.0.37:
+    resolution: {integrity: sha512-NG+lTuWQtthi4Ji64N0pbLWizUdJh0CT0uc7+6a4eq6xKv5kEVR4tmgf3c1Y4X5z0uZVtv8N1v5NBHmHqLra0w==}
+    engines: {node: '>=20'}
 
   serialize-error@8.1.0:
     resolution: {integrity: sha512-3NnuWfM6vBYoy5gZFvHiYsVbafvI9vZv/+jlIigFn4oP4zjNPK3LhcY0xSCgeb1a5L8jO71Mit9LlNoi2UfDDQ==}
@@ -10124,6 +10156,29 @@ snapshots:
   semver@6.3.2: {}
 
   semver@7.8.6: {}
+
+  sentencex-darwin-arm64@1.0.37:
+    optional: true
+
+  sentencex-darwin-x64@1.0.37:
+    optional: true
+
+  sentencex-linux-arm64@1.0.37:
+    optional: true
+
+  sentencex-linux-x64@1.0.37:
+    optional: true
+
+  sentencex-win32-x64@1.0.37:
+    optional: true
+
+  sentencex@1.0.37:
+    optionalDependencies:
+      sentencex-darwin-arm64: 1.0.37
+      sentencex-darwin-x64: 1.0.37
+      sentencex-linux-arm64: 1.0.37
+      sentencex-linux-x64: 1.0.37
+      sentencex-win32-x64: 1.0.37
 
   serialize-error@8.1.0:
     dependencies:
