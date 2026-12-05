@@ -3,6 +3,11 @@ export const ARTICLE_STATES = ['preparing', 'ready', 'failed'] as const;
 
 export type ArticleState = (typeof ARTICLE_STATES)[number];
 
+/** How an article entered the library: `feed` is collected automatically, `import` is local. */
+export const ARTICLE_ORIGINS = ['feed', 'import'] as const;
+
+export type ArticleOrigin = (typeof ARTICLE_ORIGINS)[number];
+
 /**
  * Why the last synthesis of an article failed: the model failed (`tts_error`), lame failed
  * (`encode_error`), writing the bucket failed (`upload_error`), or the previous run stopped in

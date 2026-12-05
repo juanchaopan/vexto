@@ -91,19 +91,21 @@ function Attribution({ article }: { article: ReaderArticle }) {
         ) : null}
       </p>
       <div className="flex items-center justify-between gap-2.5">
-        <a
-          className="inline-flex min-h-11 items-center gap-1 text-accent underline"
-          href={article.sourceUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          Original
-          <Icon name="external-link" />
-        </a>
+        {article.sourceUrl ? (
+          <a
+            className="inline-flex min-h-11 items-center gap-1 text-accent underline"
+            href={article.sourceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Original
+            <Icon name="external-link" />
+          </a>
+        ) : null}
         <time
           dateTime={article.collectedAt}
           aria-label={`Collected ${collected}`}
-          className="text-[11px] whitespace-nowrap"
+          className="ml-auto text-[11px] whitespace-nowrap"
         >
           {collected}
         </time>

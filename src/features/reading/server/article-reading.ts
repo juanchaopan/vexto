@@ -22,7 +22,7 @@ export type ReaderArticle = {
   feedKey: string;
   categoryKey: string;
   author: string | null;
-  sourceUrl: string;
+  sourceUrl: string | null;
   collectedAt: string;
   durationMs: number;
   sentences: ReaderSentence[];

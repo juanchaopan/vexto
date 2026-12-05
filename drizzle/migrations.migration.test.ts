@@ -88,7 +88,7 @@ describe('the first migration scripts', () => {
 
     const [{ count }] = await sql<{ count: number }[]>`
       select count(*)::int as count from drizzle.__drizzle_migrations`;
-    expect(count).toBe(3);
+    expect(count).toBe(4);
   });
 
   it('create the keys, foreign keys and checks', async () => {
@@ -104,6 +104,7 @@ describe('the first migration scripts', () => {
         'members_clerk_user_id_key',
         'members_email_lower_check',
         'articles_body_hash_key',
+        'articles_origin_check',
         'articles_ready_check',
         'article_sentences_pkey',
         'visits_pkey',
@@ -136,6 +137,7 @@ describe('the first migration scripts', () => {
         'articles_state_category_key_id_idx',
         'articles_body_fts_idx',
         'articles_state_retry_at_idx',
+        'articles_audio_asset_id_idx',
         'visits_owner_id_last_opened_at_article_id_idx',
         'seen_items_first_seen_at_idx',
         'vocabulary_cards_owner_id_lemma_key_pos_idx',
@@ -153,6 +155,9 @@ describe('the first migration scripts', () => {
     const [{ definition }] = await sql<{ definition: string }[]>`
       select indexdef as definition from pg_indexes where indexname = 'audio_assets_cache_key_idx'`;
     expect(definition).toMatch(/^CREATE UNIQUE INDEX .* WHERE \(state <> 'retiring'::text\)$/);
+    const [{ definition: audioAssetIdx }] = await sql<{ definition: string }[]>`
+      select indexdef as definition from pg_indexes where indexname = 'articles_audio_asset_id_idx'`;
+    expect(audioAssetIdx).toMatch(/^CREATE INDEX .* WHERE \(audio_asset_id IS NOT NULL\)$/);
   });
 
   it('insert the collection lease, already expired', async () => {
@@ -202,7 +207,24 @@ describe('the constraints', () => {
       await expectViolation(tx, 'articles_ready_check', article('h1', 'ready'));
       await expectViolation(tx, 'articles_attempts_check', article('h2', 'preparing', ', 6'));
       await expectViolation(tx, 'articles_state_check', article('h3', 'draft'));
-      const [{ id: articleId }] = await tx.unsafe(`${article('h4', 'preparing')} returning id`);
+      await expectViolation(
+        tx,
+        'articles_origin_check',
+        `insert into articles (feed_key, category_key, origin, title, body_text, body_hash, state)
+         values ('nasa-technology', 'technology', 'manual', 'Satellites',
+                 'Engineers launched new satellites.', 'h-bad-origin', 'preparing')`,
+      );
+      const [{ id: articleId, origin }] = await tx.unsafe(
+        `${article('h4', 'preparing')} returning id, origin`,
+      );
+      expect(origin).toBe('feed');
+      const [{ origin: importOrigin, source_url: importSourceUrl }] = await tx`
+        insert into articles (feed_key, category_key, origin, source_url, title, body_text, body_hash, state)
+        values ('nasa-technology', 'technology', 'import', null, 'Local Note',
+                'Imported text without a source URL.', 'h-import-null-url', 'preparing')
+        returning origin, source_url`;
+      expect(importOrigin).toBe('import');
+      expect(importSourceUrl).toBeNull();
       await expectViolation(tx, 'articles_body_hash_key', article('h4', 'preparing'));
 
       const [found] = await tx`
@@ -412,7 +434,7 @@ describe('incremental migration 0002_speak_usage_kinds', () => {
 
       const [{ count }] = await upgradeSql<{ count: number }[]>`
         select count(*)::int as count from drizzle.__drizzle_migrations`;
-      expect(count).toBe(3);
+      expect(count).toBe(4);
 
       const [sparse] = await upgradeSql`select * from usage_records where id = ${sparseId}`;
       expect(sparse).toMatchObject({
@@ -467,6 +489,206 @@ describe('incremental migration 0002_speak_usage_kinds', () => {
         upgradeSql`insert into usage_records (kind, provider, model, status)
           values ('speak', 'openai', 'gpt-transcribe', 'pending')`,
       ).rejects.toMatchObject({ constraint_name: 'usage_records_kind_check' });
+    } finally {
+      rmSync(stagedDir, { recursive: true, force: true });
+      await upgradeSql.end();
+      await sql.unsafe(`drop database if exists ${upgradeDb}`);
+    }
+  });
+});
+
+describe('incremental migration 0003_article_origin_and_nullable_source_url', () => {
+  it('defaults existing articles to origin=feed, allows null source_url for imports, and adds partial index', async () => {
+    const upgradeDb = 'vexto_upgrade_0003';
+    await sql.unsafe(`create database ${upgradeDb}`);
+    const upgradeUri = container.getConnectionUri().replace(/\/vexto(\?|$)/, `/${upgradeDb}$1`);
+    const upgradeSql = postgres(upgradeUri, { max: 2, onnotice: () => {} });
+    const stagedDir = mkdtempSync(path.join(tmpdir(), 'vexto-mig-0002-'));
+
+    try {
+      const drizzleDir = path.resolve(import.meta.dirname);
+      const journal = JSON.parse(
+        readFileSync(path.join(drizzleDir, 'meta', '_journal.json'), 'utf8'),
+      ) as { version: string; dialect: string; entries: Array<{ tag: string }> };
+      const priorEntries = journal.entries.slice(0, 3);
+      mkdirSync(path.join(stagedDir, 'meta'), { recursive: true });
+      for (const entry of priorEntries) {
+        copyFileSync(
+          path.join(drizzleDir, `${entry.tag}.sql`),
+          path.join(stagedDir, `${entry.tag}.sql`),
+        );
+      }
+      writeFileSync(
+        path.join(stagedDir, 'meta', '_journal.json'),
+        JSON.stringify({ ...journal, entries: priorEntries }),
+      );
+
+      await migrate(drizzle(upgradeSql), { migrationsFolder: stagedDir });
+
+      const [{ id: readyAudioId }] = await upgradeSql<{ id: string }[]>`
+        insert into audio_assets (
+          cache_key, object_key, state, byte_size, duration_ms, voice, model_revision, encoding
+        )
+        values (
+          'upgrade-0003-ready-audio', 'articles/upgrade-0003-ready.mp3', 'ready', 65536, 12000,
+          'F1', 'rev-1', 'mp3-mono-32k-v1'
+        )
+        returning id`;
+
+      const specialUrl = 'https://news.example.org/articles/caf%C3%A9?ref=a&note=1';
+      const specialTitle = `NASA's "Lunar" & Café Guide — 2026`;
+      const specialAuthor = `O'Brien, José`;
+      const readyBody = `Engineers tested "quoted" optics & café logs. Telemetry remained steady.`;
+
+      const [{ id: readyId }] = await upgradeSql<{ id: string }[]>`
+        insert into articles (
+          feed_key, category_key, source_url, title, author, body_text, body_hash,
+          state, attempts, audio_asset_id, collected_at
+        )
+        values (
+          'nasa-technology', 'technology', ${specialUrl}, ${specialTitle}, ${specialAuthor},
+          ${readyBody}, 'hash-0003-ready', 'ready', 1, ${readyAudioId}, '2026-11-22T09:00:00Z'
+        )
+        returning id`;
+      await upgradeSql`
+        insert into article_sentences (
+          article_id, sentence_index, paragraph_index, text, body_start, body_end, start_ms, end_ms
+        )
+        values
+          (${readyId}, 0, 0, 'Engineers tested "quoted" optics & café logs.', 0, 44, 0, 6000),
+          (${readyId}, 1, 0, 'Telemetry remained steady.', 45, 71, 6300, 11700)`;
+
+      const [{ id: preparingId }] = await upgradeSql<{ id: string }[]>`
+        insert into articles (
+          feed_key, category_key, source_url, title, author, body_text, body_hash, state
+        )
+        values (
+          'nist-news', 'technology', 'https://nist.example.org/prep', 'Preparing', null,
+          'A preparing article waits for audio.', 'hash-0003-preparing', 'preparing'
+        )
+        returning id`;
+      await upgradeSql`
+        insert into article_sentences (
+          article_id, sentence_index, paragraph_index, text, body_start, body_end
+        )
+        values (${preparingId}, 0, 0, 'A preparing article waits for audio.', 0, 36)`;
+
+      const [{ id: failedId }] = await upgradeSql<{ id: string }[]>`
+        insert into articles (
+          feed_key, category_key, source_url, title, body_text, body_hash,
+          state, attempts, last_error_code
+        )
+        values (
+          'loc-inside-adams', 'history', 'https://loc.example.org/failed', 'Failed',
+          'A failed article keeps its error.', 'hash-0003-failed', 'failed', 5, 'tts_error'
+        )
+        returning id`;
+      await upgradeSql`
+        insert into article_sentences (
+          article_id, sentence_index, paragraph_index, text, body_start, body_end
+        )
+        values (${failedId}, 0, 0, 'A failed article keeps its error.', 0, 33)`;
+
+      // At schema 0002, source_url is still NOT NULL.
+      await expect(
+        upgradeSql`insert into articles (
+            feed_key, category_key, source_url, title, body_text, body_hash, state
+          )
+          values (
+            'nasa-technology', 'technology', null, 'Null URL', 'Body.', 'hash-0002-null', 'preparing'
+          )`,
+      ).rejects.toMatchObject({ code: '23502', column_name: 'source_url' });
+
+      await migrateTestDatabase(upgradeUri);
+
+      const [{ count }] = await upgradeSql<{ count: number }[]>`
+        select count(*)::int as count from drizzle.__drizzle_migrations`;
+      expect(count).toBe(4);
+
+      const [ready] = await upgradeSql`select * from articles where id = ${readyId}`;
+      expect(ready).toMatchObject({
+        id: readyId,
+        origin: 'feed',
+        source_url: specialUrl,
+        title: specialTitle,
+        author: specialAuthor,
+        body_text: readyBody,
+        state: 'ready',
+        attempts: 1,
+        audio_asset_id: readyAudioId,
+      });
+
+      const [preparing] = await upgradeSql`select * from articles where id = ${preparingId}`;
+      expect(preparing).toMatchObject({
+        id: preparingId,
+        origin: 'feed',
+        source_url: 'https://nist.example.org/prep',
+        author: null,
+        state: 'preparing',
+        audio_asset_id: null,
+        collected_at: null,
+      });
+
+      const [failed] = await upgradeSql`select * from articles where id = ${failedId}`;
+      expect(failed).toMatchObject({
+        id: failedId,
+        origin: 'feed',
+        source_url: 'https://loc.example.org/failed',
+        state: 'failed',
+        attempts: 5,
+        last_error_code: 'tts_error',
+      });
+
+      // Post-migration DB accepts origin = 'import' with null and non-null source_url.
+      const [{ id: importAudioId }] = await upgradeSql<{ id: string }[]>`
+        insert into audio_assets (
+          cache_key, object_key, state, byte_size, duration_ms, voice, model_revision, encoding
+        )
+        values (
+          'upgrade-0003-import-audio', 'articles/upgrade-0003-import.mp3', 'ready', 32768, 6000,
+          'F1', 'rev-1', 'mp3-mono-32k-v1'
+        )
+        returning id`;
+      const [{ origin: nullUrlOrigin, source_url: nullUrlValue }] = await upgradeSql`
+        insert into articles (
+          feed_key, category_key, origin, source_url, title, body_text, body_hash,
+          state, audio_asset_id, collected_at
+        )
+        values (
+          'nasa-technology', 'technology', 'import', null, 'Imported without URL',
+          'Imported prose without a source URL.', 'hash-0003-import-null',
+          'ready', ${importAudioId}, '2026-11-23T09:00:00Z'
+        )
+        returning origin, source_url`;
+      expect(nullUrlOrigin).toBe('import');
+      expect(nullUrlValue).toBeNull();
+
+      const [{ origin: withUrlOrigin, source_url: withUrlValue }] = await upgradeSql`
+        insert into articles (
+          feed_key, category_key, origin, source_url, title, body_text, body_hash, state
+        )
+        values (
+          'nasa-technology', 'technology', 'import', 'https://curated.example.org/essay',
+          'Imported with URL', 'Imported prose with a source URL.', 'hash-0003-import-url',
+          'preparing'
+        )
+        returning origin, source_url`;
+      expect(withUrlOrigin).toBe('import');
+      expect(withUrlValue).toBe('https://curated.example.org/essay');
+
+      await expect(
+        upgradeSql`insert into articles (
+            feed_key, category_key, origin, source_url, title, body_text, body_hash, state
+          )
+          values (
+            'nasa-technology', 'technology', 'manual', null, 'Bad origin',
+            'Invalid origin body.', 'hash-0003-bad-origin', 'preparing'
+          )`,
+      ).rejects.toMatchObject({ constraint_name: 'articles_origin_check' });
+
+      const [{ definition }] = await upgradeSql<{ definition: string }[]>`
+        select indexdef as definition from pg_indexes where indexname = 'articles_audio_asset_id_idx'`;
+      expect(definition).toMatch(/^CREATE INDEX .* WHERE \(audio_asset_id IS NOT NULL\)$/);
     } finally {
       rmSync(stagedDir, { recursive: true, force: true });
       await upgradeSql.end();

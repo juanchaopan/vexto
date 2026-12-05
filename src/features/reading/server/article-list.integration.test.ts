@@ -8,7 +8,7 @@ import { PAGE_SIZE } from '../../../lib/api/cursor.ts';
 import type { Database } from '../../../lib/db/client.ts';
 import { isolatedDatabase, type IsolatedDatabase } from '../../collection/testing.ts';
 import { insertArticle, insertMember, insertVisit, type ArticleSeed } from '../testing.ts';
-import { articleIdsResult, articleListResult } from './articles-api.ts';
+import { articleIdsResult, articleListResult, articleResult } from './articles-api.ts';
 
 let isolated: IsolatedDatabase;
 let db: Database;
@@ -113,6 +113,62 @@ describe('the list', () => {
       expect.objectContaining({ id: older, lastVisitedAt: at(30).toISOString() }),
     ]);
     expect(meta).toEqual({ nextCursor: null, totalCount: 2 });
+  });
+
+  it('lists and reads locally imported articles with null sourceUrl', async () => {
+    const imported = await insertArticle(db, {
+      title: 'Curated Essay',
+      feedKey: 'loc-inside-adams',
+      categoryKey: 'history',
+      origin: 'import',
+      sourceUrl: null,
+      author: 'Dana Whitfield',
+      collectedAt: at(10),
+      paragraphs: [['First imported sentence.', 'Second imported sentence.']],
+    });
+
+    const { data, meta } = await batch({ feed: 'loc-inside-adams' });
+    expect(meta.totalCount).toBe(1);
+    expect(data).toEqual([
+      {
+        id: imported.id,
+        title: 'Curated Essay',
+        excerpt: 'First imported sentence.',
+        feedKey: 'loc-inside-adams',
+        categoryKey: 'history',
+        collectedAt: at(10).toISOString(),
+        lastVisitedAt: null,
+      },
+    ]);
+
+    const detail = await articleResult(imported.id, db);
+    expect(detail.status).toBe(200);
+    expect(detail.body).toEqual({
+      data: {
+        id: imported.id,
+        title: 'Curated Essay',
+        feedKey: 'loc-inside-adams',
+        categoryKey: 'history',
+        author: 'Dana Whitfield',
+        sourceUrl: null,
+        collectedAt: at(10).toISOString(),
+        durationMs: imported.durationMs,
+        sentences: [
+          {
+            index: 0,
+            paragraphIndex: 0,
+            text: 'First imported sentence.',
+            ...imported.timings[0],
+          },
+          {
+            index: 1,
+            paragraphIndex: 0,
+            text: 'Second imported sentence.',
+            ...imported.timings[1],
+          },
+        ],
+      },
+    });
   });
 
   it('sends batches of 20 that follow each other, each with the total count', async () => {

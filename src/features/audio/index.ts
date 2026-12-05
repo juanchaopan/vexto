@@ -25,12 +25,7 @@ export {
   retirePendingAudio,
   type AudioDeletion,
 } from './server/audio-retirement.ts';
-export {
-  oldestReadyAudio,
-  retireAudio,
-  storedAudioBytes,
-  type StoredAudio,
-} from './server/audio-storage.ts';
+export { storedAudioBytes } from './server/audio-storage.ts';
 export { audioAssets } from './server/schema.ts';
 export { speechAudioRow, speechCacheKey } from './server/speech-audio.ts';
 export {

@@ -5,13 +5,15 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import type { Executor } from '../../lib/db/client.ts';
 import { members } from '../../lib/db/schema.ts';
-import { articles, articleSentences, visits } from '../articles/index.ts';
+import { articles, articleSentences, visits, type ArticleOrigin } from '../articles/index.ts';
 import { audioAssets } from '../audio/index.ts';
 
 export type ArticleSeed = {
   title?: string;
   feedKey?: string;
   categoryKey?: string;
+  origin?: ArticleOrigin;
+  sourceUrl?: string | null;
   author?: string | null;
   /** Paragraphs of sentences; one short paragraph by default. */
   paragraphs?: string[][];
@@ -84,21 +86,43 @@ async function insertAudio(
   return { audioId, objectKey };
 }
 
-function articleRow(seed: ArticleSeed, body: string, audioId: string) {
+function articleStateFields(seed: ArticleSeed, audioId: string) {
   const state = seed.state ?? 'ready';
-  const ready = state === 'ready';
+  if (state === 'ready') {
+    return {
+      state,
+      audioAssetId: audioId,
+      collectedAt: seed.collectedAt ?? new Date(),
+      retryAt: null,
+    };
+  }
   return {
-    feedKey: seed.feedKey ?? 'nasa-technology',
-    categoryKey: seed.categoryKey ?? 'technology',
-    sourceUrl: `https://news.example.org/${audioId}`,
-    title: seed.title ?? `Article ${audioId.slice(0, 8)}`,
-    author: seed.author ?? null,
+    state,
+    audioAssetId: null,
+    collectedAt: null,
+    retryAt: state === 'preparing' ? new Date() : null,
+  };
+}
+
+function articleRow(seed: ArticleSeed, body: string, audioId: string) {
+  const {
+    feedKey = 'nasa-technology',
+    categoryKey = 'technology',
+    origin = 'feed',
+    sourceUrl = `https://news.example.org/${audioId}`,
+    title = `Article ${audioId.slice(0, 8)}`,
+    author = null,
+  } = seed;
+  return {
+    feedKey,
+    categoryKey,
+    origin,
+    sourceUrl,
+    title,
+    author,
     bodyText: body,
     bodyHash: randomUUID(),
-    state,
-    audioAssetId: ready ? audioId : null,
-    collectedAt: ready ? (seed.collectedAt ?? new Date()) : null,
-    retryAt: state === 'preparing' ? new Date() : null,
+    ...articleStateFields(seed, audioId),
   };
 }
 
