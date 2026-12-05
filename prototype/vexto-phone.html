@@ -715,7 +715,13 @@
       .sentence.paragraph-start {
         margin-top: 17px;
       }
-      .sentence > button {
+      /* The sentence-start column stacks play and grammar analysis; a one-line sentence grows to
+         the two buttons' height. */
+      .sentence-tools {
+        display: grid;
+        align-content: start;
+      }
+      .sentence-tools button {
         width: 44px;
         padding: 0;
         border: 0;
@@ -723,7 +729,7 @@
         box-shadow: none;
         color: var(--muted);
       }
-      .sentence.active > button {
+      .sentence.active .sentence-tools button {
         color: var(--blue);
       }
       .sentence p {
@@ -837,8 +843,13 @@
       .float-host.above-player {
         bottom: calc(74px + env(safe-area-inset-bottom));
       }
+      /* --float-max is set by script: the bottom edge stays above the player and the top may reach
+         16 px below the top bar; past that the title bar stays and the body scrolls. */
       .float {
         position: relative;
+        display: flex;
+        flex-direction: column;
+        max-height: var(--float-max, none);
         overflow-wrap: anywhere;
         background: var(--surface);
         border: 1px solid var(--line);
@@ -856,6 +867,7 @@
       }
       .float-head {
         display: flex;
+        flex: none;
         align-items: center;
         gap: 6px;
         padding: 0 0 0 9px;
@@ -875,8 +887,128 @@
       .float-head .is-saved {
         color: var(--blue);
       }
+      /* Scroll shadows show where the capped body clips its content. */
       .float-body {
+        flex: 1 1 auto;
+        min-height: 0;
         padding: 11px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        border-radius: 0 0 7px 7px;
+        background:
+          linear-gradient(var(--surface) 30%, transparent) center top / 100% 36px no-repeat local,
+          linear-gradient(transparent, var(--surface) 70%) center bottom / 100% 36px no-repeat local,
+          radial-gradient(farthest-side at 50% 0, #0000002a, transparent) center top / 100% 12px
+            no-repeat scroll,
+          radial-gradient(farthest-side at 50% 100%, #0000002a, transparent) center bottom / 100%
+            12px no-repeat scroll;
+        background-color: var(--surface);
+      }
+      /* A thin indicator stands in for the overlay scrollbar while the capped body can scroll. */
+      .scroll-thumb {
+        position: absolute;
+        right: 3px;
+        width: 3px;
+        border-radius: 2px;
+        background: color-mix(in srgb, var(--muted) 55%, var(--line));
+        pointer-events: none;
+      }
+      /* Sentence grammar card. */
+      .grammar-section + .grammar-section {
+        margin-top: 14px;
+      }
+      .grammar-label {
+        margin-bottom: 4px;
+        color: var(--muted);
+        font-size: 11px;
+        font-weight: 500;
+      }
+      .grammar-sentence {
+        font-size: 15px;
+        line-height: 1.8;
+        overflow-wrap: normal;
+        user-select: text;
+        -webkit-user-select: text;
+      }
+      .chunk-bar {
+        color: var(--muted);
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .main-verb {
+        color: var(--blue);
+        font-weight: 700;
+      }
+      .grammar-tree,
+      .grammar-tree ul {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .grammar-tree ul {
+        margin-left: 6px;
+      }
+      .grammar-tree li {
+        position: relative;
+        padding: 3px 0 3px 18px;
+      }
+      /* Connector lines: a vertical rule (├ and │) that stops at the row on the last child (└),
+         and a short horizontal stub (─) into each node. */
+      .grammar-tree li::before,
+      .grammar-tree li::after {
+        content: '';
+        position: absolute;
+        left: 5px;
+        border-color: color-mix(in srgb, var(--muted) 55%, var(--line));
+        border-style: solid;
+        border-width: 0;
+      }
+      .grammar-tree li::before {
+        top: 0;
+        bottom: 0;
+        border-left-width: 1px;
+      }
+      .grammar-tree li:last-child::before {
+        bottom: auto;
+        height: 15px;
+      }
+      .grammar-tree li::after {
+        top: 15px;
+        width: 9px;
+        border-top-width: 1px;
+      }
+      .grammar-node {
+        font-size: 14px;
+        line-height: 1.6;
+        overflow-wrap: normal;
+      }
+      .role-chip {
+        display: inline-block;
+        margin-right: 6px;
+        padding: 0 5px;
+        border: 1px solid var(--line);
+        border-radius: 3px;
+        background: var(--bg);
+        color: var(--ink);
+        font-size: 11px;
+        line-height: 18px;
+        vertical-align: 1px;
+        white-space: nowrap;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .grammar-node .selectable {
+        user-select: text;
+        -webkit-user-select: text;
+      }
+      .grammar-note {
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.5;
+      }
+      .grammar-translation {
+        font-size: 14px;
+        line-height: 1.7;
       }
       .lemma-row {
         display: flex;
@@ -1778,6 +1910,8 @@
             '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
           'list-checks':
             '<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>',
+          'list-tree':
+            '<path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/>',
           'loader-circle': '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
           'circle-alert':
             '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
@@ -2097,7 +2231,7 @@
           1: [
             [
               'Moon dust is fine, sharp and surprisingly sticky.',
-              'It clings to suits, lenses and solar panels, and it can wear down moving parts within days.',
+              "While the helmet of a pressure suit protects the astronaut's head, the gloves, designed to keep fingers flexible, often limit how long a spacewalk can last.",
               'Engineers want equipment that is resilient enough to keep working after long exposure to it.',
             ],
             [
@@ -2364,7 +2498,69 @@
               'Warm, sticky air made the long walk feel even longer.',
             ],
           },
+          flexible: {
+            word: 'flexible',
+            pos: 'adjective',
+            zh: '灵活的；可弯曲的',
+            forms: ['flexible'],
+            examples: [
+              'Thin rubber keeps the gloves flexible in freezing weather.',
+              'A flexible schedule lets her study after work.',
+            ],
+          },
         };
+        // Sentence analyses the demo "AI" returns, keyed by the sentence text. Chunks are the reading
+        // chunks shown between bars; verbs are the main predicate verbs; the tree has the main clause
+        // parts at the top and modifiers under what they modify (at most four levels).
+        const node = (role, text, note = '', children = []) => ({ role, text, note, children });
+        const GRAMMAR = {
+          ["While the helmet of a pressure suit protects the astronaut's head, the gloves, designed to keep fingers flexible, often limit how long a spacewalk can last."]:
+            {
+              chunks: [
+                'While the helmet of a pressure suit',
+                "protects the astronaut's head,",
+                'the gloves,',
+                'designed to keep fingers flexible,',
+                'often limit',
+                'how long a spacewalk can last.',
+              ],
+              verbs: ['limit'],
+              tree: [
+                node(
+                  '状语从句',
+                  "While the helmet of a pressure suit protects the astronaut's head",
+                  '说明背景，与主句形成对比',
+                  [
+                    node('主语', 'the helmet of a pressure suit', '', [
+                      node('介词短语', 'of a pressure suit', '修饰 the helmet'),
+                    ]),
+                    node('谓语动词', 'protects'),
+                    node('宾语', "the astronaut's head"),
+                  ],
+                ),
+                node('主语', 'the gloves', '', [
+                  node(
+                    '过去分词短语（-ed）',
+                    'designed to keep fingers flexible',
+                    '修饰 the gloves，说明手套的用途',
+                    [node('不定式短语', 'to keep fingers flexible', '说明 designed 的目的')],
+                  ),
+                ]),
+                node('状语', 'often', '修饰 limit'),
+                node('谓语动词', 'limit', '主句的谓语'),
+                node('名词性从句', 'how long a spacewalk can last', '作 limit 的宾语'),
+              ],
+              zh: '压力服的头盔保护着宇航员的头部，而为了让手指保持灵活而设计的手套，却常常限制了一次太空行走能持续多久。',
+            },
+        };
+        // Other sentences get a placeholder: the demo data only analyses the sentence above.
+        const analysisFor = (text) =>
+          GRAMMAR[text] || {
+            chunks: [text],
+            verbs: [],
+            tree: [],
+            zh: '（原型只为第 1 篇文章的第 2 句准备了语法分析。）',
+          };
         const ALT_EXAMPLES = [
           'In this situation, {w} is a useful word to remember.',
           'Teachers often explain {w} with a short story about daily life.',
@@ -2379,6 +2575,7 @@
         let exampleGesture = null;
         let suppressExampleLookupUntil = 0;
         let afterRender = null;
+        let renderedLayers = [];
 
         // noticeRetry is { action, data, page } while the notice offers Retry: the action runs with
         // data as its dataset, and the notice goes away once the page changes.
@@ -2790,7 +2987,7 @@
                 : isCurrent
                   ? `Resume from sentence ${i + 1}`
                   : `Play from sentence ${i + 1}`;
-              return `<div class="sentence ${isCurrent ? 'active' : ''} ${row.start ? 'paragraph-start' : ''}" data-sentence-row="${i}"><button data-sentence="${i}" aria-label="${label}">${icon(isPlayingThis ? 'pause' : 'play')}</button><p class="selectable">${wordMarkup(row.text)}</p></div>`;
+              return `<div class="sentence ${isCurrent ? 'active' : ''} ${row.start ? 'paragraph-start' : ''}" data-sentence-row="${i}"><div class="sentence-tools"><button data-sentence="${i}" aria-label="${label}">${icon(isPlayingThis ? 'pause' : 'play')}</button><button data-analyze="${i}" aria-label="Analyze sentence ${i + 1}">${icon('list-tree')}</button></div><p class="selectable">${wordMarkup(row.text)}</p></div>`;
             })
             .join('');
           const credit =
@@ -2866,6 +3063,7 @@
         }
         // A layer is 'loading', 'ready', 'error' (the AI failed) or 'offline' (no network to ask).
         function floatHTML(layer, n, back) {
+          if (layer.type === 'grammar') return grammarHTML(layer, n, back);
           const depth = s.layers.length - n - 1;
           const style = back ? ` style="transform:translateX(${-8 * depth}px);z-index:${n}"` : '';
           const ready = layer.kind === 'ready';
@@ -2889,6 +3087,66 @@
         function floatHost() {
           if (!['reader', 'detail', 'review'].includes(s.page)) return '';
           return `<div class="float-host ${s.page === 'reader' ? 'above-player' : ''}">${s.layers.map((l, n) => floatHTML(l, n, n < s.layers.length - 1)).join('')}</div>`;
+        }
+
+        // ---------------------------------------------------------------- Sentence grammar
+        // Words in the card are tappable like the article's; the main predicate verbs are emphasised.
+        function grammarWords(text, verbs = []) {
+          return text
+            .split(/(\s+)/)
+            .map((part) => {
+              if (!part || /^\s+$/.test(part)) return part;
+              const key = part.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+              const main = verbs.includes(key.toLowerCase());
+              return `<span data-word="${esc(key)}"${main ? ' class="main-verb"' : ''}>${esc(part)}</span>`;
+            })
+            .join('');
+        }
+        function grammarTree(nodes) {
+          return nodes
+            .map(
+              (x) =>
+                `<li><div class="grammar-node"><span class="role-chip">${esc(x.role)}</span><span class="selectable">${grammarWords(x.text)}</span></div>${x.note ? `<div class="grammar-note">${esc(x.note)}</div>` : ''}${x.children.length ? `<ul>${grammarTree(x.children)}</ul>` : ''}</li>`,
+            )
+            .join('');
+        }
+        // A grammar layer is 'loading', 'ready', 'error' or 'offline', like a lookup; refreshing keeps
+        // the result on screen while the refresh button spins.
+        function grammarHTML(layer, n, back) {
+          const depth = s.layers.length - n - 1;
+          const style = back ? ` style="transform:translateX(${-8 * depth}px);z-index:${n}"` : '';
+          const text = sentencesOf(activeArticle())[layer.sentence]?.text || '';
+          const a = analysisFor(text);
+          const ready = layer.kind === 'ready';
+          const busy = ready && layer.refreshing;
+          const refresh = busy
+            ? `<button class="icon flat" data-action="refresh-grammar" aria-label="Refresh this analysis" aria-busy="true" disabled>${icon('loader-circle', 'spin')}</button>`
+            : `<button class="icon flat" data-action="refresh-grammar" aria-label="Refresh this analysis" ${ready ? '' : 'disabled'}>${icon('refresh-cw')}</button>`;
+          const section = (label, content) =>
+            `<section class="grammar-section"><h3 class="grammar-label">${label}</h3>${content}</section>`;
+          const plainSentence = section(
+            'Sentence',
+            `<p class="grammar-sentence selectable">${grammarWords(text)}</p>`,
+          );
+          let body;
+          if (layer.kind === 'loading') {
+            body = `<div class="float-body" aria-busy="true">${plainSentence}<div class="skeleton" style="width:34%"></div><div class="skeleton" style="width:82%"></div><div class="skeleton" style="width:66%"></div><div class="skeleton" style="width:90%"></div><div class="skeleton" style="width:58%"></div><p class="inline-status" role="status">${icon('loader-circle', 'spin')}Analyzing…</p></div>`;
+          } else if (layer.kind === 'error' || layer.kind === 'offline') {
+            const message =
+              layer.kind === 'offline'
+                ? "You're offline. Connect to analyze sentences."
+                : "Couldn't analyze this sentence.";
+            body = `<div class="float-body">${plainSentence}${retryStatus(message, 'retry-grammar')}</div>`;
+          } else {
+            const chunks = a.chunks
+              .map((c) => grammarWords(c, a.verbs))
+              .join('<span class="chunk-bar" aria-hidden="true"> | </span>');
+            const tree = a.tree.length
+              ? `<ul class="grammar-tree">${grammarTree(a.tree)}</ul>`
+              : '<p class="grammar-note">（原型只为第 1 篇文章的第 2 句准备了结构分析。）</p>';
+            body = `<div class="float-body">${section('Sentence', `<p class="grammar-sentence selectable">${chunks}</p>`)}${section('Structure', tree)}${section('Translation', `<p class="grammar-translation">${esc(a.zh)}</p>`)}</div>`;
+          }
+          return `<section class="float grammar-float ${back ? 'back-layer' : ''}"${style} aria-label="Grammar of sentence ${layer.sentence + 1}" ${back ? 'inert' : ''}><header class="float-head"><span>Sentence grammar</span>${refresh}<button class="icon flat" data-action="close-lookup" aria-label="Close this analysis">${icon('x')}</button></header>${body}</section>`;
         }
 
         // ---------------------------------------------------------------- Vocabulary
@@ -3134,6 +3392,53 @@
             (w) => w.word.toLowerCase() === (layer.word || '').toLowerCase() && w.pos === layer.pos,
           );
 
+        // The explanation layers' height cap: the bottom edge is fixed above the player (or the screen
+        // bottom) and the top may reach 16 px below the top bar, or the screen top once the bar has
+        // scrolled away. Screenshot states keep the cap of the 844 px screen they were opened on,
+        // because the renderer grows the viewport to the whole page before taking the picture.
+        let staticScreen = 0;
+        function positionFloat() {
+          const host = app.querySelector('.float-host');
+          if (!host) return;
+          const fixed = 'static' in document.documentElement.dataset && staticScreen;
+          const screen = fixed ? Math.min(window.innerHeight, staticScreen) : window.innerHeight;
+          const gap = window.innerHeight - host.getBoundingClientRect().bottom;
+          const railBottom = app.querySelector('.rail')?.getBoundingClientRect().bottom || 0;
+          const top = Math.max(0, railBottom) + 16;
+          host.style.setProperty('--float-max', Math.max(120, screen - gap - top) + 'px');
+          host.querySelectorAll('.float').forEach((el, n) => {
+            if (s.layers[n]?.scrollEnd) {
+              const body = el.querySelector('.float-body');
+              body.scrollTop = body.scrollHeight;
+            }
+          });
+          host.querySelectorAll('.float-body').forEach(placeScrollThumb);
+        }
+        function placeScrollThumb(body) {
+          const card = body.closest('.float');
+          let thumb = card.querySelector('.scroll-thumb');
+          const { scrollTop, scrollHeight, clientHeight, offsetTop } = body;
+          if (scrollHeight <= clientHeight + 1) {
+            thumb?.remove();
+            return;
+          }
+          if (!thumb) {
+            thumb = document.createElement('div');
+            thumb.className = 'scroll-thumb';
+            thumb.setAttribute('aria-hidden', 'true');
+            card.append(thumb);
+          }
+          const track = clientHeight - 8;
+          const size = Math.max(24, (track * clientHeight) / scrollHeight);
+          const at = (scrollTop / (scrollHeight - clientHeight)) * (track - size);
+          thumb.style.top = offsetTop + 4 + at + 'px';
+          thumb.style.height = size + 'px';
+        }
+        function relayout() {
+          positionFloat();
+          positionOverlay();
+        }
+
         function positionOverlay() {
           const panel = app.querySelector('.compact-popover');
           if (!panel) return;
@@ -3203,7 +3508,19 @@
           else
             html = `${rail()}<main class="main ${s.page === 'reader' ? 'is-reader' : ''}">${pageBody()}</main>${floatHost()}`;
           const notice = noticeHTML();
+          // Re-rendering (for example on every played sentence) keeps where each layer was scrolled.
+          const scrolls = new Map();
+          app
+            .querySelectorAll('.float-host .float-body')
+            .forEach((el, n) => renderedLayers[n] && scrolls.set(renderedLayers[n], el.scrollTop));
           app.innerHTML = `${html}<div class="overlay-host">${overlay()}</div>${dialogHTML(notice) || notice}`;
+          renderedLayers = [...s.layers];
+          positionFloat();
+          app.querySelectorAll('.float-host .float-body').forEach((el, n) => {
+            const top = scrolls.get(s.layers[n]);
+            if (top && !s.layers[n].scrollEnd) el.scrollTop = top;
+          });
+          app.querySelectorAll('.float-host .float-body').forEach(placeScrollThumb);
           positionOverlay();
           const dialog = app.querySelector('dialog');
           if (dialog) {
@@ -3579,7 +3896,7 @@
             if (s.layers.includes(layer)) render();
           }, 700);
         }
-        function openLookup(raw) {
+        function openLookup(raw, nested = true) {
           const text = raw.trim().replace(/^[\s.,;:!?“”"']+|[\s.,;:!?“”"']+$/g, '');
           if (!text) return;
           if (text.split(/\s+/).length > MAX_SELECTION_WORDS || text.length > MAX_SELECTION_CHARS) {
@@ -3587,8 +3904,42 @@
             return;
           }
           const layer = { kind: 'loading', text, idx: 0, audio: 'idle', saved: false };
+          // Words in a layer stack a new layer on top; words elsewhere replace all layers.
+          if (!nested) s.layers = [];
           s.layers.push(layer);
           fetchExplanation(layer);
+        }
+        // Sentence grammar: the card replaces any open layers and does not pause the article.
+        // Offline it says so at once; online the demo analysis arrives after 0.7 s.
+        function fetchGrammar(layer) {
+          layer.kind = navigator.onLine ? 'loading' : 'offline';
+          render();
+          if (layer.kind === 'offline') return;
+          setTimeout(() => {
+            layer.kind = 'ready';
+            if (s.layers.includes(layer)) render();
+          }, 700);
+        }
+        function openGrammar(i) {
+          const layer = { type: 'grammar', sentence: i, kind: 'loading', refreshing: false };
+          s.layers = [layer];
+          s.popover = null;
+          s.selectionTool = null;
+          s.accountOpen = false;
+          fetchGrammar(layer);
+        }
+        const grammarLayer = () => s.layers.findLast((l) => l.type === 'grammar');
+        // A refresh keeps the result while the button spins; when it fails the result stays as it was.
+        function refreshGrammar() {
+          const layer = grammarLayer();
+          if (!layer || layer.kind !== 'ready' || layer.refreshing) return;
+          if (!online("Couldn't refresh the analysis.", 'refresh-grammar')) return;
+          layer.refreshing = true;
+          render();
+          setTimeout(() => {
+            layer.refreshing = false;
+            if (s.layers.includes(layer)) render();
+          }, 900);
         }
         function addWord() {
           const layer = s.layers.at(-1);
@@ -3861,8 +4212,9 @@
           },
           'lookup-chosen': () => {
             const tokens = selectionSegments()[s.selectionSegment].split(/\s+/).filter(Boolean);
+            const nested = s.selectionTool === 'example';
             s.selectionTool = null;
-            openLookup(tokens.slice(s.selectionStart, s.selectionEnd + 1).join(' '));
+            openLookup(tokens.slice(s.selectionStart, s.selectionEnd + 1).join(' '), nested);
           },
           'close-lookup': () => {
             s.layers.pop();
@@ -3870,6 +4222,8 @@
           },
           'add-word': () => addWord(),
           'retry-lookup': () => fetchExplanation(s.layers.at(-1)),
+          'retry-grammar': () => fetchGrammar(s.layers.at(-1)),
+          'refresh-grammar': () => refreshGrammar(),
           'play-word': () => playWordAudio('lookup'),
           'detail-word': () => playWordAudio('detail'),
           'retry-audio': () => playWordAudio(s.page === 'detail' ? 'detail' : 'lookup'),
@@ -3956,6 +4310,7 @@
           } else if (d.card) openWord(Number(d.card));
           else if (d.deleteId) requestDelete([Number(d.deleteId)]);
           else if (d.sentence) playSentence(Number(d.sentence));
+          else if (d.analyze) openGrammar(Number(d.analyze));
           else if (d.option) {
             s.review.option = Number(d.option);
             render();
@@ -4069,11 +4424,23 @@
               notify('Select words on one side of the blank.');
               return;
             }
-            openLookup(text);
+            openLookup(text, Boolean(e.target.closest('.float')));
           } else {
             const word = e.target.closest('[data-word]')?.dataset.word;
-            if (word) openLookup(word);
+            if (word) openLookup(word, Boolean(e.target.closest('.float')));
           }
+        });
+        // Escape closes the top layer: a small popover first, then the top explanation or analysis.
+        document.addEventListener('keydown', (e) => {
+          if (e.key !== 'Escape' || s.dialog) return;
+          if (s.popover || s.accountOpen || s.selectionTool) {
+            s.popover = null;
+            s.accountOpen = false;
+            s.selectionTool = null;
+          } else if (s.layers.length) s.layers.pop();
+          else return;
+          e.preventDefault();
+          render();
         });
         // A tap on empty space closes one explanation layer; outside taps close popovers.
         app.addEventListener('pointerdown', (e) => {
@@ -4230,7 +4597,13 @@
           exampleGesture = null;
           suppressExampleLookupUntil = Date.now() + 350;
         });
-        window.addEventListener('resize', positionOverlay);
+        window.addEventListener('resize', relayout);
+        window.addEventListener('scroll', positionFloat, { passive: true });
+        app.addEventListener(
+          'scroll',
+          (e) => e.target.matches?.('.float-body') && placeScrollThumb(e.target),
+          { capture: true, passive: true },
+        );
 
         // ---------------------------------------------------------------- screenshot states
         // Each state starts from fresh demo data, so a state never depends on the one before it.
@@ -4250,6 +4623,19 @@
           (extra = {}) =>
           (st) =>
             Object.assign(st, { page: 'vocabulary' }, extra);
+        // The grammar card for sentence 2 over the reader while sentence 3 plays; more layers stack on top.
+        const grammarState =
+          (extra = {}, above = []) =>
+          (st) =>
+            reader({
+              playing: true,
+              position: true,
+              sentence: 2,
+              layers: [
+                { type: 'grammar', sentence: 1, kind: 'ready', refreshing: false, ...extra },
+                ...above,
+              ],
+            })(st);
         // A state after an answer moves the card's progress as well, so the top bar no longer
         // counts the question; an answer from another device counts as a right one.
         const review =
@@ -4757,6 +5143,38 @@
               target?.focus({ preventScroll: true });
             },
           ],
+          ['grammar-loading', 'Sentence grammar: analyzing', grammarState({ kind: 'loading' })],
+          ['grammar', 'Sentence grammar', grammarState()],
+          [
+            'grammar-scrolled',
+            'Sentence grammar: scrolled to the end',
+            grammarState({ scrollEnd: true }),
+          ],
+          ['grammar-failed', 'Sentence grammar: AI failed', grammarState({ kind: 'error' })],
+          ['grammar-offline', 'Sentence grammar: offline', grammarState({ kind: 'offline' })],
+          [
+            'grammar-refreshing',
+            'Sentence grammar: refreshing',
+            grammarState({ refreshing: true }),
+          ],
+          [
+            'grammar-refresh-failed',
+            'Sentence grammar: refresh failed',
+            withFailure(grammarState(), "Couldn't refresh the analysis.", 'refresh-grammar'),
+          ],
+          [
+            'grammar-updated',
+            'Sentence grammar: just updated',
+            (st) => {
+              grammarState()(st);
+              st.notice = 'This analysis was just updated.';
+            },
+          ],
+          [
+            'grammar-nested-lookup',
+            'Sentence grammar with a lookup on top',
+            grammarState({}, [lookupLayer('flexible')]),
+          ],
         ].map(([name, title, apply, after]) => ({ name, title, apply, after }));
 
         function show(name) {
@@ -4770,6 +5188,7 @@
           preset.apply(s);
           afterRender = preset.after || null;
           document.documentElement.dataset.static = '';
+          staticScreen = window.innerHeight;
           render();
           window.scrollTo({ top: 0, behavior: 'instant' });
           document.documentElement.dataset.state = name;
@@ -4778,7 +5197,7 @@
         window.vexto = {
           presets: PRESETS.map(({ name, title }) => ({ name, title })),
           show,
-          relayout: positionOverlay,
+          relayout,
         };
 
         s = freshState();

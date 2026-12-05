@@ -6,6 +6,13 @@
 - `render.mjs`：把每个状态渲染成 PNG。
 - `screens/`：渲染出的截图，文件名是 `NN-状态名.png`，`NN` 是顺序号。
 
+## #40 的补充：逐句语法分析
+
+- 句首列：每句的播放键下面多一个 44×44 的语法分析键（Lucide `list-tree`，次要色，可访问名称 `Analyze sentence <n>`），键盘焦点和句首播放键一样内收（`outline-offset: -2px`）。两个键合起来 88 px 高，文字不到这个高度的句子（一行和两行的）行高增到 88 px，三行及以上的不变；段落间距不变。所以所有带阅读页的截图都重新渲染了。
+- 演示文章：第 1 篇（Lunar dust shields…）的第 2 句换成了 `While the helmet of a pressure suit protects the astronaut's head, the gloves, designed to keep fingers flexible, often limit how long a spacewalk can last.`，句数仍是 10。演示的“AI”只为这一句准备了分析，其他句子的卡片只显示原句和一句说明。
+- 语法卡片：和查词浮窗同一家族（同宽、同样式、底边贴在播放器上方）。标题栏 `Sentence grammar`、刷新（`Refresh this analysis`）和关闭（`Close this analysis`）；内容是 `Sentence`（用次要色的 `|` 分出意群，主句谓语用强调色加粗）、`Structure`（用连接线画的语法树，每个节点是中文角色标签、英文片段和可选的中文说明）和 `Translation`。卡片里的词都能点来查，查词浮窗叠在卡片上面，卡片左移、不可操作。打开卡片替换已打开的浮窗、不暂停文章，约 0.7 秒后出结果；点正文里的词会替换所有浮窗，只有在浮窗或卡片里点词才叠一层；`Escape` 关闭最上面的一层。刷新成功时没有提示，`89-grammar-updated.png` 只能用 `#grammar-updated` 到达。
+- 浮窗的高度上限（查词浮窗和语法卡片都适用）：底边不动，高度随内容，最高到顶栏下方 16 px（顶栏已滚出屏幕时到屏幕顶下方 16 px）；超过时标题栏不动，内容在浮窗里纵向滚动，被裁掉的一边有淡阴影，右侧有一条细的滚动指示。截图是整页的，渲染时视口被拉到整页高度，所以截图里的上限按打开状态时 844 px 高的屏幕算（约 684 px），卡片顶边不会画到整张图的顶栏下面。现有的查词截图都不超过上限。
+
 ## 原型里的数据
 
 - 演示数据和时间都是固定的：“现在”是 2026 年 11 月 22 日 10:00（设备本地时间）。日期在当年时不写年份。
@@ -117,3 +124,12 @@ node prototype/render.mjs --only reader,lookup    # 只渲染列出的状态
 | `70-card-detail-load-failed.png`      | 词卡详情       | 词卡加载失败：保留右上关闭，内容位置显示 Couldn't load this word. 和 Retry                                                                                                          | 只能用 `#card-detail-load-failed`                                           |
 | `71-review-load-failed.png`           | 复习           | 下一道题加载失败：保留模式名和关闭，题目位置显示 Couldn't load the next review. 和 Retry                                                                                            | 只能用 `#review-load-failed`                                                |
 | `72-review-submit-failed.png`         | Spell 复习     | 服务器没有保存答案：输入的答案保留、可再提交，提示 Couldn't save your answer. 和 Retry；断网时是 `49-review-offline.png`                                                            | 只能用 `#review-submit-failed`                                              |
+| `82-grammar-loading.png`              | 语法卡片       | 正在分析：标题栏、原句、灰色占位条、转圈和 Analyzing…，刷新禁用；背后文章在播第 3 句                                                                                                | 阅读页点某句播放键下面的语法分析键                                          |
+| `83-grammar.png`                      | 语法卡片       | 结果：内容超过高度上限，标题栏不动，内容在顶部，底边裁掉、右侧有滚动指示                                                                                                            | 等分析出现                                                                  |
+| `84-grammar-scrolled.png`             | 语法卡片       | 同一张卡片滚到底：语法树的末尾和 Translation                                                                                                                                        | 在卡片里向上滑                                                              |
+| `85-grammar-failed.png`               | 语法卡片       | AI 失败：原句、警示图标、Couldn't analyze this sentence. 和 Retry，刷新禁用                                                                                                         | 只能用 `#grammar-failed`                                                    |
+| `86-grammar-offline.png`              | 语法卡片       | 断网：You're offline. Connect to analyze sentences. 和 Retry，布局和 AI 失败相同                                                                                                    | 离线时点语法分析键                                                          |
+| `87-grammar-refreshing.png`           | 语法卡片       | 刷新中：结果保留，刷新键禁用并转圈                                                                                                                                                  | 点卡片标题栏的刷新                                                          |
+| `88-grammar-refresh-failed.png`       | 语法卡片       | 刷新失败：结果不变，提示 Couldn't refresh the analysis. 和 Retry                                                                                                                    | 离线时点刷新                                                                |
+| `89-grammar-updated.png`              | 语法卡片       | 结果和提示 This analysis was just updated.（没有 Retry）                                                                                                                            | 只能用 `#grammar-updated`                                                   |
+| `90-grammar-nested-lookup.png`        | 语法卡片       | 在卡片里查 flexible：查词浮窗叠在上面，卡片左移、不可操作                                                                                                                           | 在卡片的原句或语法树里点一个词                                              |
