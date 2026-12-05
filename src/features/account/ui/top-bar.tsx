@@ -54,7 +54,10 @@ export function TopBar({ counts, ...menu }: TopBarProps) {
     ? `Vocabulary, ${counts.due} due reviews, ${counts.new} new reviews`
     : 'Vocabulary';
   return (
-    <header className="flex min-w-0 items-center justify-between gap-3 border-b border-line bg-surface px-3 pt-4 pb-[9px]">
+    <header
+      data-top-bar
+      className="flex min-w-0 items-center justify-between gap-3 border-b border-line bg-surface px-3 pt-4 pb-[9px]"
+    >
       <Brand showName={false} />
       <nav
         aria-label="Main navigation"

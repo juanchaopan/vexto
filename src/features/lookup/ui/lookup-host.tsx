@@ -16,7 +16,12 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { usePathname } from 'next/navigation';
 import { useEffect } from 'react';
-import { useBottomBarHeight } from '../../../lib/ui/bottom-bar.ts';
+import { FloatingCardHost, KEEPS_FLOATING_CARD } from '../../../lib/ui/floating-card.tsx';
+import {
+  isFloatingDismissHandled,
+  markFloatingDismissHandled,
+  onCloseLookupLayers,
+} from '../../../lib/ui/floating-stack.ts';
 import {
   hasModifier,
   hasOpenModalOrPopover,
@@ -39,12 +44,6 @@ import {
   type Layer,
 } from './lookup-store.ts';
 import { closeSelectionTool, openSelectionTool, SelectionTool } from './selection-tool.tsx';
-
-/** What pressing does not count as pressing a blank part of the screen. */
-const KEEPS_EXPLANATION =
-  '[data-lookup-layer],[data-lookup-text],button,input,select,textarea,a,label,dialog,[role="dialog"]';
-
-const SCREEN_GAP_PX = 16;
 
 function closeEverything() {
   closeAllLayers();
@@ -80,17 +79,19 @@ function stepTopExample(top: Layer, delta: -1 | 1, event: KeyboardEvent): void {
 function handleOutsidePointerDown(event: PointerEvent): void {
   const target = event.target;
   if (
+    !isFloatingDismissHandled(event) &&
     useLookupStore.getState().layers.length > 0 &&
     !hasOpenModalOrPopover() &&
     target instanceof Element &&
-    !target.closest(KEEPS_EXPLANATION)
+    !target.closest(KEEPS_FLOATING_CARD)
   ) {
+    markFloatingDismissHandled(event);
     closeTopLayer(false);
   }
 }
 
 function handleLookupKeyDown(event: KeyboardEvent): void {
-  if (event.defaultPrevented || hasModifier(event)) {
+  if (event.defaultPrevented || hasModifier(event) || isFloatingDismissHandled(event)) {
     return;
   }
   const top = useLookupStore.getState().layers.at(-1);
@@ -101,6 +102,7 @@ function handleLookupKeyDown(event: KeyboardEvent): void {
     if (!hasOpenModalOrPopover()) {
       event.preventDefault();
       event.stopPropagation();
+      markFloatingDismissHandled(event);
       closeTopLayer(true);
     }
     return;
@@ -124,21 +126,12 @@ function useLookupInteractions() {
 
 function Stack() {
   const layers = useLookupStore((state) => state.layers);
-  const barHeight = useBottomBarHeight();
   const saver = useWordSaver();
   if (layers.length === 0) {
     return null;
   }
   return (
-    <div
-      className="pointer-events-none fixed right-[max(10px,calc((100vw-600px)/2+10px))] z-20 w-[calc(min(100vw,600px)-28px)]"
-      style={{
-        bottom:
-          barHeight > 0
-            ? barHeight + SCREEN_GAP_PX
-            : `calc(${SCREEN_GAP_PX}px + env(safe-area-inset-bottom))`,
-      }}
-    >
+    <FloatingCardHost zIndexClass="z-20">
       {layers.map((layer, order) => (
         <LookupLayer
           key={layer.key}
@@ -148,7 +141,7 @@ function Stack() {
           saver={saver}
         />
       ))}
-    </div>
+    </FloatingCardHost>
   );
 }
 
@@ -159,9 +152,15 @@ export function LookupHost() {
   useEffect(() => connectLookups(queryClient), [queryClient]);
 
   useEffect(
-    () => provideLookup({ lookUp: (target) => lookUp(target, false), openSelectionTool }),
+    () =>
+      provideLookup({
+        lookUp: (target, nested = false) => lookUp(target, nested),
+        openSelectionTool,
+      }),
     [],
   );
+
+  useEffect(() => onCloseLookupLayers(closeEverything), []);
 
   useEffect(() => onSavedWord(markSaved), []);
 

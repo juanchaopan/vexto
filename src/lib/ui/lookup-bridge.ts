@@ -51,7 +51,7 @@ export type SelectionToolRequest = {
 };
 
 export type LookupBridge = {
-  lookUp(target: LookupTarget): void;
+  lookUp(target: LookupTarget, nested?: boolean): void;
   openSelectionTool(request: SelectionToolRequest): void;
 };
 

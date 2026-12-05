@@ -9,6 +9,12 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import {
+  getLookupCount,
+  onCloseGrammarCard,
+  onFocusGrammarCard,
+  setGrammarOpen,
+} from '../../../lib/ui/floating-stack.ts';
+import {
   currentLookup,
   provideWordSaver,
   type LookupTarget,
@@ -1025,5 +1031,45 @@ describe('lingering text selection after drag lookup', () => {
     await explained('coating');
     expect(sent).toHaveLength(2);
     expect(sent[1].body).toMatchObject({ selection: { start: 15, end: 24 } });
+  });
+});
+
+describe('floating stack coordination with grammar card', () => {
+  it('renders inside FloatingCard, closes grammar card on root lookup, and stacks nested lookup above grammar card', async () => {
+    const onCloseGrammar = vi.fn();
+    const onFocusGrammar = vi.fn();
+    const offClose = onCloseGrammarCard(onCloseGrammar);
+    const offFocus = onFocusGrammarCard(onFocusGrammar);
+    try {
+      renderHost();
+
+      setGrammarOpen(true);
+      lookUp();
+      const root = await explained();
+      expect(root.querySelector('[data-floating-body]')).not.toBeNull();
+      expect(onCloseGrammar).toHaveBeenCalledTimes(1);
+      expect(getLookupCount()).toBe(1);
+
+      act(() => closeAllLayers());
+      expect(getLookupCount()).toBe(0);
+
+      // Nested lookup from an open grammar card stacks without closing it and returns focus on close.
+      setGrammarOpen(true);
+      act(() => currentLookup()?.lookUp(wordTarget(), true));
+      const stacked = await explained();
+      expect(onCloseGrammar).toHaveBeenCalledTimes(1);
+      expect(getLookupCount()).toBe(1);
+
+      await userEvent.click(
+        within(stacked).getByRole('button', { name: 'Close this explanation' }),
+      );
+      noLayers();
+      expect(getLookupCount()).toBe(0);
+      expect(onFocusGrammar).toHaveBeenCalledTimes(1);
+    } finally {
+      setGrammarOpen(false);
+      offClose();
+      offFocus();
+    }
   });
 });

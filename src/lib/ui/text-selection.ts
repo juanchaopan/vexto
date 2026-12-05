@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 
 const INTERACTIVE_TARGET = 'button, input, select, textarea, a, label, [role="button"]';
-const OVERLAY_TARGET = '[data-lookup-layer], dialog, [role="dialog"]';
+const OVERLAY_TARGET = '[data-lookup-layer], [data-grammar-layer], dialog, [role="dialog"]';
 
 export type TextSelectionRange = {
   startContainer: Node;

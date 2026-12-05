@@ -7,6 +7,7 @@ import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { formatFullDateTime } from '../../../lib/format/time-text.ts';
+import { provideGrammar } from '../../../lib/ui/grammar-bridge.ts';
 import { provideLookup } from '../../../lib/ui/lookup-bridge.ts';
 import { dragSelectWords, waitSelectionTurn } from '../../../lib/ui/testing.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
@@ -129,7 +130,9 @@ describe('the article', () => {
     expect(screen.getByText('History')).toBeVisible();
     expect(screen.getByText('11 words · 1 min listening')).toBeVisible();
     expect(screen.getAllByRole('button', { name: /^Play from sentence \d$/ })).toHaveLength(3);
+    expect(screen.getAllByRole('button', { name: /^Analyze sentence \d$/ })).toHaveLength(3);
     expect(document.querySelectorAll('[data-sentence-play][data-inset-focus]')).toHaveLength(3);
+    expect(document.querySelectorAll('[data-sentence-grammar][data-inset-focus]')).toHaveLength(3);
     const source = screen.getByRole('contentinfo', { name: 'Source' });
     expect(
       within(source).getByText(
@@ -1217,7 +1220,7 @@ describe('keyboard shortcuts', () => {
     });
     await userEvent.keyboard('{Escape}');
 
-    // Select words popover, Account menu, and lookup floating card overlays.
+    // Select words popover, Account menu, lookup layer and grammar card overlays.
     const overlays = [
       () => {
         const panel = document.createElement('section');
@@ -1235,6 +1238,11 @@ describe('keyboard shortcuts', () => {
         const layer = document.createElement('div');
         layer.setAttribute('data-lookup-layer', '0');
         return layer;
+      },
+      () => {
+        const card = document.createElement('div');
+        card.setAttribute('data-grammar-layer', '');
+        return card;
       },
     ];
     for (const makeOverlay of overlays) {
@@ -1277,6 +1285,66 @@ describe('keyboard shortcuts', () => {
       await assertSuppressed();
     } finally {
       input.remove();
+    }
+  });
+});
+
+describe('sentence grammar entry', () => {
+  it('matches play button colors in inactive and active states and opens grammar without pausing playback', async () => {
+    const grammar = { openGrammar: vi.fn() };
+    const remove = provideGrammar(grammar);
+    try {
+      await openReader();
+
+      const play2 = screen.getByRole('button', { name: 'Play from sentence 2' });
+      const analyze2 = screen.getByRole('button', { name: 'Analyze sentence 2' });
+      expect(analyze2.querySelector('[data-icon="list-tree"]')).not.toBeNull();
+      expect(play2.className).toContain('text-muted');
+      expect(analyze2.className).toContain('text-muted');
+
+      await play();
+      act(() => audio.moveTo(2.4));
+      expect(row(1)).toHaveAttribute('data-active');
+      const activePlay2 = screen.getByRole('button', { name: 'Pause article at sentence 2' });
+      expect(activePlay2.className).toContain('text-accent');
+      expect(analyze2.className).toContain('text-accent');
+
+      await userEvent.click(analyze2);
+      expect(document.activeElement).not.toBe(analyze2);
+      expect(usePlayerStore.getState().status).toBe('playing');
+      expect(audio.paused).toBe(false);
+      expect(grammar.openGrammar).toHaveBeenCalledWith({
+        articleId: 'a',
+        sentenceIndex: 1,
+        sentenceText: 'It clings to suits.',
+        trigger: analyze2,
+        keyboardOpened: false,
+      });
+    } finally {
+      remove();
+    }
+  });
+
+  it('activates a focused sentence grammar button natively on Space without toggling playback', async () => {
+    const grammar = { openGrammar: vi.fn() };
+    const remove = provideGrammar(grammar);
+    try {
+      await openReader();
+
+      const analyze1 = screen.getByRole('button', { name: 'Analyze sentence 1' });
+      analyze1.focus();
+      await userEvent.keyboard(' ');
+
+      expect(usePlayerStore.getState().status).toBe('idle');
+      expect(grammar.openGrammar).toHaveBeenCalledWith({
+        articleId: 'a',
+        sentenceIndex: 0,
+        sentenceText: 'Moon dust is sticky.',
+        trigger: analyze1,
+        keyboardOpened: true,
+      });
+    } finally {
+      remove();
     }
   });
 });

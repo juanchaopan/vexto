@@ -1,5 +1,6 @@
 import { Suspense, type ReactNode } from 'react';
 import { AppShell } from '../../../features/account/index.ts';
+import { GrammarHost } from '../../../features/grammar/index.ts';
 import { LookupHost } from '../../../features/lookup/index.ts';
 import { PlayerHost } from '../../../features/reading/index.ts';
 import { WordSaverHost } from '../../../features/vocabulary/index.ts';
@@ -16,6 +17,9 @@ export default function ShellLayout({ children }: { children: ReactNode }) {
         <PlayerHost />
       </Suspense>
       {children}
+      <Suspense fallback={null}>
+        <GrammarHost />
+      </Suspense>
       <Suspense fallback={null}>
         <LookupHost />
       </Suspense>

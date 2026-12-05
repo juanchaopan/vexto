@@ -12,7 +12,8 @@ const FOCUSABLE_SELECTOR =
 
 const MODAL_SELECTOR = 'dialog[open]';
 const MODAL_OR_POPOVER_SELECTOR = 'dialog[open], [role="dialog"]';
-const OVERLAY_SELECTOR = 'dialog[open], [role="dialog"], [data-lookup-layer]';
+const FLOATING_LAYER_SELECTOR = '[data-lookup-layer], [data-grammar-layer]';
+const OVERLAY_SELECTOR = 'dialog[open], [role="dialog"], [data-lookup-layer], [data-grammar-layer]';
 
 function asElement(target: EventTarget | null): HTMLElement | null {
   if (!target || typeof target !== 'object' || !('tagName' in target)) {
@@ -90,7 +91,12 @@ export function hasOpenModalOrPopover(root?: ParentNode): boolean {
   return matchesAny(MODAL_OR_POPOVER_SELECTOR, root);
 }
 
-/** Whether any modal dialog, popover or lookup explanation layer is currently open. */
+/** Whether any lookup explanation or sentence grammar floating layer is currently open. */
+export function hasOpenFloatingLayer(root?: ParentNode): boolean {
+  return matchesAny(FLOATING_LAYER_SELECTOR, root);
+}
+
+/** Whether any modal dialog, popover, lookup layer or sentence grammar layer is currently open. */
 export function hasOpenOverlay(root?: ParentNode): boolean {
   return matchesAny(OVERLAY_SELECTOR, root);
 }

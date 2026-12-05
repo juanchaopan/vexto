@@ -10,6 +10,7 @@
 // the lookup bridge of src/lib/ui/lookup-bridge.ts; without a bridge nothing happens. The text is
 // marked as lookup text, so pressing it does not count as pressing outside an explanation.
 import { useEffect, useRef, type MouseEvent, type RefObject } from 'react';
+import { useGrammarBridge } from '../../../lib/ui/grammar-bridge.ts';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import { blurOnPointerClick } from '../../../lib/ui/keyboard.ts';
 import { useLookupBridge, type LookupBridge } from '../../../lib/ui/lookup-bridge.ts';
@@ -98,6 +99,83 @@ function useSelectionLookup(
   );
 }
 
+type SentenceRowProps = {
+  sentence: ReadingSentence;
+  isActive: boolean;
+  isPlayingThis: boolean;
+  newParagraph: boolean;
+  onPlaySentence: (index: number) => void;
+  onAnalyzeSentence: (
+    sentence: ReadingSentence,
+    trigger: HTMLButtonElement,
+    keyboard: boolean,
+  ) => void;
+  onTapWord: (event: MouseEvent<HTMLElement>) => void;
+};
+
+function SentenceRow({
+  sentence,
+  isActive,
+  isPlayingThis,
+  newParagraph,
+  onPlaySentence,
+  onAnalyzeSentence,
+  onTapWord,
+}: SentenceRowProps) {
+  const toolColor = isActive ? 'text-accent' : 'text-muted';
+  return (
+    <div
+      data-sentence-row={sentence.index}
+      data-active={isActive || undefined}
+      className={`my-1 grid grid-cols-[44px_minmax(0,1fr)] items-start gap-[3px] rounded-[3px] px-px py-0.5 data-active:bg-soft data-active:shadow-[inset_2px_0_var(--color-accent)] ${newParagraph ? 'mt-[17px]' : ''}`}
+    >
+      <div className="grid content-start">
+        <button
+          type="button"
+          data-sentence-play={sentence.index}
+          data-inset-focus
+          className={`inline-flex min-h-11 w-11 items-center justify-center rounded ${toolColor}`}
+          aria-label={sentenceButtonLabel(sentence.index, isActive, isPlayingThis)}
+          onClick={(event) => {
+            blurOnPointerClick(event);
+            onPlaySentence(sentence.index);
+          }}
+        >
+          <Icon name={isPlayingThis ? 'pause' : 'play'} />
+        </button>
+        <button
+          type="button"
+          data-sentence-grammar={sentence.index}
+          data-inset-focus
+          className={`inline-flex min-h-11 w-11 items-center justify-center rounded ${toolColor}`}
+          aria-label={`Analyze sentence ${sentence.index + 1}`}
+          onClick={(event) => {
+            blurOnPointerClick(event);
+            onAnalyzeSentence(sentence, event.currentTarget, event.detail === 0);
+          }}
+        >
+          <Icon name="list-tree" />
+        </button>
+      </div>
+      <p
+        data-sentence={sentence.index}
+        className="py-1.5 text-base leading-[1.8]"
+        onClick={onTapWord}
+      >
+        {wordPieces(sentence.text).map((piece, pieceIndex) =>
+          piece.kind === 'word' ? (
+            <span key={pieceIndex} data-word-start={piece.start} data-word-end={piece.end}>
+              {piece.text}
+            </span>
+          ) : (
+            piece.text
+          ),
+        )}
+      </p>
+    </div>
+  );
+}
+
 export function ReaderText({
   articleId,
   sentences,
@@ -107,6 +185,7 @@ export function ReaderText({
 }: ReaderTextProps) {
   const container = useRef<HTMLDivElement>(null);
   const bridge = useLookupBridge();
+  const grammarBridge = useGrammarBridge();
   useSelectionLookup(container, articleId, sentences, bridge);
 
   useEffect(() => {
@@ -134,49 +213,37 @@ export function ReaderText({
     );
   };
 
+  const onAnalyzeSentence = (
+    sentence: ReadingSentence,
+    trigger: HTMLButtonElement,
+    keyboardOpened: boolean,
+  ) => {
+    grammarBridge?.openGrammar({
+      articleId,
+      sentenceIndex: sentence.index,
+      sentenceText: sentence.text,
+      trigger,
+      keyboardOpened,
+    });
+  };
+
   return (
     <div ref={container} data-lookup-text className="px-2 py-[9px] select-text">
       {sentences.map((sentence, index) => {
         const isActive = active === sentence.index;
-        const isPlayingThis = playing && isActive;
-        const newParagraph =
-          index > 0 && sentence.paragraphIndex !== sentences[index - 1].paragraphIndex;
         return (
-          <div
+          <SentenceRow
             key={sentence.index}
-            data-sentence-row={sentence.index}
-            data-active={isActive || undefined}
-            className={`my-1 grid grid-cols-[44px_minmax(0,1fr)] items-start gap-[3px] rounded-[3px] px-px py-0.5 data-active:bg-soft data-active:shadow-[inset_2px_0_var(--color-accent)] ${newParagraph ? 'mt-[17px]' : ''}`}
-          >
-            <button
-              type="button"
-              data-sentence-play={sentence.index}
-              data-inset-focus
-              className={`inline-flex min-h-11 w-11 items-center justify-center rounded ${isActive ? 'text-accent' : 'text-muted'}`}
-              aria-label={sentenceButtonLabel(sentence.index, isActive, isPlayingThis)}
-              onClick={(event) => {
-                blurOnPointerClick(event);
-                onPlaySentence(sentence.index);
-              }}
-            >
-              <Icon name={isPlayingThis ? 'pause' : 'play'} />
-            </button>
-            <p
-              data-sentence={sentence.index}
-              className="py-1.5 text-base leading-[1.8]"
-              onClick={onTapWord}
-            >
-              {wordPieces(sentence.text).map((piece, pieceIndex) =>
-                piece.kind === 'word' ? (
-                  <span key={pieceIndex} data-word-start={piece.start} data-word-end={piece.end}>
-                    {piece.text}
-                  </span>
-                ) : (
-                  piece.text
-                ),
-              )}
-            </p>
-          </div>
+            sentence={sentence}
+            isActive={isActive}
+            isPlayingThis={playing && isActive}
+            newParagraph={
+              index > 0 && sentence.paragraphIndex !== sentences[index - 1].paragraphIndex
+            }
+            onPlaySentence={onPlaySentence}
+            onAnalyzeSentence={onAnalyzeSentence}
+            onTapWord={onTapWord}
+          />
         );
       })}
     </div>

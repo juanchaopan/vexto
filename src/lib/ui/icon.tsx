@@ -192,6 +192,15 @@ const shapes = {
       <path d="M13 18h8" />
     </>
   ),
+  'list-tree': (
+    <>
+      <path d="M21 12h-8" />
+      <path d="M21 6H8" />
+      <path d="M21 18h-8" />
+      <path d="M3 6v4c0 1.1.9 2 2 2h3" />
+      <path d="M3 10v6c0 1.1.9 2 2 2h3" />
+    </>
+  ),
   'loader-circle': <path d="M21 12a9 9 0 1 1-6.219-8.56" />,
   'circle-alert': (
     <>
