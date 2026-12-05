@@ -1,3 +1,4 @@
+export type { ArticleBody, BodySentence } from './domain/article-body.ts';
 export {
   ArticleSynthesisError,
   type ArticleSynthesisRequest,
@@ -15,3 +16,4 @@ export {
   type CollectionDependencies,
   type CollectionSummary,
 } from './server/collection-run.ts';
+export { buildEnglishArticleBody, splitEnglishSentences } from './server/sentence-splitter.ts';

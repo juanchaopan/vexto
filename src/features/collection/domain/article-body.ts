@@ -19,7 +19,9 @@ export type ArticleBody = {
 
 export type WordLimits = { min: number; max: number };
 
-const sentenceSegmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
+/** Splits one normalized paragraph into its sentences. */
+export type SentenceSplitter = (paragraph: string) => readonly string[];
+
 const wordSegmenter = new Intl.Segmenter('en', { granularity: 'word' });
 
 /** Characters that take no room: soft hyphens, zero-width spaces and joiners, byte order marks. */
@@ -53,26 +55,6 @@ export function withinWordLimits(wordCount: number, limits: WordLimits): boolean
 }
 
 /**
- * The paragraph's sentences. A piece with no letter or digit, such as a lone dash, is not read
- * as a sentence of its own: it stays with the sentence before it.
- */
-function sentencesOf(paragraph: string): string[] {
-  const sentences: string[] = [];
-  for (const { segment } of sentenceSegmenter.segment(paragraph)) {
-    const sentence = segment.trim();
-    if (!sentence) {
-      continue;
-    }
-    if (!HAS_CONTENT.test(sentence) && sentences.length > 0) {
-      sentences[sentences.length - 1] += ` ${sentence}`;
-    } else {
-      sentences.push(sentence);
-    }
-  }
-  return sentences;
-}
-
-/**
  * The paragraphs without a first one that only repeats the title, as extracted pages and feed
  * content often start with the headline.
  */
@@ -82,13 +64,23 @@ export function withoutTitleParagraph(paragraphs: readonly string[], title: stri
   return first !== undefined && same(first) === same(title) ? rest : [...paragraphs];
 }
 
-/** Builds the body from plain-text paragraphs; paragraphs without letters or digits are dropped. */
-export function buildArticleBody(paragraphs: readonly string[]): ArticleBody {
+/**
+ * Builds the body from plain-text paragraphs with the given sentence splitter; paragraphs without
+ * letters or digits are dropped, and empty segments from the splitter are ignored.
+ */
+export function buildArticleBody(
+  paragraphs: readonly string[],
+  splitParagraph: SentenceSplitter,
+): ArticleBody {
   const sentences: BodySentence[] = [];
   const parts: string[] = [];
   let offset = 0;
   for (const paragraph of paragraphs.map(normalizeParagraph)) {
-    const own = HAS_CONTENT.test(paragraph) ? sentencesOf(paragraph) : [];
+    const own = HAS_CONTENT.test(paragraph)
+      ? splitParagraph(paragraph)
+          .map((segment) => segment.trim())
+          .filter(Boolean)
+      : [];
     if (own.length === 0) {
       continue;
     }
