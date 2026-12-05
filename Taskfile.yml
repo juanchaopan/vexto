@@ -7,7 +7,8 @@ vars:
   # The Vercel CLI runs through pnpm dlx at the version the deployment workflow uses.
   # renovate: datasource=npm depName=vercel
   VERCEL_CLI_VERSION: 66.6.0
-  # The Neon CLI runs through pnpm dlx; `task member` uses it to get a target's connection string.
+  # The Neon CLI runs through pnpm dlx; `task member` and `task import-articles` use it to get
+  # target credentials.
   # renovate: datasource=npm depName=neonctl
   NEON_CLI_VERSION: 9.9.3
 
@@ -201,3 +202,12 @@ tasks:
       NEON_CLI_VERSION: '{{.NEON_CLI_VERSION}}'
     cmds:
       - node scripts/member.ts {{.CLI_ARGS}}
+
+  # Local article import into a target database and object storage bucket. Both the database
+  # connection string and branch storage credentials come from the Neon CLI and stay in memory.
+  import-articles:
+    desc: 'Import local articles into a target environment: task import-articles -- --input <path> --target <target> --source <source> [--category <category>] [--dry-run] [--lame <path>]'
+    env:
+      NEON_CLI_VERSION: '{{.NEON_CLI_VERSION}}'
+    cmds:
+      - node scripts/import-articles.ts {{.CLI_ARGS}}

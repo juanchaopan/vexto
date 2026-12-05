@@ -43,12 +43,12 @@ function mp3OutputOf(config: SpeechConfig): Mp3Output {
   };
 }
 
-/** Loads the speech model at MODEL_DIR, reading in the configured voice. */
+/** Loads the speech model from `modelDir` or `env.MODEL_DIR`, reading in the configured voice. */
 export async function loadSpeechEngine(
   config: SpeechConfig = speechConfig,
-  env: Env = process.env,
+  modelDirOrEnv: string | Env = process.env,
 ): Promise<SpeechEngine> {
-  const modelDir = env.MODEL_DIR;
+  const modelDir = typeof modelDirOrEnv === 'string' ? modelDirOrEnv : modelDirOrEnv.MODEL_DIR;
   if (!modelDir) {
     throw new Error('MODEL_DIR is not set; it must name the speech model directory.');
   }

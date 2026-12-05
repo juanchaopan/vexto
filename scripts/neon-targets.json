@@ -2,7 +2,13 @@
   "staging": {
     "projectId": "bold-water-71503400",
     "branchId": "br-cool-king-bdzirfp0",
-    "database": "neondb"
+    "database": "neondb",
+    "storage": {
+      "bucket": "vexto-staging-audio",
+      "endpoint": "https://br-cool-king-bdzirfp0.storage.c-8.us-east-2.aws.neon.tech",
+      "region": "us-east-2",
+      "credentialName": "vexto-staging"
+    }
   },
   "production": {
     "projectId": "misty-art-39773764",
