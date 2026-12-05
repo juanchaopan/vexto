@@ -184,9 +184,22 @@ async function hasArticleBodyHash(database: Database, bodyHash: string): Promise
   return rows.length > 0;
 }
 
+async function deleteRetiringRow(database: Database, audioId: string): Promise<void> {
+  try {
+    await database
+      .delete(audioAssets)
+      .where(and(eq(audioAssets.id, audioId), eq(audioAssets.state, 'retiring')));
+  } catch {
+    // Best-effort cleanup so a secondary DB error never masks the primary outcome.
+  }
+}
+
 /**
- * Deletes the uploaded object first and then removes the pending audio row when deletion succeeds.
- * If object deletion fails, the pending row stays in place so vexto-collect retries cleanup later.
+ * Retires a pending audio row before removing its uploaded object. Transitions the row from
+ * `pending` to `retiring` first so an ambiguous publish failure never deletes an object whose
+ * transaction actually committed (`ready`), nor deletes while the database is unreachable. Once
+ * marked `retiring`, deletes the object and then the row; if object deletion fails, the `retiring`
+ * row stays so vexto-collect retries cleanup later.
  */
 async function cleanupPendingAudio(
   database: Database,
@@ -194,17 +207,59 @@ async function cleanupPendingAudio(
   audioId: string,
   objectKey: string,
 ): Promise<void> {
+  let retired: Array<{ id: string }>;
+  try {
+    retired = await database
+      .update(audioAssets)
+      .set({ state: 'retiring' })
+      .where(and(eq(audioAssets.id, audioId), eq(audioAssets.state, 'pending')))
+      .returning({ id: audioAssets.id });
+  } catch {
+    return;
+  }
+  if (retired.length === 0) {
+    return;
+  }
   try {
     await storage.deleteObject(objectKey);
   } catch {
     return;
   }
+  await deleteRetiringRow(database, audioId);
+}
+
+/**
+ * Removes an uploaded object whose pending row was already retired or deleted while synthesis ran.
+ * Confirms the row is not `ready` before deleting the object, and removes any remaining `retiring`
+ * row once deletion succeeds.
+ */
+async function cleanupExpiredAudio(
+  database: Database,
+  storage: ObjectStorage,
+  audioId: string,
+  objectKey: string,
+): Promise<void> {
+  let rows: Array<{ state: string }>;
   try {
-    await database
-      .delete(audioAssets)
-      .where(and(eq(audioAssets.id, audioId), eq(audioAssets.state, 'pending')));
+    rows = await database
+      .select({ state: audioAssets.state })
+      .from(audioAssets)
+      .where(eq(audioAssets.id, audioId))
+      .limit(1);
   } catch {
-    // Best-effort cleanup so a secondary DB error never masks the primary outcome.
+    return;
+  }
+  const state = rows[0]?.state;
+  if (state === 'ready') {
+    return;
+  }
+  try {
+    await storage.deleteObject(objectKey);
+  } catch {
+    return;
+  }
+  if (state === 'retiring') {
+    await deleteRetiringRow(database, audioId);
   }
 }
 
@@ -316,7 +371,7 @@ async function synthesizeAndPublish(
       return { ...base, status: 'skipped_duplicate', reason: 'duplicate_body' };
     }
     if (result === 'audio_changed') {
-      await cleanupPendingAudio(context.database, context.storage, audio.id, audio.objectKey);
+      await cleanupExpiredAudio(context.database, context.storage, audio.id, audio.objectKey);
       return { ...base, status: 'failed', reason: 'audio_state_changed' };
     }
     context.seenHashes.add(bodyHash);

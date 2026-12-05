@@ -1,3 +1,4 @@
+import { DrizzleQueryError } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import {
   LocalArticleImportError,
@@ -279,15 +280,17 @@ describe('formatImportItemLine and formatImportSummary', () => {
     ).toBe('[4/4] 04-bad.json -> failed (upload_error)');
   });
 
-  it('sanitizes unexpected reason strings so raw text can never leak', () => {
+  it('sanitizes unexpected reason strings and all control characters in labels', () => {
     const line = formatImportItemLine({
-      label: 'secret\n.md',
+      label: '\u001b[31msecret\u009b2J\r\n\0.md',
       index: 1,
       total: 1,
       status: 'failed',
       reason: 'raw body text with secret_key=xyz',
     });
-    expect(line).toBe('[1/1] secret.md -> failed (import_error)');
+    expect(line).toBe('[1/1] [31msecret2J.md -> failed (import_error)');
+    expect(line).not.toContain('\u001b');
+    expect(line).not.toContain('\u009b');
     expect(line).not.toContain('secret_key');
   });
 
@@ -354,6 +357,54 @@ describe('describeImportError', () => {
     expect(describeImportError(netError)).toBe(
       'The import command could not complete (CONNECT_TIMEOUT).',
     );
+  });
+
+  it('unwraps DrizzleQueryError cause chains without leaking SQL, parameters, or credentials', () => {
+    const missingTableQuery = new DrizzleQueryError(
+      `SELECT id FROM articles WHERE body_text = $1 -- ${dbSecret}`,
+      [bodySnippet, s3Secret],
+      Object.assign(new Error(`relation "articles" missing (${dbSecret})`), {
+        name: 'PostgresError',
+        code: '42P01',
+      }),
+    );
+    const missingTableText = describeImportError(missingTableQuery);
+    expect(missingTableText).toBe(
+      'The articles table does not exist in this database; run the migrations first.',
+    );
+    expect(missingTableText).not.toContain('super-secret-db-pass');
+    expect(missingTableText).not.toContain(bodySnippet);
+
+    const missingColumnQuery = new DrizzleQueryError(
+      'INSERT INTO articles (origin) VALUES ($1)',
+      [bodySnippet],
+      Object.assign(new Error('column "origin" does not exist'), {
+        name: 'PostgresError',
+        code: '42703',
+      }),
+    );
+    expect(describeImportError(missingColumnQuery)).toBe(
+      'The database schema is missing an expected column; run the migrations first.',
+    );
+
+    const refusedQuery = new DrizzleQueryError(
+      `SELECT 1 -- ${dbSecret}`,
+      [s3Secret],
+      Object.assign(new Error(`connect ECONNREFUSED ${dbSecret}`), {
+        code: 'ECONNREFUSED',
+      }),
+    );
+    const refusedText = describeImportError(refusedQuery);
+    expect(refusedText).toBe('The import command could not complete (ECONNREFUSED).');
+    expect(refusedText).not.toContain('super-secret-db-pass');
+    expect(refusedText).not.toContain(s3Secret);
+
+    // Cyclic cause chains terminate cleanly without throwing or leaking.
+    const cycleA: { cause?: unknown } = new Error(`cycle ${dbSecret}`);
+    const cycleB: { cause?: unknown } = new Error(`cycle ${s3Secret}`);
+    cycleA.cause = cycleB;
+    cycleB.cause = cycleA;
+    expect(describeImportError(cycleA)).toBe('The import command failed.');
   });
 
   it('never leaks connection strings, S3 secrets or article body text from arbitrary errors', () => {

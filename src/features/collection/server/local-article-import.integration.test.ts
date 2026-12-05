@@ -519,6 +519,88 @@ describe('importLocalArticles', () => {
     expect(rows[0].title).toBe('Already Collected');
   });
 
+  it('preserves uploaded audio and ready row when publish throws after commit', async () => {
+    const filePath = await writeFixture(
+      'post-commit-drop.md',
+      `# Post Commit Drop\n\n${articleParagraphs('postcommit', 20).join('\n\n')}`,
+    );
+
+    const synth = makeUploadingSynthesizer();
+    const originalTransaction = database.transaction.bind(database);
+    const transactionSpy = vi
+      .spyOn(database, 'transaction')
+      .mockImplementationOnce(async (callback, config) => {
+        await originalTransaction(callback, config);
+        throw Object.assign(new Error('Connection terminated after commit'), {
+          code: 'ECONNRESET',
+        });
+      });
+
+    const summary = await importLocalArticles({
+      inputPath: filePath,
+      feedKey: STATIC_SOURCE_KEY,
+      database,
+      storage,
+      synthesizer: synth.load,
+      shared: sharedWithStaticSource,
+    });
+
+    expect(transactionSpy).toHaveBeenCalledTimes(1);
+    expect(summary).toMatchObject({
+      total: 1,
+      imported: 0,
+      skippedDuplicate: 0,
+      skippedInvalid: 0,
+      failed: 1,
+    });
+    expect(summary.items[0]).toMatchObject({ status: 'failed', reason: 'import_error' });
+
+    const uploadedKey = synth.uploadedKeys[0];
+    expect(uploadedKey).toBeDefined();
+    expect(await bucket().has(uploadedKey)).toBe(true);
+
+    const allAudio = await database.select().from(audioAssets);
+    expect(allAudio).toHaveLength(1);
+    expect(allAudio[0].state).toBe('ready');
+
+    const allArticles = await database.select().from(articles);
+    expect(allArticles).toHaveLength(1);
+    expect(allArticles[0].state).toBe('ready');
+    expect(allArticles[0].audioAssetId).toBe(allAudio[0].id);
+  });
+
+  it('deletes uploaded audio and retiring row when pending audio expired during synthesis', async () => {
+    const filePath = await writeFixture(
+      'expired-pending.md',
+      `# Expired Pending Audio\n\n${articleParagraphs('expired', 20).join('\n\n')}`,
+    );
+
+    let uploadedKey: string | undefined;
+    const synth = makeUploadingSynthesizer(async (request) => {
+      uploadedKey = request.objectKey;
+      await database
+        .update(audioAssets)
+        .set({ state: 'retiring' })
+        .where(eq(audioAssets.objectKey, request.objectKey));
+    });
+
+    const summary = await importLocalArticles({
+      inputPath: filePath,
+      feedKey: STATIC_SOURCE_KEY,
+      database,
+      storage,
+      synthesizer: synth.load,
+      shared: sharedWithStaticSource,
+    });
+
+    expect(summary).toMatchObject({ total: 1, imported: 0, failed: 1 });
+    expect(summary.items[0]).toMatchObject({ status: 'failed', reason: 'audio_state_changed' });
+    expect(uploadedKey).toBeDefined();
+    expect(await bucket().has(uploadedKey!)).toBe(false);
+    expect(await database.select().from(audioAssets)).toEqual([]);
+    expect(await database.select().from(articles)).toEqual([]);
+  });
+
   it('exempts imported articles from createAudioStorageRoom 95% eviction', async () => {
     const filePath = await writeFixture(
       'keep-me.md',

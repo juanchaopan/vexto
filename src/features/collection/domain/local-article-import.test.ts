@@ -129,6 +129,24 @@ describe('parseJsonImportText', () => {
     expect(withinWordLimits(tooLongBody.wordCount, IMPORT_LIMITS)).toBe(false);
   });
 
+  it('strips a leading UTF-8 BOM from JSON import files', () => {
+    const outcomes = parseJsonImportText(
+      `\uFEFF${JSON.stringify({ title: 'BOM Essay', body: 'Body paragraph.' })}`,
+    );
+    expect(outcomes).toEqual([
+      {
+        ok: true,
+        article: {
+          title: 'BOM Essay',
+          paragraphs: ['Body paragraph.'],
+          author: null,
+          sourceUrl: null,
+          collectedAt: null,
+        },
+      },
+    ]);
+  });
+
   it('rejects invalid JSON, empty arrays, non-object roots and non-object items', () => {
     expect(parseJsonImportText('{not valid')).toMatchObject([{ ok: false, code: 'invalid_json' }]);
     expect(parseJsonImportText('[]')).toMatchObject([{ ok: false, code: 'invalid_json' }]);
@@ -184,6 +202,8 @@ describe('parseJsonImportText', () => {
       'ftp://example.org/file',
       'https://example.org/has space',
       'https://example.org/ctrl\u0007char',
+      'https://user:pass@example.org/private',
+      'https://user@example.org/private',
       'not-a-url',
       123,
     ]) {
@@ -271,6 +291,122 @@ describe('parseTextImportFile', () => {
         title: '01-solar-wind',
         paragraphs: ['## Subheading stays in body', 'Paragraph text follows.'],
         author: null,
+        sourceUrl: null,
+        collectedAt: null,
+      },
+    });
+  });
+
+  it('strips a duplicate leading H1 heading when frontmatter specifies title', () => {
+    const withBlankLine = [
+      '---',
+      'title: Ocean Currents',
+      '---',
+      '#  ocean   currents ',
+      '',
+      'First paragraph here.',
+      '',
+      'Second paragraph here.',
+    ].join('\n');
+    expect(parseTextImportFile(withBlankLine, 'fallback')).toEqual({
+      ok: true,
+      article: {
+        title: 'Ocean Currents',
+        paragraphs: ['First paragraph here.', 'Second paragraph here.'],
+        author: null,
+        sourceUrl: null,
+        collectedAt: null,
+      },
+    });
+
+    const withSingleNewline = [
+      '---',
+      'title: Ocean Currents',
+      '---',
+      '# Ocean Currents',
+      'First paragraph right after heading.',
+    ].join('\n');
+    expect(parseTextImportFile(withSingleNewline, 'fallback')).toEqual({
+      ok: true,
+      article: {
+        title: 'Ocean Currents',
+        paragraphs: ['First paragraph right after heading.'],
+        author: null,
+        sourceUrl: null,
+        collectedAt: null,
+      },
+    });
+
+    const withDifferentHeading = [
+      '---',
+      'title: Ocean Currents',
+      '---',
+      '# Part One',
+      '',
+      'First paragraph here.',
+    ].join('\n');
+    expect(parseTextImportFile(withDifferentHeading, 'fallback')).toEqual({
+      ok: true,
+      article: {
+        title: 'Ocean Currents',
+        paragraphs: ['# Part One', 'First paragraph here.'],
+        author: null,
+        sourceUrl: null,
+        collectedAt: null,
+      },
+    });
+
+    const withoutHeading = [
+      '---',
+      'title: Ocean Currents',
+      '---',
+      '',
+      'Plain first paragraph.',
+    ].join('\n');
+    expect(parseTextImportFile(withoutHeading, 'fallback')).toEqual({
+      ok: true,
+      article: {
+        title: 'Ocean Currents',
+        paragraphs: ['Plain first paragraph.'],
+        author: null,
+        sourceUrl: null,
+        collectedAt: null,
+      },
+    });
+
+    const onlyDuplicateHeading = [
+      '---',
+      'title: Ocean Currents',
+      '---',
+      '# Ocean Currents',
+      '',
+    ].join('\n');
+    expect(parseTextImportFile(onlyDuplicateHeading, 'fallback')).toEqual({
+      ok: false,
+      code: 'invalid_body',
+    });
+  });
+
+  it('rejects unquoted YAML flow collections while allowing quoted brackets and braces', () => {
+    expect(parseTextImportFile('---\ntitle: [First, Second]\n---\nBody text.', 'fallback')).toEqual(
+      { ok: false, code: 'invalid_frontmatter' },
+    );
+
+    expect(
+      parseTextImportFile('---\ntitle: Valid\nauthor: {name: Ada}\n---\nBody text.', 'fallback'),
+    ).toEqual({ ok: false, code: 'invalid_frontmatter' });
+
+    expect(
+      parseTextImportFile(
+        '---\ntitle: "[Archive] Story"\nauthor: \'{Editorial}\'\n---\nBody text.',
+        'fallback',
+      ),
+    ).toEqual({
+      ok: true,
+      article: {
+        title: '[Archive] Story',
+        paragraphs: ['Body text.'],
+        author: '{Editorial}',
         sourceUrl: null,
         collectedAt: null,
       },

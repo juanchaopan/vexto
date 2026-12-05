@@ -263,6 +263,26 @@ describe('parseStorageTokenId', () => {
     expect(parseStorageTokenId(stdout, 'vexto-staging')).toBe('tok_write_42');
   });
 
+  it('tolerates unnamed credentials with missing or null name alongside the target credential', () => {
+    const stdout = JSON.stringify([
+      {
+        token_id: 'tok_unnamed_missing',
+        scopes: ['storage:read', 'storage:write'],
+      },
+      {
+        token_id: 'tok_unnamed_null',
+        name: null,
+        scopes: ['storage:write'],
+      },
+      {
+        token_id: 'tok_staging_99',
+        name: 'vexto-staging',
+        scopes: ['storage:read', 'storage:write'],
+      },
+    ]);
+    expect(parseStorageTokenId(stdout, 'vexto-staging')).toBe('tok_staging_99');
+  });
+
   it('fails without leaking stdout or token values on missing, ambiguous, or malformed output', () => {
     const secretMarker = 'tok_secret_value_do_not_leak';
     const cases: Array<[string, RegExp]> = [

@@ -64,7 +64,7 @@ const cliVersion = /^\d+\.\d+\.\d+$/;
 
 const credentialSummarySchema = z.object({
   token_id: z.string(),
-  name: z.string(),
+  name: z.string().nullable().optional(),
   scopes: z.array(z.string()),
 });
 

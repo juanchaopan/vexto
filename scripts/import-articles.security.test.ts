@@ -6,7 +6,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
+import { DrizzleQueryError, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { GET as readArticle } from '../src/app/api/articles/[id]/route.ts';
 import { GET as listArticles } from '../src/app/api/articles/route.ts';
@@ -99,6 +99,7 @@ describe('hostile sourceUrl inputs in local JSON and Markdown files', () => {
       'https://example.org/path with spaces',
       'https://example.org/ctrl\u0007char',
       'https://example.org/newline\ninjection',
+      'https://user:pass@example.org/embedded-creds',
     ];
 
     const subDir = await mkdtemp(path.join(workDir, 'urls-'));
@@ -135,6 +136,11 @@ describe('hostile sourceUrl inputs in local JSON and Markdown files', () => {
       `---\nsourceUrl: https://example.org/bad path\n---\n# MD Hostile ${marker} Space\n\n${paragraphs.join('\n\n')}`,
       'utf8',
     );
+    await writeFile(
+      path.join(subDir, '06-md-creds.md'),
+      `---\nsourceUrl: https://user:pass@example.org/private\n---\n# MD Hostile ${marker} Creds\n\n${paragraphs.join('\n\n')}`,
+      'utf8',
+    );
 
     let synthCalled = false;
     const summary = await importLocalArticles({
@@ -148,7 +154,7 @@ describe('hostile sourceUrl inputs in local JSON and Markdown files', () => {
       },
     });
 
-    const expectedTotal = hostileUrls.length + 4;
+    const expectedTotal = hostileUrls.length + 5;
     expect(summary).toMatchObject({
       total: expectedTotal,
       imported: 0,
@@ -180,6 +186,14 @@ describe('no secret or raw body leakage in CLI errors, credential parsers and ou
         code: '22000',
       }),
       new Error(`S3 putObject failed with secret ${s3Secret}`),
+      new DrizzleQueryError(
+        `INSERT INTO articles (body_text) VALUES ($1) -- ${dbUrl}`,
+        [rawBodyText, s3Secret],
+        Object.assign(new Error(`failed ${dbUrl}`), {
+          name: 'PostgresError',
+          code: '42703',
+        }),
+      ),
     ];
     for (const err of errors) {
       const text = describeImportError(err);

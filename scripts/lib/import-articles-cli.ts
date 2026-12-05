@@ -168,7 +168,7 @@ export function parseImportArticlesArgs(
 const SAFE_REASON_CODE = /^[a-z0-9_]+$/;
 
 function sanitizeLabel(label: string): string {
-  return label.replace(/[\r\n\0]/g, '');
+  return label.replace(/\p{Cc}/gu, '');
 }
 
 function sanitizeReason(reason: string | undefined, fallback: string): string {
@@ -223,6 +223,7 @@ export function formatImportSummary(summary: LocalArticleImportSummary): string 
 
 const SQL_STATE = /^[0-9A-Z]{5}$/;
 const ERROR_CODE = /^[A-Z][A-Z0-9_]+$/;
+const MAX_CAUSE_DEPTH = 4;
 
 function stringProperty(error: unknown, key: 'name' | 'code'): string {
   if (typeof error !== 'object' || error === null || !(key in error)) {
@@ -232,19 +233,38 @@ function stringProperty(error: unknown, key: 'name' | 'code'): string {
   return typeof candidate === 'string' ? candidate : '';
 }
 
-/**
- * Produces a safe error message for the CLI without echoing arbitrary driver/SDK messages that
- * may hold database passwords, S3 keys, or raw article body text.
- */
-export function describeImportError(error: unknown): string {
-  if (error instanceof ImportCommandError || error instanceof LocalArticleImportError) {
-    return error.message;
+function errorCauseChain(error: unknown): unknown[] {
+  const chain: unknown[] = [];
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  for (
+    let depth = 0;
+    depth <= MAX_CAUSE_DEPTH && current !== undefined && current !== null;
+    depth += 1
+  ) {
+    if (seen.has(current)) {
+      break;
+    }
+    seen.add(current);
+    chain.push(current);
+    if (typeof current !== 'object' || !('cause' in current)) {
+      break;
+    }
+    current = (current as { cause?: unknown }).cause;
   }
+  return chain;
+}
+
+function classifyError(error: unknown): string | undefined {
   const code = stringProperty(error, 'code');
   if (stringProperty(error, 'name') === 'PostgresError' && SQL_STATE.test(code)) {
-    return code === '42P01'
-      ? 'The articles table does not exist in this database; run the migrations first.'
-      : `The database rejected the import command (SQLSTATE ${code}).`;
+    if (code === '42P01') {
+      return 'The articles table does not exist in this database; run the migrations first.';
+    }
+    if (code === '42703') {
+      return 'The database schema is missing an expected column; run the migrations first.';
+    }
+    return `The database rejected the import command (SQLSTATE ${code}).`;
   }
   if (code === 'ENOENT') {
     return 'The input path does not exist.';
@@ -254,6 +274,24 @@ export function describeImportError(error: unknown): string {
   }
   if (ERROR_CODE.test(code)) {
     return `The import command could not complete (${code}).`;
+  }
+  return undefined;
+}
+
+/**
+ * Produces a safe error message for the CLI without echoing arbitrary driver/SDK messages that
+ * may hold database passwords, S3 keys, SQL parameters, or raw article body text. Walks a finite
+ * cause chain so wrapped query errors (such as DrizzleQueryError) still classify cleanly.
+ */
+export function describeImportError(error: unknown): string {
+  if (error instanceof ImportCommandError || error instanceof LocalArticleImportError) {
+    return error.message;
+  }
+  for (const candidate of errorCauseChain(error)) {
+    const described = classifyError(candidate);
+    if (described !== undefined) {
+      return described;
+    }
   }
   return 'The import command failed.';
 }

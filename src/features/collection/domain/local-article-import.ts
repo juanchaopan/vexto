@@ -95,6 +95,21 @@ function parseOptionalAuthor(raw: unknown): FieldResult<string | null> {
   return { ok: true, value: normalized || null };
 }
 
+function stripBom(text: string): string {
+  return text.startsWith('\uFEFF') ? text.slice(1) : text;
+}
+
+function normalizeHttpsUrl(raw: string): string | null {
+  if (URL_FORBIDDEN_CHARS.test(raw) || !URL.canParse(raw)) {
+    return null;
+  }
+  const parsed = new URL(raw);
+  if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password) {
+    return null;
+  }
+  return parsed.href;
+}
+
 function parseOptionalSourceUrl(raw: unknown): FieldResult<string | null> {
   if (raw === undefined || raw === null) {
     return { ok: true, value: null };
@@ -105,14 +120,8 @@ function parseOptionalSourceUrl(raw: unknown): FieldResult<string | null> {
   if (raw.trim() === '') {
     return { ok: true, value: null };
   }
-  if (URL_FORBIDDEN_CHARS.test(raw) || !URL.canParse(raw)) {
-    return fail('invalid_source_url');
-  }
-  const parsed = new URL(raw);
-  if (parsed.protocol !== 'https:' || !parsed.hostname) {
-    return fail('invalid_source_url');
-  }
-  return { ok: true, value: parsed.href };
+  const normalized = normalizeHttpsUrl(raw);
+  return normalized ? { ok: true, value: normalized } : fail('invalid_source_url');
 }
 
 function isValidCalendarDate(year: number, month: number, day: number): boolean {
@@ -256,7 +265,7 @@ function parseJsonItem(raw: unknown): ImportParseOutcome {
 export function parseJsonImportText(text: string): ImportParseOutcome[] {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(stripBom(text));
   } catch {
     return [fail('invalid_json')];
   }
@@ -332,6 +341,9 @@ function parseFrontmatterScalar(rawValue: string): FieldResult<string | null> {
   if (trimmed.startsWith("'")) {
     return parseQuotedScalar(trimmed, "'", unescapeSingleQuoted);
   }
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    return fail('invalid_frontmatter');
+  }
   return { ok: true, value: trimmed };
 }
 
@@ -380,26 +392,39 @@ function splitFrontmatter(
   return { ok: true, value: { fields: parsed.value, bodyLines: lines.slice(endIndex + 1) } };
 }
 
+function findLeadingHeading(bodyLines: readonly string[]): { index: number; title: string } | null {
+  const index = bodyLines.findIndex((line) => line.trim().length > 0);
+  if (index < 0) {
+    return null;
+  }
+  const match = H1_HEADING.exec(bodyLines[index]);
+  const title = match ? normalizeParagraph(match[1]) : '';
+  return title ? { index, title } : null;
+}
+
 function resolveTextTitleAndBody(
   fields: FrontmatterFields,
   bodyLines: readonly string[],
   fallbackTitle: string,
 ): { title: FieldResult<string>; paragraphs: FieldResult<string[]> } {
+  const leadingHeading = findLeadingHeading(bodyLines);
   let effectiveLines = bodyLines;
   let titleResult: FieldResult<string>;
 
   if (Object.hasOwn(fields, 'title')) {
     titleResult = parseRequiredTitle(fields.title);
-  } else {
-    const firstIndex = bodyLines.findIndex((line) => line.trim().length > 0);
-    const headingMatch = firstIndex >= 0 ? H1_HEADING.exec(bodyLines[firstIndex]) : null;
-    const headingTitle = headingMatch ? normalizeParagraph(headingMatch[1]) : '';
-    if (headingTitle) {
-      titleResult = { ok: true, value: headingTitle };
-      effectiveLines = bodyLines.slice(firstIndex + 1);
-    } else {
-      titleResult = parseRequiredTitle(fallbackTitle);
+    if (
+      titleResult.ok &&
+      leadingHeading &&
+      leadingHeading.title.toLowerCase() === titleResult.value.toLowerCase()
+    ) {
+      effectiveLines = bodyLines.slice(leadingHeading.index + 1);
     }
+  } else if (leadingHeading) {
+    titleResult = { ok: true, value: leadingHeading.title };
+    effectiveLines = bodyLines.slice(leadingHeading.index + 1);
+  } else {
+    titleResult = parseRequiredTitle(fallbackTitle);
   }
 
   const paragraphs = splitParagraphs(effectiveLines.join('\n'));
@@ -410,12 +435,12 @@ function resolveTextTitleAndBody(
 
 /**
  * Parses a Markdown or plain-text import file with optional top YAML frontmatter. Title comes
- * from frontmatter `title`, then an initial `# Heading` line (excluded from the body), then
- * `fallbackTitle` (typically the filename without extension).
+ * from frontmatter `title` (stripping a duplicate leading `# Heading` line when present), then
+ * an initial `# Heading` line (excluded from the body), then `fallbackTitle` (typically the
+ * filename without extension).
  */
 export function parseTextImportFile(text: string, fallbackTitle: string): ImportParseOutcome {
-  const cleaned = text.startsWith('\uFEFF') ? text.slice(1) : text;
-  const split = splitFrontmatter(cleaned.split(/\r?\n/));
+  const split = splitFrontmatter(stripBom(text).split(/\r?\n/));
   if (!split.ok) {
     return split;
   }
