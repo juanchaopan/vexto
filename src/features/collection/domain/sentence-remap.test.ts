@@ -93,6 +93,61 @@ describe('resplitBodyText', () => {
       'Could not locate split sentence',
     );
   });
+
+  it('matches the current position before scanning forward on repeated sentences with irregular spacing', () => {
+    const repeatedAbbrev = 'See Ch.  4. See Ch. 4.';
+    const abbrevSentences = resplitBodyText(repeatedAbbrev, () => ['See Ch. 4.', 'See Ch. 4.']);
+    expect(abbrevSentences.map((s) => s.text)).toEqual(['See Ch.  4.', 'See Ch. 4.']);
+    for (const sentence of abbrevSentences) {
+      expect(repeatedAbbrev.slice(sentence.bodyStart, sentence.bodyEnd)).toBe(sentence.text);
+    }
+
+    const volText = 'See Vol.  3. Next is See Vol. 3.';
+    const volSentences = resplitBodyText(volText, () => ['See Vol. 3.', 'Next is See Vol. 3.']);
+    expect(volSentences.map((s) => s.text)).toEqual(['See Vol.  3.', 'Next is See Vol. 3.']);
+    for (const sentence of volSentences) {
+      expect(volText.slice(sentence.bodyStart, sentence.bodyEnd)).toBe(sentence.text);
+    }
+
+    const enclosureText = 'Hello.)). Hello. )).';
+    const enclosureSentences = resplitBodyText(enclosureText, () => ['Hello. )).', 'Hello. )).']);
+    expect(enclosureSentences.map((s) => s.text)).toEqual(['Hello.)).', 'Hello. )).']);
+    for (const sentence of enclosureSentences) {
+      expect(enclosureText.slice(sentence.bodyStart, sentence.bodyEnd)).toBe(sentence.text);
+    }
+  });
+
+  it('merges adjacent splits not separated by a single space so paragraph reconstruction stays exact', () => {
+    const noSpace = 'First sentence.Second sentence.';
+    const noSpaceSentences = resplitBodyText(noSpace, () => [
+      'First sentence.',
+      'Second sentence.',
+    ]);
+    expect(noSpaceSentences).toEqual([
+      {
+        text: 'First sentence.Second sentence.',
+        paragraphIndex: 0,
+        bodyStart: 0,
+        bodyEnd: noSpace.length,
+      },
+    ]);
+
+    const doubleSpace = 'First sentence.  Second sentence. Third sentence.';
+    const doubleSpaceSentences = resplitBodyText(doubleSpace, () => [
+      'First sentence.',
+      'Second sentence.',
+      'Third sentence.',
+    ]);
+    expect(doubleSpaceSentences.map((s) => s.text)).toEqual([
+      'First sentence.  Second sentence.',
+      'Third sentence.',
+    ]);
+    for (let i = 1; i < doubleSpaceSentences.length; i += 1) {
+      expect(
+        doubleSpace.slice(doubleSpaceSentences[i - 1].bodyEnd, doubleSpaceSentences[i].bodyStart),
+      ).toBe(' ');
+    }
+  });
 });
 
 describe('remapArticleSentences', () => {

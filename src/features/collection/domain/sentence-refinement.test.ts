@@ -9,11 +9,15 @@ describe('refineParagraphSentences', () => {
       ).toEqual(['First sentence.', 'Second sentence.']);
     });
 
-    it('merges stray punctuation fragments without letters or digits onto the previous sentence', () => {
+    it('merges stray punctuation fragments without letters or digits onto an adjacent sentence', () => {
       expect(refineParagraphSentences(['It ended.', '—'])).toEqual(['It ended. —']);
       expect(refineParagraphSentences(['Wait now.', '...', 'Then move on.'])).toEqual([
         'Wait now. ...',
         'Then move on.',
+      ]);
+      expect(refineParagraphSentences(['...', 'First sentence.', 'Second sentence.'])).toEqual([
+        '... First sentence.',
+        'Second sentence.',
       ]);
     });
 
@@ -40,6 +44,30 @@ describe('refineParagraphSentences', () => {
       expect(
         refineParagraphSentences(["It's ready and scientists' notes agree.", "Don't delay."]),
       ).toEqual(["It's ready and scientists' notes agree.", "Don't delay."]);
+    });
+
+    it('treats digit-preceded straight double quotes as prime marks while closing real quotes', () => {
+      expect(
+        refineParagraphSentences([
+          'The monitor is 27" wide.',
+          'It uses OLED panels.',
+          'Colors stay accurate.',
+        ]),
+      ).toEqual(['The monitor is 27" wide.', 'It uses OLED panels.', 'Colors stay accurate.']);
+
+      expect(
+        refineParagraphSentences(['Coordinates 37°46\'30" N were logged.', 'The drone flew east.']),
+      ).toEqual(['Coordinates 37°46\'30" N were logged.', 'The drone flew east.']);
+
+      expect(refineParagraphSentences(['She said "Wait.', 'Stop!"', 'Then she left.'])).toEqual([
+        'She said "Wait. Stop!"',
+        'Then she left.',
+      ]);
+
+      expect(refineParagraphSentences(['She said "42" and left.', 'Next sentence.'])).toEqual([
+        'She said "42" and left.',
+        'Next sentence.',
+      ]);
     });
 
     it('merges leading closing enclosures and broken citation tails', () => {
@@ -116,6 +144,18 @@ describe('refineParagraphSentences', () => {
 
       expect(longSentence.length).toBeGreaterThan(500);
       expect(refineParagraphSentences([longSentence])).toEqual([longSentence]);
+    });
+
+    it('merges large pathological fragment runs in linear time', () => {
+      const unclosed = ['(', ...Array.from({ length: 5000 }, () => 'Hi.')];
+      const closing = ['Hi.', ...Array.from({ length: 5000 }, () => ') Hi.')];
+      const initials = Array.from({ length: 5000 }, () => 'A.');
+
+      const started = performance.now();
+      expect(refineParagraphSentences(unclosed)).toHaveLength(1);
+      expect(refineParagraphSentences(closing)).toHaveLength(1);
+      expect(refineParagraphSentences(initials)).toHaveLength(1);
+      expect(performance.now() - started).toBeLessThan(200);
     });
   });
 
@@ -237,6 +277,24 @@ describe('refineParagraphSentences', () => {
           'Smith et al. (2020) found a clear signal; Jones et al. (2021) confirmed it.',
         ]),
       ).toEqual(['Smith et al. (2020) found a clear signal;', 'Jones et al. (2021) confirmed it.']);
+    });
+
+    it('splits top-level semicolons after inch marks', () => {
+      expect(
+        refineParagraphSentences(['The screen measures 6" across; the battery lasts all day.']),
+      ).toEqual(['The screen measures 6" across;', 'the battery lasts all day.']);
+    });
+
+    it('handles adversarial long punctuation and parenthesis runs in linear time', () => {
+      const longDots = `One two three${'.'.repeat(20_000)}; four five six.`;
+      const longCommas = `One two three ${','.repeat(20_000)} 2020; four five six.`;
+      const longParens = `One two three ${'('.repeat(20_000)} 2020${')'.repeat(20_000)}; four five six.`;
+
+      const started = performance.now();
+      expect(refineParagraphSentences([longDots])).toHaveLength(2);
+      expect(refineParagraphSentences([longCommas])).toHaveLength(2);
+      expect(refineParagraphSentences([longParens])).toHaveLength(2);
+      expect(performance.now() - started).toBeLessThan(100);
     });
   });
 });

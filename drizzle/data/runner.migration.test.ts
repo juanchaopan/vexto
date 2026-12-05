@@ -6,19 +6,27 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testconta
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POSTGRES_IMAGE } from '../../scripts/lib/test-services.ts';
-import { fileChecksum, runDataMigrations, type DataMigration } from './runner.ts';
+import {
+  failedMigrationId,
+  fileChecksum,
+  runDataMigrations,
+  type DataMigration,
+} from './runner.ts';
 
 let container: StartedPostgreSqlContainer;
 let sql: postgres.Sql;
 
 beforeAll(async () => {
   container = await new PostgreSqlContainer(POSTGRES_IMAGE).withDatabase('vexto').start();
-  sql = postgres(container.getConnectionUri(), { max: 2, onnotice: () => {} });
+  sql = postgres(container.getConnectionUri(), { max: 4, onnotice: () => {} });
 }, 180_000);
 
 afterAll(async () => {
-  await sql?.end();
-  await container?.stop();
+  try {
+    await sql?.end({ timeout: 5 });
+  } finally {
+    await container?.stop();
+  }
 });
 
 beforeEach(async () => {
@@ -134,8 +142,9 @@ describe('runDataMigrations', () => {
     await sql`create table public.runner_test_items (id text primary key)`;
     const afterRun = vi.fn(async () => {});
 
-    await expect(
-      runDataMigrations(sql, [
+    let caught: unknown;
+    try {
+      await runDataMigrations(sql, [
         {
           id: '0001_ok',
           checksum: 'sum-1',
@@ -156,8 +165,14 @@ describe('runDataMigrations', () => {
           checksum: 'sum-3',
           run: afterRun,
         },
-      ]),
-    ).rejects.toThrow('migration failure');
+      ]);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe('migration failure');
+    expect(failedMigrationId(caught)).toBe('0002_fail');
 
     expect(afterRun).not.toHaveBeenCalled();
 
@@ -168,6 +183,26 @@ describe('runDataMigrations', () => {
       select id from drizzle.__vexto_data_migrations order by id asc
     `;
     expect(recorded).toEqual([{ id: '0001_ok' }]);
+  });
+
+  it('serializes concurrent initial runs without duplicate-table errors and applies each migration once', async () => {
+    const runFn = vi.fn(async () => {});
+    const migrations: DataMigration[] = [
+      { id: '0001_concurrent', checksum: 'sum-concurrent', run: runFn },
+    ];
+
+    const [first, second] = await Promise.all([
+      runDataMigrations(sql, migrations),
+      runDataMigrations(sql, migrations),
+    ]);
+
+    expect([...first, ...second]).toEqual(['0001_concurrent']);
+    expect(runFn).toHaveBeenCalledTimes(1);
+
+    const recorded = await sql<{ id: string }[]>`
+      select id from drizzle.__vexto_data_migrations order by id asc
+    `;
+    expect(recorded).toEqual([{ id: '0001_concurrent' }]);
   });
 });
 

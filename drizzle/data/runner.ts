@@ -19,6 +19,16 @@ export class DataMigrationError extends Error {
   }
 }
 
+// Fixed 32-bit advisory lock key serializing concurrent creation of the tracking schema and table.
+const DATA_MIGRATIONS_INIT_LOCK = 748_291_002;
+
+const failedMigrationIds = new WeakMap<object, string>();
+
+/** Returns the data migration id that threw `error`, when the failure occurred inside a migration. */
+export function failedMigrationId(error: unknown): string | undefined {
+  return typeof error === 'object' && error !== null ? failedMigrationIds.get(error) : undefined;
+}
+
 type RecordedMigration = {
   id: string;
   checksum: string;
@@ -55,14 +65,17 @@ function validateMigrations(migrations: readonly DataMigration[]): Map<string, D
 }
 
 async function ensureTrackingTable(sql: postgres.Sql): Promise<void> {
-  await sql`create schema if not exists drizzle`;
-  await sql`
-    create table if not exists drizzle.__vexto_data_migrations (
-      id text primary key,
-      checksum text not null,
-      applied_at timestamptz not null default now()
-    )
-  `;
+  await sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(${DATA_MIGRATIONS_INIT_LOCK})`;
+    await tx`create schema if not exists drizzle`;
+    await tx`
+      create table if not exists drizzle.__vexto_data_migrations (
+        id text primary key,
+        checksum text not null,
+        applied_at timestamptz not null default now()
+      )
+    `;
+  });
 }
 
 async function verifyRecordedMigrations(
@@ -103,7 +116,14 @@ async function applyMigration(
     if (applied.has(migration.id)) {
       return false;
     }
-    await migration.run(tx);
+    try {
+      await migration.run(tx);
+    } catch (error) {
+      if (!(error instanceof DataMigrationError) && typeof error === 'object' && error !== null) {
+        failedMigrationIds.set(error, migration.id);
+      }
+      throw error;
+    }
     await tx`
       insert into drizzle.__vexto_data_migrations (id, checksum)
       values (${migration.id}, ${migration.checksum})

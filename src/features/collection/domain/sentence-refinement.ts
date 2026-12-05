@@ -7,6 +7,8 @@ import { countWords } from './article-body.ts';
 
 const HAS_CONTENT = /[\p{L}\p{N}]/u;
 const MIN_CLAUSE_WORDS = 3;
+const ABBREV_TAIL_WINDOW = 32;
+const ASCII_DIGIT = /[0-9]/;
 
 // Titles and reference labels that always introduce a following name, number or example.
 const CONTINUATION_ABBREV = /(?:^|[\s(["“])(?:dr|mr|mrs|ms|prof|p|pp|e\.g|i\.e|fig|vol|ch|vs)\.$/i;
@@ -17,6 +19,7 @@ const NUMBER_CONTINUATION_START = /^[\d\p{Ll})\]]/u;
 const CONTEXT_ABBREV = /(?:^|[\s(["“])(?:u\.s|u\.k|etc|et\s+al|st|jr|sr)\.$/i;
 const SINGLE_INITIAL = /(?:^|[\s(["“])\p{Lu}\.$/u;
 const ONLY_INITIALS = /^[\s(["“]*\p{Lu}\.(?:\s+\p{Lu}\.)*$/u;
+const CONTINUATION_INITIALS = /^\p{Lu}\.(?:\s+\p{Lu}\.)*$/u;
 const INITIAL_START = /^\p{Lu}\.(?:\s|$)/u;
 const CONTINUATION_START = /^[\p{Ll}\d,;)\]}”]/u;
 
@@ -38,10 +41,29 @@ type EnclosureState = {
   brackets: number;
   curlyQuotes: number;
   straightQuotes: number;
+  prevChar: string;
+};
+
+type SentenceBuffer = {
+  parts: string[];
+  enclosure: EnclosureState;
+  hasContent: boolean;
+  onlyInitials: boolean;
+  tail: string;
 };
 
 function createEnclosureState(): EnclosureState {
-  return { parens: 0, brackets: 0, curlyQuotes: 0, straightQuotes: 0 };
+  return { parens: 0, brackets: 0, curlyQuotes: 0, straightQuotes: 0, prevChar: '' };
+}
+
+/**
+ * Toggles straight quote parity unless `"` immediately follows a digit while outside quotes, where
+ * it acts as an inch or arcsecond prime mark (e.g. `27"`, `37°46'30"`).
+ */
+function advanceStraightQuote(state: EnclosureState): void {
+  if (state.straightQuotes % 2 === 1 || !ASCII_DIGIT.test(state.prevChar)) {
+    state.straightQuotes += 1;
+  }
 }
 
 /** Tracks paired enclosures; single quotes are ignored so English contractions stay neutral. */
@@ -66,8 +88,15 @@ function advanceEnclosure(state: EnclosureState, ch: string): void {
       state.curlyQuotes = Math.max(0, state.curlyQuotes - 1);
       break;
     case '"':
-      state.straightQuotes += 1;
+      advanceStraightQuote(state);
       break;
+  }
+  state.prevChar = ch;
+}
+
+function advanceEnclosureText(state: EnclosureState, text: string): void {
+  for (const ch of text) {
+    advanceEnclosure(state, ch);
   }
 }
 
@@ -80,15 +109,47 @@ function isBalanced(state: EnclosureState): boolean {
   );
 }
 
-function hasUnclosedEnclosure(text: string): boolean {
-  const state = createEnclosureState();
-  for (const ch of text) {
-    advanceEnclosure(state, ch);
+/**
+ * Maintains a bounded suffix of the accumulated sentence for trailing abbreviation checks.
+ * Truncated tails are prefixed with a letter so `^` anchors cannot match mid-word.
+ */
+function boundedTail(prevTail: string, piece: string): string {
+  if (piece.length >= ABBREV_TAIL_WINDOW) {
+    if (!prevTail && piece.length === ABBREV_TAIL_WINDOW) {
+      return piece;
+    }
+    return `x${piece.slice(-(ABBREV_TAIL_WINDOW - 1))}`;
   }
-  return !isBalanced(state);
+  const combined = prevTail ? `${prevTail} ${piece}` : piece;
+  if (combined.length <= ABBREV_TAIL_WINDOW) {
+    return combined;
+  }
+  return `x${combined.slice(-(ABBREV_TAIL_WINDOW - 1))}`;
 }
 
-function endsWithAbbreviationContinuation(previous: string, next: string): boolean {
+function createSentenceBuffer(piece: string): SentenceBuffer {
+  const enclosure = createEnclosureState();
+  advanceEnclosureText(enclosure, piece);
+  return {
+    parts: [piece],
+    enclosure,
+    hasContent: HAS_CONTENT.test(piece),
+    onlyInitials: ONLY_INITIALS.test(piece),
+    tail: boundedTail('', piece),
+  };
+}
+
+function appendToSentenceBuffer(buffer: SentenceBuffer, piece: string): void {
+  buffer.parts.push(piece);
+  advanceEnclosure(buffer.enclosure, ' ');
+  advanceEnclosureText(buffer.enclosure, piece);
+  buffer.hasContent = buffer.hasContent || HAS_CONTENT.test(piece);
+  buffer.onlyInitials = buffer.onlyInitials && CONTINUATION_INITIALS.test(piece);
+  buffer.tail = boundedTail(buffer.tail, piece);
+}
+
+function endsWithAbbreviationContinuation(current: SentenceBuffer, next: string): boolean {
+  const previous = current.tail;
   if (CONTINUATION_ABBREV.test(previous)) {
     return true;
   }
@@ -99,35 +160,40 @@ function endsWithAbbreviationContinuation(previous: string, next: string): boole
     return CONTINUATION_START.test(next);
   }
   if (SINGLE_INITIAL.test(previous)) {
-    return (
-      ONLY_INITIALS.test(previous) || CONTINUATION_START.test(next) || INITIAL_START.test(next)
-    );
+    return current.onlyInitials || CONTINUATION_START.test(next) || INITIAL_START.test(next);
   }
   return false;
 }
 
-function shouldMergeFragment(previous: string, next: string): boolean {
-  if (!HAS_CONTENT.test(next) || hasUnclosedEnclosure(previous)) {
+function shouldMergeFragment(current: SentenceBuffer, next: string): boolean {
+  if (!current.hasContent || !HAS_CONTENT.test(next) || !isBalanced(current.enclosure)) {
     return true;
   }
   if (CLOSING_ENCLOSURE_START.test(next) || CITATION_TAIL.test(next)) {
     return true;
   }
-  return endsWithAbbreviationContinuation(previous, next);
+  return endsWithAbbreviationContinuation(current, next);
 }
 
 function mergeBrokenFragments(rawSegments: readonly string[]): string[] {
   const merged: string[] = [];
+  let current: SentenceBuffer | null = null;
   for (const raw of rawSegments) {
     const piece = raw.trim();
     if (!piece) {
       continue;
     }
-    if (merged.length > 0 && shouldMergeFragment(merged[merged.length - 1], piece)) {
-      merged[merged.length - 1] = `${merged[merged.length - 1]} ${piece}`;
+    if (!current) {
+      current = createSentenceBuffer(piece);
+    } else if (shouldMergeFragment(current, piece)) {
+      appendToSentenceBuffer(current, piece);
     } else {
-      merged.push(piece);
+      merged.push(current.parts.join(' '));
+      current = createSentenceBuffer(piece);
     }
+  }
+  if (current) {
+    merged.push(current.parts.join(' '));
   }
   return merged;
 }
@@ -176,12 +242,21 @@ function isAuthorList(text: string): boolean {
   return hasAuthorWord;
 }
 
+/** Strips trailing characters in `chars` (and optionally whitespace) in linear time. */
+function trimTrailing(text: string, chars: string, includeWhitespace = false): string {
+  let end = text.length;
+  while (end > 0) {
+    const ch = text[end - 1];
+    if (!chars.includes(ch) && (!includeWhitespace || !/\s/.test(ch))) {
+      break;
+    }
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
 function isCitationSegment(segment: string): boolean {
-  const cleaned = segment
-    .trim()
-    .replace(/[;.,]+$/, '')
-    .trim()
-    .replace(CITATION_CUE, '');
+  const cleaned = trimTrailing(segment.trim(), ';.,').trim().replace(CITATION_CUE, '');
   if (!cleaned || isLocatorOnly(cleaned)) {
     return true;
   }
@@ -189,10 +264,7 @@ function isCitationSegment(segment: string): boolean {
   if (!match) {
     return false;
   }
-  const before = cleaned
-    .slice(0, match.index)
-    .replace(/[\s,(]+$/, '')
-    .trim();
+  const before = trimTrailing(cleaned.slice(0, match.index), ',(', true).trim();
   const after = cleaned
     .slice(match.index + match[0].length)
     .replace(/^[\s),:]+/, '')

@@ -10,7 +10,7 @@ import {
   type ArticleSentenceState,
   type ExistingArticleSentence,
 } from '../../src/features/collection/index.ts';
-import { fileChecksum, type DataMigration } from './runner.ts';
+import { DataMigrationError, fileChecksum, type DataMigration } from './runner.ts';
 
 type ArticleRow = {
   id: string;
@@ -78,12 +78,26 @@ async function insertSentenceBatches(
 }
 
 async function resplitStoredArticleSentences(tx: postgres.TransactionSql): Promise<void> {
+  // Lock the collection job lease row for the duration of the migration so no collection run can
+  // start concurrently, and abort if a collection run currently holds an active lease.
+  const [collectLease] = await tx<{ holder: string | null; active: boolean }[]>`
+    select holder, expires_at > now() as active
+    from job_leases
+    where name = 'collect'
+    for update
+  `;
+  if (collectLease?.active) {
+    throw new DataMigrationError(
+      'Cannot run 0003_resplit_article_sentences while the collect job holds its lease; retry after it finishes.',
+    );
+  }
+
   const articles = await tx<ArticleRow[]>`
     select a.id, a.state, a.body_text, aa.duration_ms
     from articles a
     left join audio_assets aa on aa.id = a.audio_asset_id
     order by a.id asc
-    for update of a
+    for no key update of a
   `;
   if (articles.length === 0) {
     return;

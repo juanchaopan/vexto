@@ -6,6 +6,7 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrateTestDatabase, POSTGRES_IMAGE } from '../../scripts/lib/test-services.ts';
 import { resplitArticleSentencesMigration } from './0003_resplit_article_sentences.ts';
+import { DataMigrationError, runDataMigrations } from './runner.ts';
 
 let container: StartedPostgreSqlContainer;
 let sql: postgres.Sql;
@@ -18,9 +19,20 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await sql?.end();
-  await container?.stop();
+  try {
+    await sql?.end({ timeout: 5 });
+  } finally {
+    await container?.stop();
+  }
 });
+
+async function resetToSqlMigrations(): Promise<void> {
+  await sql`drop schema if exists drizzle cascade`;
+  await sql`drop schema if exists public cascade`;
+  await sql`create schema public`;
+  const drizzleDir = path.resolve(import.meta.dirname, '..');
+  await migrate(drizzle(sql), { migrationsFolder: drizzleDir });
+}
 
 type SeedSentence = {
   paragraphIndex: number;
@@ -137,8 +149,7 @@ function summarizeSentences(rows: readonly MigratedSentenceRow[]) {
 describe('data migration 0003_resplit_article_sentences', () => {
   it('re-splits stored articles across all states, remaps timings, preserves body and lookups, and is idempotent', async () => {
     // Apply only the SQL migrations first so we can seed pre-migration data in the previous format.
-    const drizzleDir = path.resolve(import.meta.dirname, '..');
-    await migrate(drizzle(sql), { migrationsFolder: drizzleDir });
+    await resetToSqlMigrations();
 
     // 1. Ready article with broken fragments from old Intl.Segmenter (U.S., Dr., (p. 42).).
     const brokenBody =
@@ -424,5 +435,65 @@ describe('data migration 0003_resplit_article_sentences', () => {
       select * from article_sentences order by article_id asc, sentence_index asc
     `;
     expect(afterSecondRun).toEqual(beforeSecondRun);
+  }, 30_000);
+
+  it('aborts cleanly while collect holds an active lease and succeeds once the lease expires', async () => {
+    await resetToSqlMigrations();
+
+    const bodyText = 'The U.S. agency tested optics.';
+    const article = await seedArticle({
+      key: 'active-lease',
+      state: 'ready',
+      bodyText,
+      audioDurationMs: 3000,
+      sentences: [
+        { paragraphIndex: 0, text: 'The U.S.', startMs: 0, endMs: 900 },
+        { paragraphIndex: 0, text: 'agency tested optics.', startMs: 1200, endMs: 2800 },
+      ],
+    });
+
+    await sql`
+      update job_leases
+      set holder = gen_random_uuid(), expires_at = now() + interval '10 minutes'
+      where name = 'collect'
+    `;
+
+    await expect(runDataMigrations(sql, [resplitArticleSentencesMigration])).rejects.toThrow(
+      DataMigrationError,
+    );
+
+    const untouchedRows = await fetchSentences(article.id);
+    expect(summarizeSentences(untouchedRows)).toEqual([
+      { index: 0, paragraph: 0, text: 'The U.S.', start: 0, end: 900 },
+      { index: 1, paragraph: 0, text: 'agency tested optics.', start: 1200, end: 2800 },
+    ]);
+    const recordedWhileActive = await sql<{ id: string }[]>`
+      select id from drizzle.__vexto_data_migrations
+    `;
+    expect(recordedWhileActive).toEqual([]);
+
+    await sql`
+      update job_leases
+      set expires_at = now() - interval '1 second'
+      where name = 'collect'
+    `;
+
+    expect(await runDataMigrations(sql, [resplitArticleSentencesMigration])).toEqual([
+      resplitArticleSentencesMigration.id,
+    ]);
+
+    const migratedRows = await fetchSentences(article.id);
+    expect(summarizeSentences(migratedRows)).toEqual([
+      { index: 0, paragraph: 0, text: bodyText, start: 0, end: 2800 },
+    ]);
+    const recordedAfterExpiry = await sql<{ id: string; checksum: string }[]>`
+      select id, checksum from drizzle.__vexto_data_migrations
+    `;
+    expect(recordedAfterExpiry).toEqual([
+      {
+        id: resplitArticleSentencesMigration.id,
+        checksum: resplitArticleSentencesMigration.checksum,
+      },
+    ]);
   }, 30_000);
 });

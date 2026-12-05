@@ -53,10 +53,35 @@ function matchTokensAt(
   return pos;
 }
 
+function skipWhitespace(bodyText: string, start: number, paraEnd: number): number {
+  let pos = start;
+  while (pos < paraEnd && /\s/.test(bodyText[pos])) {
+    pos += 1;
+  }
+  return pos;
+}
+
+function findTokensForward(
+  bodyText: string,
+  tokens: readonly string[],
+  from: number,
+  paraEnd: number,
+): { bodyStart: number; bodyEnd: number } | null {
+  let candidate = bodyText.indexOf(tokens[0], from);
+  while (candidate !== -1 && candidate < paraEnd) {
+    const end = matchTokensAt(bodyText, tokens, candidate, paraEnd);
+    if (end !== -1) {
+      return { bodyStart: candidate, bodyEnd: end };
+    }
+    candidate = bodyText.indexOf(tokens[0], candidate + 1);
+  }
+  return null;
+}
+
 /**
- * Locates a split sentence inside [searchCursor, paraEnd) of bodyText. Falls back to matching its
- * non-whitespace tokens across arbitrary whitespace so legacy paragraphs with non-canonical spacing
- * still preserve the exact bodyText.slice(bodyStart, bodyEnd) === text invariant.
+ * Locates a split sentence inside [searchCursor, paraEnd) of bodyText. Prefers an exact or
+ * token-wise match at the current non-whitespace position before scanning forward, so repeated
+ * sentences with non-canonical spacing cannot skip over the earlier occurrence.
  */
 function locateSentenceInParagraph(
   bodyText: string,
@@ -64,18 +89,22 @@ function locateSentenceInParagraph(
   searchCursor: number,
   paraEnd: number,
 ): { bodyStart: number; bodyEnd: number } {
-  const exactIndex = bodyText.indexOf(segment, searchCursor);
+  const pos = skipWhitespace(bodyText, searchCursor, paraEnd);
+  if (pos + segment.length <= paraEnd && bodyText.startsWith(segment, pos)) {
+    return { bodyStart: pos, bodyEnd: pos + segment.length };
+  }
+  const tokens = segment.split(/\s+/).filter(Boolean);
+  const tokenEnd = matchTokensAt(bodyText, tokens, pos, paraEnd);
+  if (tokenEnd !== -1) {
+    return { bodyStart: pos, bodyEnd: tokenEnd };
+  }
+  const exactIndex = bodyText.indexOf(segment, pos);
   if (exactIndex !== -1 && exactIndex + segment.length <= paraEnd) {
     return { bodyStart: exactIndex, bodyEnd: exactIndex + segment.length };
   }
-  const tokens = segment.split(/\s+/).filter(Boolean);
-  let candidate = bodyText.indexOf(tokens[0], searchCursor);
-  while (candidate !== -1 && candidate < paraEnd) {
-    const end = matchTokensAt(bodyText, tokens, candidate, paraEnd);
-    if (end !== -1) {
-      return { bodyStart: candidate, bodyEnd: end };
-    }
-    candidate = bodyText.indexOf(tokens[0], candidate + 1);
+  const match = findTokensForward(bodyText, tokens, pos, paraEnd);
+  if (match) {
+    return match;
   }
   throw new Error('Could not locate split sentence within article body text.');
 }
@@ -103,12 +132,20 @@ function resplitParagraph(
       searchCursor,
       paraEnd,
     );
-    sentences.push({
-      text: bodyText.slice(bodyStart, bodyEnd),
-      paragraphIndex,
-      bodyStart,
-      bodyEnd,
-    });
+    const previous = sentences[sentences.length - 1];
+    // Adjacent sentences within a paragraph must be separated by a single space in bodyText so
+    // reading and lookup context reconstruction stays identical to bodyText.
+    if (previous && bodyText.slice(previous.bodyEnd, bodyStart) !== ' ') {
+      previous.bodyEnd = bodyEnd;
+      previous.text = bodyText.slice(previous.bodyStart, bodyEnd);
+    } else {
+      sentences.push({
+        text: bodyText.slice(bodyStart, bodyEnd),
+        paragraphIndex,
+        bodyStart,
+        bodyEnd,
+      });
+    }
     searchCursor = bodyEnd;
   }
   return sentences;

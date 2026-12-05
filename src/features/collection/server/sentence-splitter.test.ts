@@ -100,8 +100,36 @@ describe('splitEnglishSentences', () => {
     expect(splitEnglishSentences(citations)).toEqual([citations]);
   });
 
-  it('keeps stray punctuation attached to its preceding sentence', () => {
+  it('keeps stray punctuation attached to an adjacent sentence', () => {
     expect(splitEnglishSentences('It ended. —')).toEqual(['It ended. —']);
+    expect(splitEnglishSentences('... First sentence. Second sentence.')).toEqual([
+      '... First sentence.',
+      'Second sentence.',
+    ]);
+  });
+
+  it('handles inch and arcsecond prime marks without swallowing following sentences or semicolons', () => {
+    expect(
+      splitEnglishSentences('The monitor is 27" wide. It uses OLED panels. Colors stay accurate.'),
+    ).toEqual(['The monitor is 27" wide.', 'It uses OLED panels.', 'Colors stay accurate.']);
+
+    expect(
+      splitEnglishSentences('Coordinates 37°46\'30" N were logged. The drone flew east.'),
+    ).toEqual(['Coordinates 37°46\'30" N were logged.', 'The drone flew east.']);
+
+    expect(
+      splitEnglishSentences('The screen measures 6" across; the battery lasts all day.'),
+    ).toEqual(['The screen measures 6" across;', 'the battery lasts all day.']);
+
+    expect(splitEnglishSentences('She said "Wait. Stop!" Then she left.')).toEqual([
+      'She said "Wait. Stop!"',
+      'Then she left.',
+    ]);
+
+    expect(splitEnglishSentences('She said "42" and left. Next sentence.')).toEqual([
+      'She said "42" and left.',
+      'Next sentence.',
+    ]);
   });
 });
 
