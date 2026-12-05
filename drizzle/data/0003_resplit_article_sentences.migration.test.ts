@@ -124,6 +124,16 @@ async function fetchSentences(articleId: string): Promise<MigratedSentenceRow[]>
   `;
 }
 
+function summarizeSentences(rows: readonly MigratedSentenceRow[]) {
+  return rows.map((row) => ({
+    index: row.sentence_index,
+    paragraph: row.paragraph_index,
+    text: row.text,
+    start: row.start_ms,
+    end: row.end_ms,
+  }));
+}
+
 describe('data migration 0003_resplit_article_sentences', () => {
   it('re-splits stored articles across all states, remaps timings, preserves body and lookups, and is idempotent', async () => {
     // Apply only the SQL migrations first so we can seed pre-migration data in the previous format.
@@ -312,15 +322,7 @@ describe('data migration 0003_resplit_article_sentences', () => {
 
     // Case 1: Broken fragments merged with [firstOld.start_ms, lastOld.end_ms].
     const brokenRows = await fetchSentences(brokenArticle.id);
-    expect(
-      brokenRows.map((r) => ({
-        index: r.sentence_index,
-        paragraph: r.paragraph_index,
-        text: r.text,
-        start: r.start_ms,
-        end: r.end_ms,
-      })),
-    ).toEqual([
+    expect(summarizeSentences(brokenRows)).toEqual([
       {
         index: 0,
         paragraph: 0,
@@ -342,15 +344,7 @@ describe('data migration 0003_resplit_article_sentences', () => {
       (4000 * clause1.length) / (clause1.length + clause2.length),
     );
     const semicolonRows = await fetchSentences(semicolonArticle.id);
-    expect(
-      semicolonRows.map((r) => ({
-        index: r.sentence_index,
-        paragraph: r.paragraph_index,
-        text: r.text,
-        start: r.start_ms,
-        end: r.end_ms,
-      })),
-    ).toEqual([
+    expect(summarizeSentences(semicolonRows)).toEqual([
       { index: 0, paragraph: 0, text: clause1, start: 0, end: expectedSemicolonCut },
       { index: 1, paragraph: 0, text: clause2, start: expectedSemicolonCut, end: 4000 },
       { index: 2, paragraph: 1, text: listSentence, start: 4300, end: 10200 },
@@ -363,15 +357,7 @@ describe('data migration 0003_resplit_article_sentences', () => {
     const expectedCompoundCut =
       800 + Math.round(((4800 - 800) * overlapLen0) / (overlapLen0 + overlapLen1));
     const compoundRows = await fetchSentences(compoundArticle.id);
-    expect(
-      compoundRows.map((r) => ({
-        index: r.sentence_index,
-        paragraph: r.paragraph_index,
-        text: r.text,
-        start: r.start_ms,
-        end: r.end_ms,
-      })),
-    ).toEqual([
+    expect(summarizeSentences(compoundRows)).toEqual([
       {
         index: 0,
         paragraph: 0,
@@ -391,15 +377,7 @@ describe('data migration 0003_resplit_article_sentences', () => {
 
     // Case 4: Clean multi-paragraph + emoji + special characters keeps exact timings.
     const cleanRows = await fetchSentences(cleanArticle.id);
-    expect(
-      cleanRows.map((r) => ({
-        index: r.sentence_index,
-        paragraph: r.paragraph_index,
-        text: r.text,
-        start: r.start_ms,
-        end: r.end_ms,
-      })),
-    ).toEqual([
+    expect(summarizeSentences(cleanRows)).toEqual([
       { index: 0, paragraph: 0, text: cleanPara0Sent0, start: 0, end: 3200 },
       { index: 1, paragraph: 0, text: cleanPara0Sent1, start: 3500, end: 6100 },
       { index: 2, paragraph: 1, text: cleanPara1Sent0, start: 6400, end: 8200 },

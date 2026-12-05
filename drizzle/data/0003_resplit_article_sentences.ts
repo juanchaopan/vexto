@@ -30,6 +30,8 @@ type SentenceRow = {
   end_ms: number | null;
 };
 
+const INSERT_BATCH_SIZE = 2000;
+
 function groupSentencesByArticle(
   rows: readonly SentenceRow[],
 ): Map<string, ExistingArticleSentence[]> {
@@ -51,6 +53,28 @@ function groupSentencesByArticle(
     });
   }
   return byArticle;
+}
+
+async function insertSentenceBatches(
+  tx: postgres.TransactionSql,
+  rows: readonly SentenceRow[],
+): Promise<void> {
+  for (let offset = 0; offset < rows.length; offset += INSERT_BATCH_SIZE) {
+    const batch = rows.slice(offset, offset + INSERT_BATCH_SIZE);
+    await tx`
+      insert into article_sentences ${tx(
+        batch,
+        'article_id',
+        'sentence_index',
+        'paragraph_index',
+        'text',
+        'body_start',
+        'body_end',
+        'start_ms',
+        'end_ms',
+      )}
+    `;
+  }
 }
 
 async function resplitStoredArticleSentences(tx: postgres.TransactionSql): Promise<void> {
@@ -81,6 +105,8 @@ async function resplitStoredArticleSentences(tx: postgres.TransactionSql): Promi
     order by article_id asc, sentence_index asc
   `;
   const sentencesByArticle = groupSentencesByArticle(sentenceRows);
+  const changedArticleIds: string[] = [];
+  const rowsToInsert: SentenceRow[] = [];
 
   for (const article of articles) {
     const existingSentences = sentencesByArticle.get(article.id) ?? [];
@@ -95,35 +121,27 @@ async function resplitStoredArticleSentences(tx: postgres.TransactionSql): Promi
       continue;
     }
 
-    await tx`delete from article_sentences where article_id = ${article.id}`;
-    if (remapped.length === 0) {
-      continue;
+    changedArticleIds.push(article.id);
+    for (const sentence of remapped) {
+      rowsToInsert.push({
+        article_id: article.id,
+        sentence_index: sentence.sentenceIndex,
+        paragraph_index: sentence.paragraphIndex,
+        text: sentence.text,
+        body_start: sentence.bodyStart,
+        body_end: sentence.bodyEnd,
+        start_ms: sentence.startMs,
+        end_ms: sentence.endMs,
+      });
     }
-
-    const rows = remapped.map((sentence) => ({
-      article_id: article.id,
-      sentence_index: sentence.sentenceIndex,
-      paragraph_index: sentence.paragraphIndex,
-      text: sentence.text,
-      body_start: sentence.bodyStart,
-      body_end: sentence.bodyEnd,
-      start_ms: sentence.startMs,
-      end_ms: sentence.endMs,
-    }));
-    await tx`
-      insert into article_sentences ${tx(
-        rows,
-        'article_id',
-        'sentence_index',
-        'paragraph_index',
-        'text',
-        'body_start',
-        'body_end',
-        'start_ms',
-        'end_ms',
-      )}
-    `;
   }
+
+  if (changedArticleIds.length === 0) {
+    return;
+  }
+
+  await tx`delete from article_sentences where article_id = any(${changedArticleIds}::uuid[])`;
+  await insertSentenceBatches(tx, rowsToInsert);
 }
 
 export const resplitArticleSentencesMigration: DataMigration = {
