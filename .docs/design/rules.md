@@ -33,17 +33,17 @@
 
 ## 订阅源
 
-订阅源写在随版本发布的配置文件里（`config/` 目录），用 Zod 校验；服务端和浏览器用同一份配置显示名称、标记、颜色、分类和署名。要改订阅源就改配置，然后发新版。数据库里没有订阅源的表，文章行只存订阅源的键和分类的键；停用的订阅源在配置里标成停用而不删除，旧文章仍能显示它的名称。
+来源展示信息写在 `config/shared.json`（浏览器和服务端共用，含名称、标记、颜色、分类、署名和可选许可证），动态采集设置在 `config/collection.json`（只给服务端），两份配置均用 Zod 校验。`config/collection.json` 里每个动态采集源的键都必须在 `config/shared.json` 中存在；`config/shared.json` 允许额外定义不在 `config/collection.json` 中的纯展示静态来源，供本机导入文章使用。数据库里没有来源的表，文章行只存来源键和分类键；停用的动态源在配置里标成停用而不删除，旧文章仍能显示它的名称。
 
 第一版的五个订阅源，每个每天 09:00（`America/New_York`）收集一次，每次最多 2 篇：
 
-| 显示名               | 键                     | 地址                                              | 正文来源 | 分类       | 标记 | 颜色      | 署名文字                                                        |
-| -------------------- | ---------------------- | ------------------------------------------------- | -------- | ---------- | ---- | --------- | --------------------------------------------------------------- |
-| NASA Technology      | `nasa-technology`      | https://www.nasa.gov/technology/feed/             | `feed`   | Technology | NT   | `#245ab8` | Courtesy of NASA.                                               |
-| NASA Aeronautics     | `nasa-aeronautics`     | https://www.nasa.gov/aeronautics/feed/            | `feed`   | Science    | NA   | `#0f6f8f` | Courtesy of NASA.                                               |
-| NIH Research Matters | `nih-research-matters` | https://www.nih.gov/nih-research-matters/feed.xml | `page`   | Health     | NH   | `#24745a` | Courtesy of the National Institutes of Health.                  |
-| NIST News            | `nist-news`            | https://www.nist.gov/news-events/news/rss.xml     | `page`   | Technology | NS   | `#7945c4` | Courtesy of the National Institute of Standards and Technology. |
-| Inside Adams         | `loc-inside-adams`     | https://blogs.loc.gov/inside_adams/feed/          | `feed`   | History    | IA   | `#a0522d` | Courtesy of the Library of Congress, Inside Adams blog.         |
+| 显示名               | 键                     | 地址                                              | 来源类型   | 分类       | 标记 | 颜色      | 署名文字                                                        |
+| -------------------- | ---------------------- | ------------------------------------------------- | ---------- | ---------- | ---- | --------- | --------------------------------------------------------------- |
+| NASA Technology      | `nasa-technology`      | https://www.nasa.gov/technology/feed/             | `rss-feed` | Technology | NT   | `#245ab8` | Courtesy of NASA.                                               |
+| NASA Aeronautics     | `nasa-aeronautics`     | https://www.nasa.gov/aeronautics/feed/            | `rss-feed` | Science    | NA   | `#0f6f8f` | Courtesy of NASA.                                               |
+| NIH Research Matters | `nih-research-matters` | https://www.nih.gov/nih-research-matters/feed.xml | `rss-page` | Health     | NH   | `#24745a` | Courtesy of the National Institutes of Health.                  |
+| NIST News            | `nist-news`            | https://www.nist.gov/news-events/news/rss.xml     | `rss-page` | Technology | NS   | `#7945c4` | Courtesy of the National Institute of Standards and Technology. |
+| Inside Adams         | `loc-inside-adams`     | https://blogs.loc.gov/inside_adams/feed/          | `rss-feed` | History    | IA   | `#a0522d` | Courtesy of the Library of Congress, Inside Adams blog.         |
 
 分类有四个：Technology、Science、Health、History，配置里每个有键（`technology` 等）和显示名。
 
@@ -54,7 +54,7 @@
 | 键         | 稳定的标识，文章行用它引用订阅源，改名时不变                                                 |
 | 显示名     | 列表、筛选、阅读页和署名里显示的名称                                                         |
 | 地址       | RSS 或 Atom 地址                                                                             |
-| 正文来源   | `feed`：用订阅源条目里的内容；`page`：抓取原网页提取正文                                     |
+| 来源类型   | `type` 字段，可扩展：`rss-feed` 用 RSS/Atom 条目里的正文；`rss-page` 抓取原网页提取正文      |
 | 分类       | 一个分类的键                                                                                 |
 | 时区       | IANA 时区                                                                                    |
 | 收集时间点 | 当地时间，可以有多个                                                                         |
@@ -68,7 +68,8 @@
 
 | 配置项                 | 值                                                                   |
 | ---------------------- | -------------------------------------------------------------------- |
-| 字数上下限             | 150–1000 词；超出范围的文章跳过，不截断                              |
+| 动态采集字数上下限     | `words`：150–1000 词；超出范围的动态文章跳过，不截断                 |
+| 本机导入字数上下限     | `importWords`：150–3000 词；超出范围的本地文章跳过，不截断           |
 | 规划用的平均字数       | 600 词，只用于配置校验                                               |
 | 每日篇数上限           | 10 篇                                                                |
 | 收集任务的免费额度     | 每月 240000 vCPU 秒、450000 GiB 秒（Cloud Run 任务）                 |
@@ -138,7 +139,7 @@
 
 1. 用 fast-xml-parser 解析 RSS 或 Atom。
 2. 规范化原文地址（主机小写，去掉 fragment 和 `utm_*` 等跟踪参数，去掉末尾斜杠），算哈希，用于 `seen_items`。
-3. 取正文：`feed` 用条目里的内容；`page` 抓取原网页，用 @mozilla/readability 在 jsdom 上提取，不执行网页里的脚本。需要登录或付费、正文靠脚本加载的网站可能抓不到。
+3. 取正文：`rss-feed` 用条目里的内容；`rss-page` 抓取原网页，用 @mozilla/readability 在 jsdom 上提取，不执行网页里的脚本。需要登录或付费、正文靠脚本加载的网站可能抓不到。
 4. 整理成干净的英文正文：去掉 HTML 标签、广告、脚本、导航、侧栏和评论，只保留标题和段落这类结构。规范正文里句子之间一个空格，段落之间两个 LF。
 5. 用 `sentencex`（英文）切分完整句子，并由纯领域后处理补齐以下规则，记下每句在正文里的 UTF-16 起止位置和所在段落：
    - 按完整句末标点（`.`、`?`、`!`）切分，不因句子过长截断；不含字母或数字的孤立标点片段合并回前一句。
@@ -186,6 +187,23 @@
 | `seen_items`         | 首次见到后 180 天（订阅源覆盖的时间窗口最长约 100 天） |
 | `pending` 的音频行   | 建立后 1 小时，按淘汰的步骤删除（可能已经写了对象）    |
 
+## 本机导入文章
+
+项目所有者可以通过本机命令 `task import-articles` 将本地准备好的英文文章直接导入目标环境（`staging` 或 `production`）的文章库，不经由 Cloud Run 收集任务，也不消耗月度免费合成预算。命令参数、凭据获取和退出码见 `interfaces.md`。
+
+- **输入格式**：支持单个 JSON 文件（单个文章对象或文章对象数组）、单个 Markdown/纯文本文件（`.md` / `.txt`），或包含 `.json` / `.md` / `.txt` 文件的目录（按文件名排序读取，忽略隐藏文件）。
+  - JSON 条目：必填 `title`（非空字符串）与正文（`paragraphs` 非空字符串数组，或 `body` 字符串按空行分段，二选一）；可选 `author`（字符串或空）、`sourceUrl`（`https://` 地址或空）、`collectedAt`（ISO 8601 时间字符串，省略时取写入时刻）。
+  - Markdown/纯文本文件：支持可选顶部 YAML frontmatter（仅识别 `title`、`author`、`sourceUrl`、`collectedAt` 标量键）；未在 frontmatter 指定 `title` 时取首行一级标题 `# 标题`（再无则取去掉扩展名的文件名），其余正文按空行切分段落。
+- **整理、切句与校验**：按“整理一篇文章”同一套空白规范化与 `#39` 切句规则生成 `body_text`、`article_sentences` 与 `body_hash`（规范正文的 SHA-256）；用 `Intl.Segmenter`（英文，按词）统计字数，必须在 `config/collection.json` 的 `importWords`（150–3000 词）范围内，超出或无有效正文时跳过该篇并记录原因，不截断。
+- **去重与断点续传**：在合成前按 `body_hash` 查询目标数据库，已存在时直接跳过，不重复合成也不重复上传。
+- **预检模式（`--dry-run`）**：仅解析输入、切句、校验字数、计算 `body_hash` 并查询目标库去重，不加载朗读模型、不合成、不上传、不写库，输出统计结果供确认。
+- **离线合成与发布**：
+  1. 在数据库事务外：先为文章分配 UUID 并建一条 `pending` 的 `audio_assets` 行（对象键 `articles/<音频 ID>.mp3`）；再用本机固定版本的 Supertonic 3（F1）逐句合成，句子间插 300 毫秒静音，经 `lame`（优先本机 `LAME_BIN`/`lame`，未安装时自动回退本机 `vexto-worker` Docker 镜像内 `lame` 流式编码）编码为单声道 32 kbps MP3（含 ID3 注释 `AI-generated voice (Supertonic 3)`），上传到目标环境的 Neon 对象存储。
+  2. 在单个数据库事务内：核对 `audio_assets` 仍为 `pending` 并将其标为 `ready`（写入 `byte_size`、`duration_ms`），插入 `articles`（`state = 'ready'`、`origin = 'import'`、`source_url` 可空、`collected_at`、`audio_asset_id`）与全部 `article_sentences`（含 `start_ms`、`end_ms`）。
+  3. 若并发导入或动态采集抢先写入了相同 `body_hash`（触发唯一约束冲突），事务回滚，脚本立即删除刚上传的对象与 `pending` 行并记为重复跳过；若合成、上传或事务失败，脚本同样尝试清理刚上传的对象和 `pending` 行（若进程被强制终止，遗留的 `pending` 行及其对象会在 1 小时后由 `vexto-collect` 自动清理）。
+- **批量容错与隔离**：单篇校验不合格、合成或上传失败时记录错误类别和序号并继续处理后续文章，全部结束后打印 `imported / skipped_duplicate / skipped_invalid / failed` 汇总；存在失败或不合格条目时以非 0 退出码结束，重跑可断点续传。终端日志和错误消息绝不打印文章正文、本地私钥或连接串。
+- **不触碰动态采集状态**：本机导入不争抢 `job_leases`，不写 `seen_items`、`feed_cursors`、`synthesis_cpu_months` 与 `usage_records`，也不触发存储淘汰。
+
 ## 朗读和存储上限
 
 - 文章、单词和例句的声音都是 Supertonic 3 的 F1，单声道 MP3 32 kbps。每个音频记录生成时的声音、模型版本和编码版本；换了声音或音质以后，只有新生成的音频用新版本，旧音频不重建。
@@ -203,7 +221,7 @@
 - 读音不分用户，所有人共用。朗读服务用的是 Cloud Run 服务的免费额度，不计入收集任务的合成预算。
 - 部署后的冒烟测试让 `vexto-tts` 写固定的对象键 `smoke/check.mp3`，每次覆盖；它没有音频行，不计入存储容量。
 - 播放用预签名地址，服务端签发 10 分钟有效，过期时重新签发；音频不经过 Web 应用转发。客户端对单词和例句的预签名地址按播放定位在内存/查询缓存中短期缓存最多 5 分钟（并结合服务端返回的 `expiresAt` 保留安全余量），有效期内重复点播同一词或例句直接复用、不重复请求 `POST /api/media/playback`；请求或音频播放失败时立刻清除该定位的缓存（点 Retry 或再次点击时重新请求服务端），退出登录时清空全部缓存。
-- 存储上限：容量上限写在配置里（5 GB）。容量按还有对象的音频行算，即 `ready` 和 `retiring` 的行的 `byte_size` 合计，`retiring` 的行在对象删掉之前一直计入。收集任务每次合成文章之前先估算这篇文章的音频大小：字数按每分钟 150 词折算成时长，加上句子之间的静音，按 32 kbps 换算成字节。合计达到上限的 95%，或者合计加上这篇的估算会超过 95%，就按 `created_at`、`id` 从早到晚把 `ready` 的音频标成 `retiring` 并删除，直到合计加上这篇的估算低于 90%；每批最多 50 个。文章音频连同文章一起删除，单词和例句的音频也在这里淘汰。播放不刷新时间，淘汰顺序只看创建时间。Web 应用写单词和例句音频时不检查容量。
+- 存储上限：容量上限写在配置里（5 GB）。容量按还有对象的音频行算，即 `ready` 和 `retiring` 的行的 `byte_size` 合计，`retiring` 的行在对象删掉之前一直计入。收集任务每次合成文章之前先估算这篇文章的音频大小：字数按每分钟 150 词折算成时长，加上句子之间的静音，按 32 kbps 换算成字节。合计（含手动导入文章在内的所有 `ready` 与 `retiring` 音频，反映真实存储桶占用）达到上限的 95%，或者合计加上这篇的估算会超过 95%，就按 `created_at`、`id` 从早到晚把可淘汰的 `ready` 音频标成 `retiring` 并删除，直到合计加上这篇的估算低于 90%；每批最多 50 个。被手动导入文章（`articles.origin = 'import'`）引用的音频豁免自动淘汰，只淘汰动态采集文章（`origin = 'feed'`，连同文章、句子和访问记录一起删除）以及单词和例句的音频；当没有可淘汰的 `ready` 音频时记录告警并停止淘汰，不删导入文章。播放不刷新时间，淘汰顺序只看创建时间。Web 应用写单词和例句音频、以及本机导入命令上传音频时不触发淘汰。
 - 被删除的单词或例句音频，下次有人点播放时重新生成。
 - 结算保护停用 Google Cloud 结算后，新文章和单词、例句的读音不再生成，已有的文章和音频照常可用；点读音时显示 `Audio isn't available right now.`。
 
@@ -408,4 +426,4 @@
 - 文章朗读由收集任务记录，`owner_id` 为空；其余记录当时的用户。
 - 第一版不做费用看板，项目所有者直接查表。
 
-Last changed: #39 (2026-12-05)
+Last changed: #41 (2026-12-05)
