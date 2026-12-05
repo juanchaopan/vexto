@@ -377,7 +377,7 @@ git hook 由 lefthook 管理。hook 可以被跳过，所以 hook 里的每项�
 | 部署到 staging 后        | 全部冒烟测试                                                                                                                                                                                                                                         |
 | 发版前                   | CodeQL、依赖漏洞、许可证、两种浏览器的端到端测试、迁移测试                                                                                                                                                                                           |
 
-PR CI 里的每一项都是必过检查。一项检查被路径过滤跳过时，它的任务在工作流内部判断，仍然报告成功。迁移测试由 CI 任务判断要不要跑：`drizzle/`、`*.migration.test.ts`、各功能的表定义、`src/lib/db/schema.ts`、`drizzle.config.ts` 或迁移命令有改动时才跑；`task test-migration` 本身总是跑全部迁移测试。
+PR CI 里的每一项都是必过检查。一项检查被路径过滤跳过时，它的任务在工作流内部判断，仍然报告成功。迁移测试由 CI 任务判断要不要跑：`drizzle/`、`*.migration.test.ts`、各功能的表定义、`src/lib/db/schema.ts`、`drizzle.config.ts`、迁移命令，或被 `drizzle/data/` 数据迁移直接引用的领域/服务端代码（如 `collection` 的切句与重映射模块）有改动时才跑；`task test-migration` 本身总是跑全部迁移测试。
 
 本机范围：CI 总是跑全部。本机开 PR 前，单元、组件、集成、端到端测试都只跑代理判断受影响的部分。这样有风险：代理漏判的测试要等 CI 才发现失败。
 
