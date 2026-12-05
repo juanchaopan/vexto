@@ -24,8 +24,8 @@ function isTimeZone(timeZone: string) {
 
 const feedCollectionSchema = z.strictObject({
   url: z.url().refine((url) => url.startsWith('https://'), 'must be an https URL'),
-  /** `feed` uses the item's own content; `page` fetches the original page. */
-  body: z.enum(['feed', 'page']),
+  /** `rss-feed` uses the RSS/Atom item's own content; `rss-page` fetches the original page. */
+  type: z.enum(['rss-feed', 'rss-page']),
   timeZone: z.string().refine(isTimeZone, 'must be an IANA time zone'),
   /** Local collection times, HH:MM on a 24-hour clock. */
   times: z
@@ -40,6 +40,8 @@ const collectionShape = z.strictObject({
   /** Written into the User-Agent of every fetch. */
   repositoryUrl: z.url().refine((url) => url.startsWith('https://'), 'must be an https URL'),
   words: z.strictObject({ min: positiveInt, max: positiveInt }),
+  /** Word limits for locally imported articles. */
+  importWords: z.strictObject({ min: positiveInt, max: positiveInt }),
   /** Used only to estimate the monthly synthesis. */
   planningAverageWords: positiveInt,
   dailyArticleLimit: positiveInt,
@@ -66,6 +68,7 @@ const collectionShape = z.strictObject({
 
 export type CollectionConfig = z.infer<typeof collectionShape>;
 export type FeedCollection = CollectionConfig['feeds'][string];
+export type FeedSourceType = FeedCollection['type'];
 
 export type SynthesisUsage = { vcpuSeconds: number; gibSeconds: number };
 
@@ -115,6 +118,9 @@ function checkLimits(config: CollectionConfig, context: Context) {
   if (config.words.min >= config.words.max) {
     context.addIssue({ code: 'custom', path: ['words'], message: 'min must be below max' });
   }
+  if (config.importWords.min >= config.importWords.max) {
+    context.addIssue({ code: 'custom', path: ['importWords'], message: 'min must be below max' });
+  }
   const average = config.planningAverageWords;
   if (average < config.words.min || average > config.words.max) {
     context.addIssue({
@@ -162,15 +168,6 @@ function checkFeedKeys(config: CollectionConfig, shared: SharedConfig, context: 
         code: 'custom',
         path: ['feeds', key],
         message: 'is not a feed of config/shared.json',
-      });
-    }
-  }
-  for (const key of shown) {
-    if (!(key in config.feeds)) {
-      context.addIssue({
-        code: 'custom',
-        path: ['feeds'],
-        message: `have no collection settings for ${key} of config/shared.json`,
       });
     }
   }

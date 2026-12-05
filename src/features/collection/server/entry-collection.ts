@@ -4,6 +4,7 @@
 // collected. The article, its sentences and the entry's seen row are written together, and the
 // article is synthesized right after. An entry that is skipped still gets its seen row, so it is
 // never fetched again; one whose page failed only for now gets none and may be tried again.
+import type { FeedSourceType } from '../../../lib/config/collection-config.ts';
 import { sha256Hex } from '../../../lib/digest.ts';
 import { log } from '../../../lib/log.ts';
 import { articleSentences, articles } from '../../articles/index.ts';
@@ -73,11 +74,11 @@ async function pageBody(run: CollectionRun, candidate: Candidate, feedTitle: str
 
 async function entryBody(
   run: CollectionRun,
-  source: 'feed' | 'page',
+  sourceType: FeedSourceType,
   candidate: Candidate,
 ): Promise<EntryBody> {
   const feedTitle = candidate.item.title ? await textOfHtml(candidate.item.title) : '';
-  if (source === 'page') {
+  if (sourceType === 'rss-page') {
     return pageBody(run, candidate, feedTitle);
   }
   const content = candidate.item.content;
@@ -136,11 +137,11 @@ async function insertArticle(
 export async function collectEntry(
   run: CollectionRun,
   feedKey: string,
-  source: 'feed' | 'page',
+  sourceType: FeedSourceType,
   candidate: Candidate,
 ): Promise<void> {
   const place: FeedPlace = { runId: run.runId, feedKey, urlHash: candidate.urlHash };
-  const entry = await entryBody(run, source, candidate);
+  const entry = await entryBody(run, sourceType, candidate);
   if (entry.kind === 'later') {
     log('INFO', 'The original page failed for now; the entry may be tried again.', {
       ...place,

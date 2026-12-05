@@ -304,7 +304,7 @@ describe('the collection job behind hostile addresses', () => {
   });
 
   const config = testConfig({
-    'nist-news': { url: 'https://feeds.example.org/pages.xml', body: 'page', perRun: 2 },
+    'nist-news': { url: 'https://feeds.example.org/pages.xml', type: 'rss-page', perRun: 2 },
   });
 
   function run() {
@@ -341,7 +341,7 @@ describe('the collection job behind hostile addresses', () => {
 
   it('counts a feed on a private address as a failed read', async () => {
     const privateFeed = testConfig({
-      'nist-news': { url: 'https://internal.example.org/feed.xml', body: 'page' },
+      'nist-news': { url: 'https://internal.example.org/feed.xml', type: 'rss-page' },
     });
     await makeFeedDue(db.database, 'nist-news', privateFeed);
 

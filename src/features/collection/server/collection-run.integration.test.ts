@@ -81,7 +81,9 @@ beforeEach(async () => {
   vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
 });
 
-const feedConfig = testConfig({ 'nasa-technology': { url: FEED_URL, body: 'feed', perRun: 2 } });
+const feedConfig = testConfig({
+  'nasa-technology': { url: FEED_URL, type: 'rss-feed', perRun: 2 },
+});
 
 /** A clock that moves one second on every reading, so each synthesis takes a few seconds. */
 function steppingClock() {
@@ -190,7 +192,9 @@ describe('scheduling', () => {
   });
 
   it('processes up to four missed collection times, each taking its own entries', async () => {
-    const config = testConfig({ 'nasa-technology': { url: FEED_URL, body: 'feed', perRun: 1 } });
+    const config = testConfig({
+      'nasa-technology': { url: FEED_URL, type: 'rss-feed', perRun: 1 },
+    });
     serveFeed(
       FEED_URL,
       ['a', 'b', 'c', 'd', 'e', 'f'].map((name, index) =>
@@ -341,7 +345,9 @@ describe('collecting and publishing', () => {
   });
 
   it('skips and remembers entries out of the word limits, without a body or with a known body', async () => {
-    const config = testConfig({ 'nasa-technology': { url: FEED_URL, body: 'feed', perRun: 5 } });
+    const config = testConfig({
+      'nasa-technology': { url: FEED_URL, type: 'rss-feed', perRun: 5 },
+    });
     serveFeed(FEED_URL, [
       entry('good', 'Thu, 05 Nov 2026 12:00:00 GMT'),
       { ...entry('copy', 'Wed, 04 Nov 2026 12:00:00 GMT'), html: articleHtml('good', 20) },
@@ -364,7 +370,9 @@ describe('collecting and publishing', () => {
   });
 
   it('collects an article at either word limit', async () => {
-    const config = testConfig({ 'nasa-technology': { url: FEED_URL, body: 'feed', perRun: 2 } });
+    const config = testConfig({
+      'nasa-technology': { url: FEED_URL, type: 'rss-feed', perRun: 2 },
+    });
     serveFeed(FEED_URL, [
       entry('fewest', 'Thu, 05 Nov 2026 12:00:00 GMT', articleHtml('fewest', 15)),
       entry('most', 'Wed, 04 Nov 2026 12:00:00 GMT', articleHtml('most', 100)),
@@ -388,7 +396,9 @@ describe('collecting and publishing', () => {
       '<p>Scientists shipped samples from Paris, France; Berlin, Germany; and Tokyo, Japan for calibration. Firmware v2.1.0 measured 3.14 volts cleanly.</p>',
       `<p>${longSentence}</p>`,
     ].join('\n');
-    const config = testConfig({ 'nasa-technology': { url: FEED_URL, body: 'feed', perRun: 1 } });
+    const config = testConfig({
+      'nasa-technology': { url: FEED_URL, type: 'rss-feed', perRun: 1 },
+    });
     config.words = { min: 50, max: 1000 };
     serveFeed(FEED_URL, [
       {
@@ -446,7 +456,7 @@ describe('collecting and publishing', () => {
 
   describe('from original pages', () => {
     const pageConfig = testConfig({
-      'nist-news': { url: PAGE_FEED_URL, body: 'page', perRun: 5 },
+      'nist-news': { url: PAGE_FEED_URL, type: 'rss-page', perRun: 5 },
     });
 
     function page(name: string) {

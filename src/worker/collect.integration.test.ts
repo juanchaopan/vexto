@@ -31,7 +31,9 @@ import { createObjectStorage, storageSettingsFromEnv } from '../lib/storage/obje
 import { main } from './collect.ts';
 
 const FEED_URL = 'https://feeds.example.org/aeronautics.xml';
-const config = testConfig({ 'nasa-aeronautics': { url: FEED_URL, body: 'feed', perRun: 2 } });
+const config = testConfig({
+  'nasa-aeronautics': { url: FEED_URL, type: 'rss-feed', perRun: 2 },
+});
 
 // Each case runs the whole job against the database and bucket, and one synthesizes and uploads
 // an MP3, so the cases have more room than the default.
