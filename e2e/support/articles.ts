@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import type { ArticleOrigin } from '../../src/features/articles/index.ts';
 import { AUDIO_CONTENT_TYPE } from '../../src/features/audio/domain/audio-asset.ts';
@@ -158,26 +157,13 @@ export function seedDemoArticles(): Promise<void> {
   return seeded;
 }
 
-/**
- * Seeds a fresh isolated ready article with its own UUIDs and audio asset, for tests that mutate
- * site-wide cached data (such as sentence grammar analyses) without racing against demo articles.
- */
-export async function seedCustomArticle(input: {
-  title: string;
-  paragraphs: string[][];
-}): Promise<DemoArticle> {
-  const article: DemoArticle = {
-    id: randomUUID(),
-    audioId: randomUUID(),
-    feed: 'nasa-technology',
-    title: input.title,
-    collected: '2026-11-22T09:00:00Z',
-    visited: null,
-    author: null,
-    paragraphs: input.paragraphs,
-  };
-  await withDatabase((sql) => insertArticle(sql, article));
-  return article;
+/** Removes any cached grammar analysis for one sentence so a test starts from a cache miss. */
+export function clearSentenceGrammar(articleId: string, sentenceIndex: number): Promise<void> {
+  return withDatabase(async (sql) => {
+    await sql`
+      DELETE FROM sentence_grammar
+      WHERE article_id = ${articleId} AND sentence_index = ${sentenceIndex}`;
+  });
 }
 
 /** Gives the member with this address the demo account's visits. */

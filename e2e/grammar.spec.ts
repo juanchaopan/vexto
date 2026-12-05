@@ -1,6 +1,11 @@
-import { randomUUID } from 'node:crypto';
-import { expect as baseExpect, test, type Page, type TestInfo } from '@playwright/test';
-import { DEMO_ARTICLES, seedCustomArticle, seedDemoArticles } from './support/articles.ts';
+import {
+  expect as baseExpect,
+  test,
+  type Page,
+  type Response,
+  type TestInfo,
+} from '@playwright/test';
+import { clearSentenceGrammar, DEMO_ARTICLES, seedDemoArticles } from './support/articles.ts';
 import { ensureClerkUser, signInAndOpen, testEmail } from './support/clerk.ts';
 import { inviteMember } from './support/members.ts';
 import { dropRequests, failRequests, UNAVAILABLE } from './support/screens.ts';
@@ -20,6 +25,27 @@ test.beforeAll(async () => {
 });
 
 const lunar = DEMO_ARTICLES[0];
+
+// Distinct existing demo articles per browser project so parallel workers never contend on the
+// site-wide grammar cache row or the OpenAI double's per-sentence call counter, while keeping the
+// shared articles table fixed at the 23 demo articles.
+const CACHE_ARTICLES: Record<string, (typeof DEMO_ARTICLES)[number]> = {
+  'android-chromium': DEMO_ARTICLES[1],
+  'iphone-webkit': DEMO_ARTICLES[2],
+};
+
+function cacheArticleFor(projectName: string) {
+  const article = CACHE_ARTICLES[projectName];
+  if (!article) {
+    throw new Error(`No dedicated demo article configured for project "${projectName}".`);
+  }
+  return article;
+}
+
+async function translationOf(response: Response): Promise<string> {
+  const body = (await response.json()) as { data: { translationZh: string } };
+  return body.data.translationZh;
+}
 
 /** Signs in a member who accepted the terms and opens the requested article. */
 async function memberOnArticle(
@@ -156,18 +182,8 @@ test('grammar cache is shared across members and refresh handles 503 retry and 4
   browser,
   page: signInPageA,
 }, testInfo) => {
-  // Dedicated isolated article with a unique sentence token so parallel browser workers never
-  // contend on the site-wide cache row or the OpenAI double's per-sentence call counter.
-  const token = randomUUID().slice(0, 8);
-  const article = await seedCustomArticle({
-    title: `Orbital sensor trials ${token}`,
-    paragraphs: [
-      [
-        `Engineers calibrated module ${token} before testing the solar array.`,
-        'The team verified every reading on the ground.',
-      ],
-    ],
-  });
+  const article = cacheArticleFor(testInfo.project.name);
+  await clearSentenceGrammar(article.id, 0);
 
   const pageA = await memberOnArticle(
     signInPageA,
@@ -199,29 +215,39 @@ test('grammar cache is shared across members and refresh handles 503 retry and 4
     // First member creates the cached analysis (201) on the first AI call.
     const created = pageA.waitForResponse((response) => isGrammarPost(response.url()));
     await pageA.getByRole('button', { name: 'Analyze sentence 1', exact: true }).click();
-    expect((await created).status()).toBe(201);
-    await expect(cardA.getByText('这是该英文句子的自然中文翻译。')).toBeVisible();
+    const createdResponse = await created;
+    expect(createdResponse.status()).toBe(201);
+    const v1 = await translationOf(createdResponse);
+    expect(v1.length).toBeGreaterThan(0);
+    await expect(cardA.getByText(v1, { exact: true })).toBeVisible();
 
     // Closing and reopening hits the server cache (200) without calling OpenAI a second time
-    // (a second AI call would have produced the v2 translation).
+    // (a second AI call would have produced a different translation).
     await cardA.getByRole('button', { name: 'Close this analysis' }).click();
     await expect(cardA).toHaveCount(0);
     const cachedA = pageA.waitForResponse((response) => isGrammarPost(response.url()));
     await pageA.getByRole('button', { name: 'Analyze sentence 1', exact: true }).click();
-    expect((await cachedA).status()).toBe(200);
-    await expect(cardA.getByText('这是该英文句子的自然中文翻译。')).toBeVisible();
+    const cachedAResponse = await cachedA;
+    expect(cachedAResponse.status()).toBe(200);
+    expect(await translationOf(cachedAResponse)).toBe(v1);
+    await expect(cardA.getByText(v1, { exact: true })).toBeVisible();
 
-    // A second invited member opening the same sentence also gets a 200 cache hit with the same data.
+    // A second invited member opening the same sentence also gets a 200 cache hit with v1.
     const cachedB = pageB.waitForResponse((response) => isGrammarPost(response.url()));
     await pageB.getByRole('button', { name: 'Analyze sentence 1', exact: true }).click();
-    expect((await cachedB).status()).toBe(200);
-    await expect(cardB.getByText('这是该英文句子的自然中文翻译。')).toBeVisible();
+    const cachedBResponse = await cachedB;
+    expect(cachedBResponse.status()).toBe(200);
+    expect(await translationOf(cachedBResponse)).toBe(v1);
+    await expect(cardB.getByText(v1, { exact: true })).toBeVisible();
 
-    // Member A refreshes (200) and gets the updated v2 analysis.
+    // Member A refreshes (200) and gets an updated v2 analysis.
     const refreshedA = pageA.waitForResponse((response) => isRefreshPost(response.url()));
     await cardA.getByRole('button', { name: 'Refresh this analysis' }).click();
-    expect((await refreshedA).status()).toBe(200);
-    await expect(cardA.getByText('这是该英文句子的自然中文翻译（已刷新第 2 版）。')).toBeVisible();
+    const refreshedAResponse = await refreshedA;
+    expect(refreshedAResponse.status()).toBe(200);
+    const v2 = await translationOf(refreshedAResponse);
+    expect(v2).not.toBe(v1);
+    await expect(cardA.getByText(v2, { exact: true })).toBeVisible();
 
     // Member B still holds the v1 analysisId; clicking Refresh triggers a real 409 CONFLICT,
     // automatically reloads the latest cached v2 analysis, and shows the update toast.
@@ -229,9 +255,11 @@ test('grammar cache is shared across members and refresh handles 503 retry and 4
     const reloadedB = pageB.waitForResponse((response) => isGrammarPost(response.url()));
     await cardB.getByRole('button', { name: 'Refresh this analysis' }).click();
     expect((await conflictB).status()).toBe(409);
-    expect((await reloadedB).status()).toBe(200);
+    const reloadedBResponse = await reloadedB;
+    expect(reloadedBResponse.status()).toBe(200);
+    expect(await translationOf(reloadedBResponse)).toBe(v2);
     await expect(pageB.getByText('This analysis was just updated.')).toBeVisible();
-    await expect(cardB.getByText('这是该英文句子的自然中文翻译（已刷新第 2 版）。')).toBeVisible();
+    await expect(cardB.getByText(v2, { exact: true })).toBeVisible();
 
     // Refresh failure (503) keeps the existing v2 analysis visible and shows a retryable toast;
     // clicking Retry succeeds (200) with v3 and Member B sees v3 on reopen.
@@ -239,20 +267,26 @@ test('grammar cache is shared across members and refresh handles 503 retry and 4
     await failRequests(pageA, refreshGlob, UNAVAILABLE);
     await cardA.getByRole('button', { name: 'Refresh this analysis' }).click();
     await expect(pageA.getByText("Couldn't refresh the analysis.")).toBeVisible();
-    await expect(cardA.getByText('这是该英文句子的自然中文翻译（已刷新第 2 版）。')).toBeVisible();
+    await expect(cardA.getByText(v2, { exact: true })).toBeVisible();
 
     await pageA.unroute(refreshGlob);
     const retriedA = pageA.waitForResponse((response) => isRefreshPost(response.url()));
     await pageA.getByRole('button', { name: 'Retry' }).click();
-    expect((await retriedA).status()).toBe(200);
-    await expect(cardA.getByText('这是该英文句子的自然中文翻译（已刷新第 3 版）。')).toBeVisible();
+    const retriedAResponse = await retriedA;
+    expect(retriedAResponse.status()).toBe(200);
+    const v3 = await translationOf(retriedAResponse);
+    expect(v3).not.toBe(v1);
+    expect(v3).not.toBe(v2);
+    await expect(cardA.getByText(v3, { exact: true })).toBeVisible();
 
     await cardB.getByRole('button', { name: 'Close this analysis' }).click();
     await expect(cardB).toHaveCount(0);
     const latestB = pageB.waitForResponse((response) => isGrammarPost(response.url()));
     await pageB.getByRole('button', { name: 'Analyze sentence 1', exact: true }).click();
-    expect((await latestB).status()).toBe(200);
-    await expect(cardB.getByText('这是该英文句子的自然中文翻译（已刷新第 3 版）。')).toBeVisible();
+    const latestBResponse = await latestB;
+    expect(latestBResponse.status()).toBe(200);
+    expect(await translationOf(latestBResponse)).toBe(v3);
+    await expect(cardB.getByText(v3, { exact: true })).toBeVisible();
   } finally {
     await contextB.close();
   }
