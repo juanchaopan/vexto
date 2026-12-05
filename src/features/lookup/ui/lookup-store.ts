@@ -17,6 +17,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
 import { leavesPage } from '../../../lib/api/access-handling.ts';
 import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
+import { closeGrammarCard, isGrammarOpen, setLookupCount } from '../../../lib/ui/floating-stack.ts';
 import type { LookupContext, LookupTarget } from '../../../lib/ui/lookup-bridge.ts';
 import { CHANGED_ELSEWHERE, NEW_EXAMPLE_FAILED } from '../../../lib/ui/messages.ts';
 import { showToast } from '../../../lib/ui/toast.tsx';
@@ -84,6 +85,14 @@ function changeLayer(key: number, change: (layer: Layer) => Partial<Layer>) {
   }));
 }
 
+function finishEmptyStack(returnFocus: boolean, returnFocusTo: HTMLElement | null) {
+  useLookupStore.setState({ layers: [], returnFocusTo: null });
+  setLookupCount(0);
+  if (returnFocus && returnFocusTo?.isConnected) {
+    returnFocusTo.focus();
+  }
+}
+
 function removeLayer(key: number) {
   const { layers, returnFocusTo } = useLookupStore.getState();
   const remaining = layers.filter((layer) => layer.key !== key);
@@ -92,12 +101,10 @@ function removeLayer(key: number) {
   }
   if (remaining.length > 0) {
     useLookupStore.setState({ layers: remaining });
+    setLookupCount(remaining.length);
     return;
   }
-  useLookupStore.setState({ layers: [], returnFocusTo: null });
-  if (returnFocusTo?.isConnected) {
-    returnFocusTo.focus();
-  }
+  finishEmptyStack(true, returnFocusTo);
 }
 
 function client(): QueryClient {
@@ -169,13 +176,17 @@ export function lookUp(target: LookupTarget, nested = false, options?: LookUpOpt
     exampleIndex: 0,
     refreshing: null,
   };
+  if (!nested) {
+    closeGrammarCard();
+  }
   useLookupStore.setState((state) => {
-    const isNested = nested && state.layers.length > 0;
+    const keepStack = nested && (state.layers.length > 0 || isGrammarOpen());
     return {
-      layers: isNested ? [...state.layers, layer] : [layer],
-      returnFocusTo: isNested ? state.returnFocusTo : (options?.returnFocusTo ?? null),
+      layers: keepStack ? [...state.layers, layer] : [layer],
+      returnFocusTo: keepStack ? state.returnFocusTo : (options?.returnFocusTo ?? null),
     };
   });
+  setLookupCount(useLookupStore.getState().layers.length);
   void fetchExplanation(layer);
   return true;
 }
@@ -204,17 +215,16 @@ export function closeTopLayer(returnFocus = true): void {
   const remaining = layers.slice(0, -1);
   if (remaining.length > 0) {
     useLookupStore.setState({ layers: remaining });
+    setLookupCount(remaining.length);
     return;
   }
-  useLookupStore.setState({ layers: [], returnFocusTo: null });
-  if (returnFocus && returnFocusTo?.isConnected) {
-    returnFocusTo.focus();
-  }
+  finishEmptyStack(returnFocus, returnFocusTo);
 }
 
 /** Closes every explanation, as leaving the screen does. */
 export function closeAllLayers(): void {
   useLookupStore.setState({ layers: [], returnFocusTo: null });
+  setLookupCount(0);
 }
 
 export function showExample(key: number, index: number): void {

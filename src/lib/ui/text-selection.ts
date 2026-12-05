@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 
 const INTERACTIVE_TARGET = 'button, input, select, textarea, a, label, [role="button"]';
-const OVERLAY_TARGET = '[data-lookup-layer], dialog, [role="dialog"]';
+const OVERLAY_TARGET = '[data-lookup-layer], [data-grammar-layer], dialog, [role="dialog"]';
 
 export type TextSelectionRange = {
   startContainer: Node;
@@ -13,6 +13,14 @@ export type TextSelectionRange = {
   endContainer: Node;
   endOffset: number;
 };
+
+/** Character offset of `(node, offset)` from the start of `container`'s rendered text. */
+export function offsetIn(container: Node, node: Node, offset: number): number {
+  const range = document.createRange();
+  range.setStart(container, 0);
+  range.setEnd(node, offset);
+  return range.toString().length;
+}
 
 function sameSelection(previous: TextSelectionRange | null, current: TextSelectionRange): boolean {
   return (

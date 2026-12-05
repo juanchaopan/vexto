@@ -60,6 +60,20 @@ test(
   },
 );
 
+test(
+  'the sentence grammar endpoint refuses a request without a session',
+  { tag: ['@smoke', '@production-safe'] },
+  async ({ request }) => {
+    const response = await request.post(
+      '/api/articles/00000000-0000-4000-8000-000000000000/sentences/0/grammar',
+    );
+
+    expect(response.status()).toBe(401);
+    expect(response.headers()['cache-control']).toBe('no-store');
+    expect(await response.json()).toMatchObject({ error: { code: 'UNAUTHENTICATED' } });
+  },
+);
+
 test('the interface refuses a path with a dot in its last segment without a session', async ({
   request,
 }) => {

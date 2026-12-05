@@ -12,11 +12,11 @@
 // shifted to the left and cannot be used. Whenever a layer becomes the top one (freshly opened or
 // exposed after a nested layer closes), its container receives non-modal focus without an outer
 // ring so Tab steps directly into the layer's controls.
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Button } from '../../../lib/ui/button.tsx';
 import { ExampleCarousel } from '../../../lib/ui/example-carousel.tsx';
+import { FloatingCard } from '../../../lib/ui/floating-card.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
-import { hasOpenModalOrPopover } from '../../../lib/ui/keyboard.ts';
 import type { WordSaver } from '../../../lib/ui/lookup-bridge.ts';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
 import { useSpeech } from '../../../lib/ui/speech-audio.ts';
@@ -220,50 +220,18 @@ export type LookupLayerProps = {
 };
 
 export function LookupLayer({ layer, depth, order, saver }: LookupLayerProps) {
-  const back = depth > 0;
-  const sectionRef = useRef<HTMLElement>(null);
-
-  useEffect(() => {
-    const element = sectionRef.current;
-    if (back || !element || hasOpenModalOrPopover()) {
-      return;
-    }
-    const active = document.activeElement;
-    if (!active || !element.contains(active)) {
-      element.focus({ preventScroll: true });
-    }
-  }, [back]);
-
   return (
-    <section
-      ref={sectionRef}
-      data-lookup-layer
-      data-focus-ring="none"
-      aria-label={`Explanation of ${layer.result?.lemma ?? layer.title}`}
-      inert={back}
-      tabIndex={back ? undefined : -1}
-      style={back ? { transform: `translateX(${-8 * depth}px)`, zIndex: order } : { zIndex: order }}
-      className={`rounded-[7px] border border-line bg-surface text-xs [overflow-wrap:anywhere] shadow-[0_10px_35px_#00000022] focus:outline-none ${
-        back
-          ? 'pointer-events-none absolute right-2 bottom-0 -left-2'
-          : 'pointer-events-auto relative'
-      }`}
+    <FloatingCard
+      layerKind="lookup"
+      label={`Explanation of ${layer.result?.lemma ?? layer.title}`}
+      title="Word explanation"
+      actions={<AddWordButton layer={layer} saver={saver} />}
+      closeLabel="Close this explanation"
+      onClose={() => closeTopLayer(true)}
+      depth={depth}
+      order={order}
     >
-      <header className="flex items-center gap-1.5 rounded-t-[7px] border-b border-line bg-page pl-[9px] text-[11px] whitespace-nowrap text-muted">
-        <span className="min-w-0 flex-1 truncate">Word explanation</span>
-        <AddWordButton layer={layer} saver={saver} />
-        <Button
-          variant="flat"
-          shape="icon"
-          aria-label="Close this explanation"
-          onClick={() => closeTopLayer()}
-        >
-          <Icon name="x" />
-        </Button>
-      </header>
-      <div className="p-[11px]">
-        <Body layer={layer} />
-      </div>
-    </section>
+      <Body layer={layer} />
+    </FloatingCard>
   );
 }

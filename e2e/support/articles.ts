@@ -107,47 +107,63 @@ async function uploadAudio(article: DemoArticle, durationMs: number) {
   );
 }
 
+async function insertArticle(
+  sql: Parameters<Parameters<typeof withDatabase>[0]>[0],
+  article: DemoArticle,
+) {
+  const { body, sentences, durationMs } = sentencesOf(article);
+  const origin: ArticleOrigin = article.origin ?? 'feed';
+  const sourceUrl =
+    article.sourceUrl === undefined
+      ? `https://example.org/articles/${article.id}`
+      : article.sourceUrl;
+  await uploadAudio(article, durationMs);
+  await sql.begin(async (tx) => {
+    await tx`
+      INSERT INTO audio_assets
+        (id, cache_key, object_key, state, byte_size, duration_ms, voice, model_revision, encoding)
+      VALUES (${article.audioId}, ${`e2e-${article.audioId}`}, ${objectKey(article)}, 'ready',
+        ${Math.ceil(durationMs * 4)}, ${durationMs}, 'F1', 'e2e', 'mp3-mono-32k-e2e')
+      ON CONFLICT DO NOTHING`;
+    await tx`
+      INSERT INTO articles
+        (id, feed_key, category_key, origin, source_url, title, author, body_text, body_hash,
+         state, audio_asset_id, collected_at)
+      VALUES (${article.id}, ${article.feed}, ${categoryOf(article.feed)}, ${origin},
+        ${sourceUrl}, ${article.title}, ${article.author}, ${body}, ${`e2e-${article.id}`},
+        'ready', ${article.audioId}, ${article.collected})
+      ON CONFLICT DO NOTHING`;
+    for (const [index, sentence] of sentences.entries()) {
+      await tx`
+        INSERT INTO article_sentences
+          (article_id, sentence_index, paragraph_index, text, body_start, body_end, start_ms,
+           end_ms)
+        VALUES (${article.id}, ${index}, ${sentence.paragraphIndex}, ${sentence.text},
+          ${sentence.bodyStart}, ${sentence.bodyEnd}, ${sentence.startMs}, ${sentence.endMs})
+        ON CONFLICT DO NOTHING`;
+    }
+  });
+}
+
 let seeded: Promise<void> | undefined;
 
 /** Writes the demo articles and their audio once per test worker; rows that exist stay. */
 export function seedDemoArticles(): Promise<void> {
   seeded ??= withDatabase(async (sql) => {
     for (const article of DEMO_ARTICLES) {
-      const { body, sentences, durationMs } = sentencesOf(article);
-      const origin: ArticleOrigin = article.origin ?? 'feed';
-      const sourceUrl =
-        article.sourceUrl === undefined
-          ? `https://example.org/articles/${article.id}`
-          : article.sourceUrl;
-      await uploadAudio(article, durationMs);
-      await sql.begin(async (tx) => {
-        await tx`
-          INSERT INTO audio_assets
-            (id, cache_key, object_key, state, byte_size, duration_ms, voice, model_revision, encoding)
-          VALUES (${article.audioId}, ${`e2e-${article.audioId}`}, ${objectKey(article)}, 'ready',
-            ${Math.ceil(durationMs * 4)}, ${durationMs}, 'F1', 'e2e', 'mp3-mono-32k-e2e')
-          ON CONFLICT DO NOTHING`;
-        await tx`
-          INSERT INTO articles
-            (id, feed_key, category_key, origin, source_url, title, author, body_text, body_hash,
-             state, audio_asset_id, collected_at)
-          VALUES (${article.id}, ${article.feed}, ${categoryOf(article.feed)}, ${origin},
-            ${sourceUrl}, ${article.title}, ${article.author}, ${body}, ${`e2e-${article.id}`},
-            'ready', ${article.audioId}, ${article.collected})
-          ON CONFLICT DO NOTHING`;
-        for (const [index, sentence] of sentences.entries()) {
-          await tx`
-            INSERT INTO article_sentences
-              (article_id, sentence_index, paragraph_index, text, body_start, body_end, start_ms,
-               end_ms)
-            VALUES (${article.id}, ${index}, ${sentence.paragraphIndex}, ${sentence.text},
-              ${sentence.bodyStart}, ${sentence.bodyEnd}, ${sentence.startMs}, ${sentence.endMs})
-            ON CONFLICT DO NOTHING`;
-        }
-      });
+      await insertArticle(sql, article);
     }
   });
   return seeded;
+}
+
+/** Removes any cached grammar analysis for one sentence so a test starts from a cache miss. */
+export function clearSentenceGrammar(articleId: string, sentenceIndex: number): Promise<void> {
+  return withDatabase(async (sql) => {
+    await sql`
+      DELETE FROM sentence_grammar
+      WHERE article_id = ${articleId} AND sentence_index = ${sentenceIndex}`;
+  });
 }
 
 /** Gives the member with this address the demo account's visits. */

@@ -37,6 +37,7 @@ export {
   strictObject,
   verdict,
   type JsonSchema,
+  type ModelCallParams,
   type ModelServices,
   type ModelTask,
   type TaskVerdict,

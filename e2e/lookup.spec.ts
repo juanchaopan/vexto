@@ -46,7 +46,10 @@ const explanation = (page: Page, name: string) =>
 
 /** Drags across two adjacent words with the mouse so the browser keeps a real text selection. */
 async function dragSelectPhrase(page: Page, first: Locator, last: Locator) {
-  await first.scrollIntoViewIfNeeded();
+  // Center the word so the phrase is never obscured by the sticky top bar or fixed bottom player.
+  await first.evaluate((element) =>
+    element.scrollIntoView({ block: 'center', behavior: 'instant' }),
+  );
   const startBox = await first.boundingBox();
   const endBox = await last.boundingBox();
   if (!startBox || !endBox) {

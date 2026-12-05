@@ -1,10 +1,11 @@
 /**
- * The kinds of external call that are recorded: a lookup, the same-meaning check, an example
- * refresh, the Translate options, the speech of an article, a word or an example, and Speak
- * transcription and homophone judgment.
+ * The kinds of external call that are recorded: a lookup, sentence grammar analysis, the
+ * same-meaning check, an example refresh, the Translate options, the speech of an article, a word
+ * or an example, and Speak transcription and homophone judgment.
  */
 export const USAGE_KINDS = [
   'lookup',
+  'grammar',
   'meaning_match',
   'example',
   'translation',

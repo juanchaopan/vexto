@@ -7,9 +7,10 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef } from 'react';
+import { provideArticleGone } from '../../../lib/ui/article-gone.ts';
 import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
 import { revealInList } from './article-list-store.ts';
-import { connectPlayer, reset } from './player.ts';
+import { articleGone, connectPlayer, reset } from './player.ts';
 import { usePlayerStore } from './player-store.ts';
 
 export const ARTICLES_PATH = '/';
@@ -42,6 +43,8 @@ export function PlayerHost() {
       }),
     [queryClient, router],
   );
+
+  useEffect(() => provideArticleGone(articleGone), []);
 
   useEffect(() => onSignOut(reset), []);
 

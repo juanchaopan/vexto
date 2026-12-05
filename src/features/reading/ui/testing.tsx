@@ -131,11 +131,14 @@ export function renderScreen(screen: ReactNode) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <PlayerHost />
-      {screen}
-      <ToastViewport />
-    </QueryClientProvider>,
-  );
+  return {
+    queryClient,
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        <PlayerHost />
+        {screen}
+        <ToastViewport />
+      </QueryClientProvider>,
+    ),
+  };
 }

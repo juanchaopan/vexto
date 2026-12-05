@@ -97,3 +97,48 @@
     animation: none;
   }
 }
+
+/* Syntax-tree connector lines for the sentence grammar card (.docs/design/screens.md, 83-84):
+   a vertical hairline that stops at the last sibling and a short horizontal stub into each node. */
+.grammar-tree,
+.grammar-tree ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.grammar-tree ul {
+  margin-left: 6px;
+}
+
+.grammar-tree li {
+  position: relative;
+  padding: 3px 0 3px 18px;
+}
+
+.grammar-tree li::before,
+.grammar-tree li::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  border-color: color-mix(in srgb, var(--color-muted) 55%, var(--color-line));
+  border-style: solid;
+  border-width: 0;
+}
+
+.grammar-tree li::before {
+  top: 0;
+  bottom: 0;
+  border-left-width: 1px;
+}
+
+.grammar-tree li:last-child::before {
+  bottom: auto;
+  height: 15px;
+}
+
+.grammar-tree li::after {
+  top: 15px;
+  width: 9px;
+  border-top-width: 1px;
+}
