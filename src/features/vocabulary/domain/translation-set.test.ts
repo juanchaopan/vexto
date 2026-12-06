@@ -1,7 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { distractorProblems, translationSet, type TranslationRandom } from './translation-set.ts';
+import {
+  distractorProblems,
+  meaningKey,
+  translationSet,
+  type TranslationRandom,
+} from './translation-set.ts';
 
 const CORRECT = '有韧性的；经得起损耗的';
+
+describe('meaningKey', () => {
+  it('strips whitespace, punctuation and symbols so equivalent meanings match', () => {
+    expect(meaningKey('坚韧的。')).toBe('坚韧的');
+    expect(meaningKey('  坚 韧的！ ')).toBe('坚韧的');
+    expect(meaningKey('有韧性的；经得起损耗的')).toBe('有韧性的经得起损耗的');
+    expect(meaningKey('观点/视角（正式）+')).toBe('观点视角正式');
+    expect(meaningKey('  ...！？ ')).toBe('');
+  });
+
+  it('normalizes Unicode text to NFC', () => {
+    expect(meaningKey('cafe\u0301')).toBe(meaningKey('caf\u00e9'));
+  });
+});
 
 describe('distractorProblems', () => {
   it('accepts three different wrong meanings of about the same length', () => {

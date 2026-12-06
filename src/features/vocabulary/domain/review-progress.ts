@@ -15,6 +15,9 @@ export type ModeProgress = { round: number; dueAt: string | null };
 
 export type CardProgress = Record<ReviewMode, ModeProgress>;
 
+/** A card's derived learning state, computed from its three progress rows. */
+export type CardState = 'new' | 'ongoing' | 'archived';
+
 /** The progress a new card starts with in every mode: round 0, not due. */
 export function newProgress(): ModeProgress {
   return { round: 0, dueAt: null };
@@ -23,6 +26,29 @@ export function newProgress(): ModeProgress {
 /** A new card's progress: every mode at round 0, not due. */
 export function newCardProgress(): CardProgress {
   return { speak: newProgress(), spell: newProgress(), translate: newProgress() };
+}
+
+function isComplete(mode: ModeProgress): boolean {
+  return mode.round >= FINAL_ROUND;
+}
+
+function isUnanswered(mode: ModeProgress): boolean {
+  return mode.round === 0 && mode.dueAt === null;
+}
+
+/**
+ * The derived state of a card (.docs/design/data.md, review_progress): `archived` once every mode
+ * reaches the final round; `new` when not archived and every unfinished mode is still unanswered
+ * (round 0 with no due time); `ongoing` otherwise.
+ */
+export function cardState(progress: CardProgress): CardState {
+  if (REVIEW_MODES.every((mode) => isComplete(progress[mode]))) {
+    return 'archived';
+  }
+  if (REVIEW_MODES.every((mode) => isComplete(progress[mode]) || isUnanswered(progress[mode]))) {
+    return 'new';
+  }
+  return 'ongoing';
 }
 
 /**
