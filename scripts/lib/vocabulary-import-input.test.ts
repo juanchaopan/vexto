@@ -6,6 +6,8 @@ import { withTempDir } from './node-tools.ts';
 import {
   cardDedupKey,
   EXAMPLE_MAX_CHARACTERS,
+  MAX_IMPORT_ACCEPTED_FORMS,
+  MAX_IMPORT_EXAMPLES,
   prepareVocabularyCard,
   readLocalVocabularyEntries,
   VocabularyImportError,
@@ -303,6 +305,67 @@ describe('prepareVocabularyCard', () => {
         skipModes: [],
       }),
     ).toEqual({ ok: false, reason: 'invalid_distractors' });
+  });
+
+  it('rejects NUL bytes, non-whitespace control characters, and lone UTF-16 surrogates while allowing tabs and newlines in examples', () => {
+    for (const badChar of ['\u0000', '\u0007', '\uD800']) {
+      expect(
+        prepareVocabularyCard(validCard({ meaningZh: `考虑到${badChar}顾及` }), {
+          skipModes: ['translate'],
+        }),
+      ).toEqual({ ok: false, reason: 'invalid_meaning' });
+      expect(
+        prepareVocabularyCard(
+          validCard({ examples: [`Planners take into account${badChar} traffic.`] }),
+          { skipModes: ['translate'] },
+        ),
+      ).toEqual({ ok: false, reason: 'invalid_examples' });
+      expect(
+        prepareVocabularyCard(
+          validCard({ distractors: [`无视${badChar}规定`, '推迟决定', '提出异议'] }),
+          { skipModes: [] },
+        ),
+      ).toEqual({ ok: false, reason: 'invalid_distractors' });
+    }
+
+    const withWhitespace = prepareVocabularyCard(
+      validCard({ examples: ['Planners\tmust\ntake into account local traffic.'] }),
+      { skipModes: ['translate'] },
+    );
+    expect(withWhitespace.ok).toBe(true);
+    if (withWhitespace.ok) {
+      expect(withWhitespace.card.examples[0].text).toBe(
+        'Planners must take into account local traffic.',
+      );
+    }
+  });
+
+  it('rejects blank acceptedForms alongside valid ones and excessive acceptedForms or examples counts', () => {
+    expect(
+      prepareVocabularyCard(validCard({ acceptedForms: ['take into account', '   '] }), {
+        skipModes: ['translate'],
+      }),
+    ).toEqual({ ok: false, reason: 'invalid_forms' });
+
+    const tooManyForms = Array.from(
+      { length: MAX_IMPORT_ACCEPTED_FORMS + 1 },
+      (_, index) => `form${index}`,
+    );
+    expect(
+      prepareVocabularyCard(validCard({ lemma: 'form0', acceptedForms: tooManyForms }), {
+        skipModes: ['translate'],
+      }),
+    ).toEqual({ ok: false, reason: 'invalid_forms' });
+
+    const tooManyExamples = Array.from(
+      { length: MAX_IMPORT_EXAMPLES + 1 },
+      (_, index) => `Planners take into account case ${index}.`,
+    );
+    expect(
+      prepareVocabularyCard(validCard({ examples: tooManyExamples }), {
+        skipModes: ['translate'],
+      }),
+    ).toEqual({ ok: false, reason: 'invalid_examples' });
   });
 
   it('normalizes meaning punctuation in cardDedupKey while keeping distinct pos and meanings separate', () => {

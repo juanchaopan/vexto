@@ -572,6 +572,109 @@ describe('idempotent re-run, polysemy and batch isolation', () => {
       receipts: 0,
     });
   });
+
+  it('rejects NUL bytes and lone UTF-16 surrogates consistently as skippedInvalid in both --dry-run and formal import', async () => {
+    const member = await createMember();
+    const batchPath = await writeJsonFile('invalid-db-text.json', [
+      {
+        lemma: 'nullmeaning',
+        pos: 'noun',
+        meaningZh: '包含\u0000空字节',
+        acceptedForms: ['nullmeaning'],
+        examples: ['A nullmeaning card must be skipped.'],
+        distractors: ['选项一', '选项二', '选项三'],
+      },
+      {
+        lemma: 'surrogateexample',
+        pos: 'noun',
+        meaningZh: '孤立代理例句',
+        acceptedForms: ['surrogateexample'],
+        examples: ['This surrogateexample contains \uD800 inside.'],
+        distractors: ['选项一', '选项二', '选项三'],
+      },
+      {
+        lemma: 'nulldistractor',
+        pos: 'noun',
+        meaningZh: '正常中文释义',
+        acceptedForms: ['nulldistractor'],
+        examples: ['The nulldistractor card has a bad distractor.'],
+        distractors: ['干扰\u0000项', '选项二', '选项三'],
+      },
+      {
+        lemma: 'surrogatemeaning',
+        pos: 'noun',
+        meaningZh: '孤立\uD800代理',
+        acceptedForms: ['surrogatemeaning'],
+        examples: ['The surrogatemeaning card must be skipped.'],
+        distractors: ['选项一', '选项二', '选项三'],
+      },
+      {
+        lemma: 'coherent',
+        pos: 'adjective',
+        meaningZh: '连贯的；条理清晰的',
+        acceptedForms: ['coherent'],
+        examples: ['Her coherent argument convinced the panel.'],
+        distractors: ['混乱的', '模糊的', '冗长的'],
+      },
+    ]);
+
+    const expectedItems = [
+      ['skipped_invalid', 'invalid_meaning'],
+      ['skipped_invalid', 'invalid_examples'],
+      ['skipped_invalid', 'invalid_distractors'],
+      ['skipped_invalid', 'invalid_meaning'],
+      ['imported', undefined],
+    ];
+
+    const drySummary = await importLocalVocabulary({
+      inputPath: batchPath,
+      email: member.email,
+      skipModes: [],
+      dryRun: true,
+      database: importDb,
+    });
+    expect(drySummary).toMatchObject({
+      dryRun: true,
+      total: 5,
+      imported: 1,
+      skippedDuplicate: 0,
+      skippedInvalid: 4,
+      failed: 0,
+    });
+    expect(drySummary.items.map((item) => [item.status, item.reason])).toEqual(expectedItems);
+    expect(await memberCounts(member.id)).toEqual({
+      cards: 0,
+      examples: 0,
+      translation_sets: 0,
+      progress: 0,
+      usage: 0,
+      receipts: 0,
+    });
+
+    const formalSummary = await importLocalVocabulary({
+      inputPath: batchPath,
+      email: member.email,
+      skipModes: [],
+      database: importDb,
+    });
+    expect(formalSummary).toMatchObject({
+      dryRun: false,
+      total: 5,
+      imported: 1,
+      skippedDuplicate: 0,
+      skippedInvalid: 4,
+      failed: 0,
+    });
+    expect(formalSummary.items.map((item) => [item.status, item.reason])).toEqual(expectedItems);
+    expect(await memberCounts(member.id)).toEqual({
+      cards: 1,
+      examples: 1,
+      translation_sets: 1,
+      progress: 3,
+      usage: 0,
+      receipts: 0,
+    });
+  });
 });
 
 describe('formal import without skipping translate', () => {

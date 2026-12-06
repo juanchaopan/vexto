@@ -167,6 +167,11 @@ describe('importLocalVocabulary', () => {
         skippedModes: [],
       });
       expect(fake.transactionCount()).toBe(1);
+      expect(
+        fake.queries.some((q) =>
+          q.text.startsWith('SELECT lemma_key, pos, meaning_zh FROM vocabulary_cards'),
+        ),
+      ).toBe(false);
 
       const txQueries = fake.queries.filter((query) => query.inTransaction);
       expect(txQueries[0].text).toContain('FOR UPDATE');
@@ -284,20 +289,27 @@ describe('importLocalVocabulary', () => {
       ];
       await writeFile(filePath, JSON.stringify(batch), 'utf8');
 
+      const committedCards = [
+        { lemmaKey: 'resilient', pos: 'adjective', meaningZh: '坚韧的。' },
+        { lemmaKey: 'swift', pos: 'adjective', meaningZh: '迅速的' },
+      ];
       const fake = createFakeDatabase((statement, inTransaction) => {
         if (statement.text.includes('FROM members')) {
           return [{ id: MEMBER_ID, status: 'active' }];
         }
-        if (
-          !inTransaction &&
-          statement.text.includes('FROM vocabulary_cards WHERE owner_id = $1')
-        ) {
-          return [{ lemma_key: 'resilient', pos: 'adjective', meaning_zh: '坚韧的。' }];
-        }
         if (inTransaction && statement.text.includes('SELECT meaning_zh FROM vocabulary_cards')) {
-          return statement.params[1] === 'swift' ? [{ meaning_zh: '迅速的' }] : [];
+          return committedCards
+            .filter(
+              (row) => row.lemmaKey === statement.params[1] && row.pos === statement.params[2],
+            )
+            .map((row) => ({ meaning_zh: row.meaningZh }));
         }
         if (statement.text.startsWith('INSERT INTO vocabulary_cards')) {
+          committedCards.push({
+            lemmaKey: String(statement.params[2]),
+            pos: String(statement.params[3]),
+            meaningZh: String(statement.params[4]),
+          });
           return [{ id: '55555555-5555-4555-8555-555555555555' }];
         }
         return [];
@@ -323,15 +335,29 @@ describe('importLocalVocabulary', () => {
         'skipped_duplicate',
         'skipped_duplicate',
       ]);
+      expect(fake.transactionCount()).toBe(4);
+      expect(
+        fake.queries.some((q) =>
+          q.text.startsWith('SELECT lemma_key, pos, meaning_zh FROM vocabulary_cards'),
+        ),
+      ).toBe(false);
     });
   });
 
-  it('performs zero transactions or write queries during --dry-run while tracking in-batch duplicates', async () => {
+  it('performs zero transactions or write queries during --dry-run while loading existing cards and tracking in-batch duplicates', async () => {
     await withTempDir('vexto-vocab-dry-', async (dir) => {
       const filePath = path.join(dir, 'cards.json');
       await writeFile(
         filePath,
         JSON.stringify([
+          makeCard({
+            lemma: 'resilient',
+            pos: 'adjective',
+            meaningZh: '坚韧的',
+            acceptedForms: ['resilient'],
+            examples: ['She is resilient.'],
+            distractors: undefined,
+          }),
           makeCard({ distractors: undefined }),
           makeCard({ meaningZh: '考虑到；顾及！', distractors: undefined }),
         ]),
@@ -341,6 +367,9 @@ describe('importLocalVocabulary', () => {
       const fake = createFakeDatabase((statement) => {
         if (statement.text.includes('FROM members')) {
           return [{ id: MEMBER_ID, status: 'active' }];
+        }
+        if (statement.text.startsWith('SELECT lemma_key, pos, meaning_zh FROM vocabulary_cards')) {
+          return [{ lemma_key: 'resilient', pos: 'adjective', meaning_zh: '坚韧的。' }];
         }
         return [];
       });
@@ -355,13 +384,18 @@ describe('importLocalVocabulary', () => {
 
       expect(summary).toMatchObject({
         dryRun: true,
-        total: 2,
+        total: 3,
         imported: 1,
-        skippedDuplicate: 1,
+        skippedDuplicate: 2,
         skippedInvalid: 0,
         failed: 0,
       });
       expect(fake.transactionCount()).toBe(0);
+      expect(
+        fake.queries.some((q) =>
+          q.text.startsWith('SELECT lemma_key, pos, meaning_zh FROM vocabulary_cards'),
+        ),
+      ).toBe(true);
       expect(fake.queries.every((q) => q.text.startsWith('SELECT '))).toBe(true);
     });
   });
@@ -474,6 +508,124 @@ describe('importLocalVocabulary', () => {
         }),
       ).rejects.toThrow(/Target member is no longer active/);
       expect(lockCalls).toBe(1);
+    });
+  });
+
+  it('still checks member revocation in a transaction for cards that already exist in the database', async () => {
+    await withTempDir('vexto-vocab-mid-revoke-', async (dir) => {
+      const filePath = path.join(dir, 'cards.json');
+      await writeFile(
+        filePath,
+        JSON.stringify([
+          makeCard({
+            lemma: 'first',
+            pos: 'adjective',
+            acceptedForms: ['first'],
+            examples: ['First step works.'],
+            meaningZh: '第一的',
+            distractors: undefined,
+          }),
+          makeCard({
+            lemma: 'existing',
+            pos: 'adjective',
+            acceptedForms: ['existing'],
+            examples: ['Existing cards stay checked.'],
+            meaningZh: '已存在的',
+            distractors: undefined,
+          }),
+        ]),
+        'utf8',
+      );
+
+      let lockCalls = 0;
+      const fake = createFakeDatabase((statement, inTransaction) => {
+        if (!inTransaction && statement.text.includes('FROM members')) {
+          return [{ id: MEMBER_ID, status: 'active' }];
+        }
+        if (inTransaction && statement.text.includes('FOR UPDATE')) {
+          lockCalls += 1;
+          return [{ id: MEMBER_ID, status: lockCalls === 1 ? 'active' : 'revoked' }];
+        }
+        if (inTransaction && statement.text.includes('SELECT meaning_zh FROM vocabulary_cards')) {
+          return statement.params[1] === 'existing' ? [{ meaning_zh: '已存在的' }] : [];
+        }
+        if (statement.text.startsWith('INSERT INTO vocabulary_cards')) {
+          return [{ id: '77777777-7777-4777-8777-777777777777' }];
+        }
+        return [];
+      });
+
+      await expect(
+        importLocalVocabulary({
+          inputPath: filePath,
+          email: 'user@example.com',
+          skipModes: ['translate'],
+          database: fake.database,
+        }),
+      ).rejects.toThrow(/Target member is no longer active/);
+      expect(lockCalls).toBe(2);
+      expect(
+        fake.queries.some((q) =>
+          q.text.startsWith('SELECT lemma_key, pos, meaning_zh FROM vocabulary_cards'),
+        ),
+      ).toBe(false);
+    });
+  });
+
+  it('propagates errors thrown by onProgress instead of recording them as db_error failures', async () => {
+    await withTempDir('vexto-vocab-progress-err-', async (dir) => {
+      const filePath = path.join(dir, 'cards.json');
+      await writeFile(
+        filePath,
+        JSON.stringify([
+          makeCard({
+            lemma: 'first',
+            pos: 'adjective',
+            acceptedForms: ['first'],
+            examples: ['First step works.'],
+            meaningZh: '第一的',
+            distractors: undefined,
+          }),
+          makeCard({
+            lemma: 'second',
+            pos: 'adjective',
+            acceptedForms: ['second'],
+            examples: ['Second step waits.'],
+            meaningZh: '第二的',
+            distractors: undefined,
+          }),
+        ]),
+        'utf8',
+      );
+
+      const fake = createFakeDatabase((statement) => {
+        if (statement.text.includes('FROM members')) {
+          return [{ id: MEMBER_ID, status: 'active' }];
+        }
+        if (statement.text.startsWith('INSERT INTO vocabulary_cards')) {
+          return [{ id: '88888888-8888-4888-8888-888888888888' }];
+        }
+        return [];
+      });
+
+      const seenStatuses: string[] = [];
+      await expect(
+        importLocalVocabulary({
+          inputPath: filePath,
+          email: 'user@example.com',
+          skipModes: ['translate'],
+          database: fake.database,
+          onProgress: (event) => {
+            seenStatuses.push(`${event.status}:${event.reason ?? ''}`);
+            if (event.status === 'imported') {
+              throw new Error('progress callback failed');
+            }
+          },
+        }),
+      ).rejects.toThrow('progress callback failed');
+
+      expect(seenStatuses).toEqual(['imported:']);
+      expect(fake.transactionCount()).toBe(1);
     });
   });
 });

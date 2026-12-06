@@ -251,7 +251,7 @@ async function loadExistingCardKeys(
   return new Set(rows.map((row) => cardDedupKey(row.lemma_key, row.pos, row.meaning_zh)));
 }
 
-type CardInsertResult = { outcome: 'duplicate' } | { outcome: 'imported'; cardId?: string };
+type CardInsertResult = { outcome: 'duplicate' } | { outcome: 'imported'; cardId: string };
 
 async function insertCardInTransaction(
   database: VocabularyImportDatabase,
@@ -323,8 +323,8 @@ export async function importLocalVocabulary(
   options.onMemberVerified?.();
 
   const entries = await readLocalVocabularyEntries(options.inputPath);
-  const existingKeys =
-    entries.length > 0 ? await loadExistingCardKeys(options.database, ownerId) : new Set<string>();
+  const dryRunKeys =
+    dryRun && entries.length > 0 ? await loadExistingCardKeys(options.database, ownerId) : null;
 
   const total = entries.length;
   const items: LocalVocabularyImportItemResult[] = [];
@@ -358,23 +358,8 @@ export async function importLocalVocabulary(
     }
 
     const { card } = prepared;
-    if (existingKeys.has(card.dedupKey)) {
-      record({
-        label: entry.label,
-        index,
-        total,
-        status: 'skipped_duplicate',
-        reason: 'duplicate_card',
-      });
-      continue;
-    }
-
-    try {
-      const result: CardInsertResult = dryRun
-        ? { outcome: 'imported' }
-        : await insertCardInTransaction(options.database, ownerId, card, skipModeSet);
-      existingKeys.add(card.dedupKey);
-      if (result.outcome === 'duplicate') {
+    if (dryRunKeys !== null) {
+      if (dryRunKeys.has(card.dedupKey)) {
         record({
           label: entry.label,
           index,
@@ -383,16 +368,22 @@ export async function importLocalVocabulary(
           reason: 'duplicate_card',
         });
       } else {
+        dryRunKeys.add(card.dedupKey);
         record({
           label: entry.label,
           index,
           total,
           status: 'imported',
-          ...(result.cardId !== undefined ? { cardId: result.cardId } : {}),
           exampleCount: card.examples.length,
           skippedModes: [...skipModes],
         });
       }
+      continue;
+    }
+
+    let result: CardInsertResult;
+    try {
+      result = await insertCardInTransaction(options.database, ownerId, card, skipModeSet);
     } catch (error) {
       if (error instanceof VocabularyImportError) {
         throw error;
@@ -403,6 +394,27 @@ export async function importLocalVocabulary(
         total,
         status: 'failed',
         reason: classifyCardDbError(error),
+      });
+      continue;
+    }
+
+    if (result.outcome === 'duplicate') {
+      record({
+        label: entry.label,
+        index,
+        total,
+        status: 'skipped_duplicate',
+        reason: 'duplicate_card',
+      });
+    } else {
+      record({
+        label: entry.label,
+        index,
+        total,
+        status: 'imported',
+        cardId: result.cardId,
+        exampleCount: card.examples.length,
+        skippedModes: [...skipModes],
       });
     }
   }

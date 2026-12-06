@@ -34,7 +34,14 @@ import { stripControlChars } from './local-import-cli.ts';
 /** Maximum normalized length of a locally imported example sentence, matching vexto-tts. */
 export const EXAMPLE_MAX_CHARACTERS = SPEECH_TEXT_MAX_LENGTH;
 
+/** Maximum number of accepted forms accepted on one locally imported card. */
+export const MAX_IMPORT_ACCEPTED_FORMS = 50;
+
+/** Maximum number of example sentences accepted on one locally imported card. */
+export const MAX_IMPORT_EXAMPLES = 20;
+
 const HAN = /\p{Script=Han}/u;
+const CONTROL_CHAR = /\p{Cc}/u;
 const PART_OF_SPEECH_SET = new Set<string>(PARTS_OF_SPEECH);
 
 const rawCardSchema = z.strictObject({
@@ -99,6 +106,10 @@ const defaultTranslationRandom: TranslationRandom = {
 
 function tidy(text: string): string {
   return text.normalize('NFC').trim().replace(/\s+/gu, ' ');
+}
+
+function hasInvalidDatabaseText(raw: string, tidied: string): boolean {
+  return !raw.isWellFormed() || CONTROL_CHAR.test(tidied);
 }
 
 function compareNames(a: string, b: string): number {
@@ -187,14 +198,20 @@ function prepareExamples(
 ):
   | { ok: true; examples: PreparedVocabularyExample[] }
   | { ok: false; reason: VocabularyInvalidReason } {
-  if (rawExamples.length === 0) {
+  if (rawExamples.length === 0 || rawExamples.length > MAX_IMPORT_EXAMPLES) {
     return { ok: false, reason: 'invalid_examples' };
   }
   const seen = new Set<string>();
   const prepared: PreparedVocabularyExample[] = [];
   for (let index = 0; index < rawExamples.length; index += 1) {
-    const text = tidy(rawExamples[index]);
-    if (text === '' || HAN.test(text) || text.length > EXAMPLE_MAX_CHARACTERS) {
+    const rawExample = rawExamples[index];
+    const text = tidy(rawExample);
+    if (
+      text === '' ||
+      hasInvalidDatabaseText(rawExample, text) ||
+      HAN.test(text) ||
+      text.length > EXAMPLE_MAX_CHARACTERS
+    ) {
       return { ok: false, reason: 'invalid_examples' };
     }
     const lowered = text.toLowerCase();
@@ -233,6 +250,7 @@ function prepareTranslation(
   }
   const tidied = distractors.map(tidy);
   if (
+    distractors.some((rawItem, index) => hasInvalidDatabaseText(rawItem, tidied[index])) ||
     tidied.some((item) => meaningProblems(item).length > 0) ||
     distractorProblems(meaningZh, tidied).length > 0
   ) {
@@ -270,15 +288,22 @@ export function prepareVocabularyCard(
   const pos = data.pos;
 
   const meaningZh = tidy(data.meaningZh);
-  if (meaningZh === '' || meaningProblems(meaningZh).length > 0) {
+  if (
+    meaningZh === '' ||
+    hasInvalidDatabaseText(data.meaningZh, meaningZh) ||
+    meaningProblems(meaningZh).length > 0
+  ) {
     return { ok: false, reason: 'invalid_meaning' };
   }
 
-  const nonEmptyForms = data.acceptedForms.map(tidy).filter((form) => form !== '');
-  if (nonEmptyForms.length === 0) {
+  if (data.acceptedForms.length === 0 || data.acceptedForms.length > MAX_IMPORT_ACCEPTED_FORMS) {
     return { ok: false, reason: 'invalid_forms' };
   }
-  const acceptedForms = acceptedFormsWith(lemma, nonEmptyForms);
+  const tidiedForms = data.acceptedForms.map(tidy);
+  if (tidiedForms.some((form) => form === '')) {
+    return { ok: false, reason: 'invalid_forms' };
+  }
+  const acceptedForms = acceptedFormsWith(lemma, tidiedForms);
   if (
     formProblems(lemma, acceptedForms).length > 0 ||
     acceptedForms.some((form) => form.length > SPELL_ANSWER_MAX_LENGTH)
