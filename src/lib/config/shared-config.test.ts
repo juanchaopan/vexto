@@ -24,13 +24,14 @@ describe('the committed shared configuration', () => {
     expect(parseSharedConfig(committed)).toEqual(sharedConfig);
   });
 
-  it('has terms version 1, the four categories and the five feeds of the first version', () => {
+  it('has terms version 1, the committed categories and the committed feeds', () => {
     expect(sharedConfig.terms).toEqual({ version: 1, date: '2026-11-22' });
-    expect(sharedConfig.categories.map((category) => category.key)).toEqual([
-      'technology',
-      'science',
-      'health',
-      'history',
+    expect(sharedConfig.categories.map((category) => [category.key, category.name])).toEqual([
+      ['technology', 'Technology'],
+      ['science', 'Science'],
+      ['health', 'Health'],
+      ['history', 'History'],
+      ['reading', 'Reading'],
     ]);
     expect(sharedConfig.feeds.map((feed) => [feed.key, feed.category, feed.mark])).toEqual([
       ['nasa-technology', 'technology', 'NT'],
@@ -38,7 +39,16 @@ describe('the committed shared configuration', () => {
       ['nih-research-matters', 'health', 'NH'],
       ['nist-news', 'technology', 'NS'],
       ['loc-inside-adams', 'history', 'IA'],
+      ['reading-archive', 'reading', 'RA'],
     ]);
+    expect(sharedConfig.feeds.find((feed) => feed.key === 'reading-archive')).toEqual({
+      key: 'reading-archive',
+      name: 'Reading Archive',
+      category: 'reading',
+      mark: 'RA',
+      color: '#5b5ea6',
+      attribution: 'Personal reading archive.',
+    });
   });
 });
 

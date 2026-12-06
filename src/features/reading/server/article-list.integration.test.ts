@@ -5,6 +5,7 @@
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PAGE_SIZE } from '../../../lib/api/cursor.ts';
+import { sharedConfig } from '../../../lib/config/shared-config.ts';
 import type { Database } from '../../../lib/db/client.ts';
 import { isolatedDatabase, type IsolatedDatabase } from '../../collection/testing.ts';
 import { insertArticle, insertMember, insertVisit, type ArticleSeed } from '../testing.ts';
@@ -353,13 +354,7 @@ describe('filters', () => {
     await insertArticle(db, { feedKey: 'retired-feed' });
 
     const { meta } = await batch({
-      feed: [
-        'nasa-technology',
-        'nasa-aeronautics',
-        'nih-research-matters',
-        'nist-news',
-        'loc-inside-adams',
-      ],
+      feed: sharedConfig.feeds.map((feed) => feed.key),
     });
 
     expect(meta.totalCount).toBe(5);

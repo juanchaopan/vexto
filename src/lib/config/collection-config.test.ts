@@ -45,8 +45,14 @@ describe('the committed collection configuration', () => {
     expect(parseCollectionConfig(committed)).toEqual(collectionConfig);
   });
 
-  it('collects every feed of the shared configuration twice a day at 09:00 in New York', () => {
-    expect(feedKeys).toEqual(sharedConfig.feeds.map((feed) => feed.key));
+  it('collects the five scheduled feeds twice a day at 09:00 in New York, leaving static sources uncollected', () => {
+    expect(feedKeys).toEqual([
+      'nasa-technology',
+      'nasa-aeronautics',
+      'nih-research-matters',
+      'nist-news',
+      'loc-inside-adams',
+    ]);
     for (const feed of Object.values(collectionConfig.feeds)) {
       expect(feed).toMatchObject({
         timeZone: 'America/New_York',
