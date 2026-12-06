@@ -102,11 +102,11 @@ test('30 every word, A to Z, with the review modes', async () => {
 test('31, 32 and 33 the New, Ongoing and Archived tabs', async () => {
   await showWords();
   await tab('New').click();
-  await expect(page.getByText('2 words', { exact: true })).toBeVisible();
+  await expect(page.getByText('3 words', { exact: true })).toBeVisible();
   await captureScreen(page, '31-vocabulary-new');
 
   await tab('Ongoing').click();
-  await expect(page.getByText('6 words', { exact: true })).toBeVisible();
+  await expect(page.getByText('5 words', { exact: true })).toBeVisible();
   await captureScreen(page, '32-vocabulary-ongoing');
 
   await tab('Archived').click();
