@@ -10,6 +10,7 @@ import {
   type ReviewMode,
 } from '../../src/features/vocabulary/domain/review-progress.ts';
 import type { TranslationRandom } from '../../src/features/vocabulary/domain/translation-set.ts';
+import { extractPostgresSqlState } from './local-import-cli.ts';
 import {
   cardDedupKey,
   prepareVocabularyCard,
@@ -100,21 +101,35 @@ export const vocabularyImportStatements = {
       'RETURNING id',
     params: [ownerId, card.lemma, card.lemmaKey, card.pos, card.meaningZh, [...card.acceptedForms]],
   }),
-  insertExample: (
+  insertExamples: (
     cardId: string,
-    example: PreparedVocabularyCard['examples'][number],
-  ): VocabularyStatement => ({
-    text:
-      'INSERT INTO vocabulary_examples (id, card_id, position, text, target_ranges, content_hash) ' +
-      'VALUES (gen_random_uuid(), $1, $2, $3, $4::text::jsonb, $5)',
-    params: [
-      cardId,
-      example.position,
-      example.text,
-      JSON.stringify(example.targetRanges),
-      example.contentHash,
-    ],
-  }),
+    examples: readonly PreparedVocabularyCard['examples'][number][],
+  ): VocabularyStatement => {
+    if (examples.length === 0) {
+      throw new VocabularyImportError('A vocabulary card must have at least one example.');
+    }
+    const tuples: string[] = [];
+    const params: VocabularyStatementParam[] = [cardId];
+    for (let index = 0; index < examples.length; index += 1) {
+      const example = examples[index];
+      const offset = 2 + index * 4;
+      tuples.push(
+        `(gen_random_uuid(), $1, $${offset}, $${offset + 1}, $${offset + 2}::text::jsonb, $${offset + 3})`,
+      );
+      params.push(
+        example.position,
+        example.text,
+        JSON.stringify(example.targetRanges),
+        example.contentHash,
+      );
+    }
+    return {
+      text:
+        'INSERT INTO vocabulary_examples (id, card_id, position, text, target_ranges, content_hash) ' +
+        `VALUES ${tuples.join(', ')}`,
+      params,
+    };
+  },
   insertTranslationSet: (
     cardId: string,
     set: NonNullable<PreparedVocabularyCard['translationSet']>,
@@ -127,14 +142,23 @@ export const vocabularyImportStatements = {
   insertReviewProgress: (
     ownerId: string,
     cardId: string,
-    mode: ReviewMode,
-    round: number,
-  ): VocabularyStatement => ({
-    text:
-      'INSERT INTO review_progress (owner_id, card_id, mode, round, due_at) ' +
-      'VALUES ($1, $2, $3, $4, NULL)',
-    params: [ownerId, cardId, mode, round],
-  }),
+    skipModeSet: ReadonlySet<ReviewMode>,
+  ): VocabularyStatement => {
+    const tuples: string[] = [];
+    const params: VocabularyStatementParam[] = [ownerId, cardId];
+    for (let index = 0; index < REVIEW_MODES.length; index += 1) {
+      const mode = REVIEW_MODES[index];
+      const offset = 3 + index * 2;
+      tuples.push(`($1, $2, $${offset}, $${offset + 1}, NULL)`);
+      params.push(mode, skipModeSet.has(mode) ? FINAL_ROUND : 0);
+    }
+    return {
+      text:
+        'INSERT INTO review_progress (owner_id, card_id, mode, round, due_at) ' +
+        `VALUES ${tuples.join(', ')}`,
+      params,
+    };
+  },
 };
 
 const memberRowSchema = z.object({
@@ -183,40 +207,8 @@ export function postgresVocabularyDatabase(sql: postgres.Sql): VocabularyImportD
   };
 }
 
-const SQL_STATE = /^[0-9A-Z]{5}$/;
-const MAX_CAUSE_DEPTH = 4;
-
-function extractSqlState(error: unknown): string | undefined {
-  const seen = new Set<unknown>();
-  let current: unknown = error;
-  for (
-    let depth = 0;
-    depth <= MAX_CAUSE_DEPTH && current !== null && current !== undefined;
-    depth += 1
-  ) {
-    if (seen.has(current)) {
-      break;
-    }
-    seen.add(current);
-    if (typeof current === 'object') {
-      const record = current as Record<string, unknown>;
-      if (
-        record.name === 'PostgresError' &&
-        typeof record.code === 'string' &&
-        SQL_STATE.test(record.code)
-      ) {
-        return record.code;
-      }
-      current = 'cause' in record ? record.cause : undefined;
-    } else {
-      break;
-    }
-  }
-  return undefined;
-}
-
 function classifyCardDbError(error: unknown): string {
-  const sqlState = extractSqlState(error);
+  const sqlState = extractPostgresSqlState(error);
   return sqlState ? `db_sqlstate_${sqlState.toLowerCase()}` : 'db_error';
 }
 
@@ -259,7 +251,7 @@ async function loadExistingCardKeys(
   return new Set(rows.map((row) => cardDedupKey(row.lemma_key, row.pos, row.meaning_zh)));
 }
 
-type CardInsertResult = { outcome: 'duplicate' } | { outcome: 'imported'; cardId: string };
+type CardInsertResult = { outcome: 'duplicate' } | { outcome: 'imported'; cardId?: string };
 
 async function insertCardInTransaction(
   database: VocabularyImportDatabase,
@@ -300,20 +292,15 @@ async function insertCardInTransaction(
       throw new VocabularyImportError('Inserting a vocabulary card returned no card ID.');
     }
 
-    for (const example of card.examples) {
-      await session.query(vocabularyImportStatements.insertExample(inserted.id, example));
-    }
+    await session.query(vocabularyImportStatements.insertExamples(inserted.id, card.examples));
     if (card.translationSet !== null) {
       await session.query(
         vocabularyImportStatements.insertTranslationSet(inserted.id, card.translationSet),
       );
     }
-    for (const mode of REVIEW_MODES) {
-      const round = skipModeSet.has(mode) ? FINAL_ROUND : 0;
-      await session.query(
-        vocabularyImportStatements.insertReviewProgress(ownerId, inserted.id, mode, round),
-      );
-    }
+    await session.query(
+      vocabularyImportStatements.insertReviewProgress(ownerId, inserted.id, skipModeSet),
+    );
     return { outcome: 'imported', cardId: inserted.id };
   });
 }
@@ -341,12 +328,15 @@ export async function importLocalVocabulary(
 
   const total = entries.length;
   const items: LocalVocabularyImportItemResult[] = [];
-  let imported = 0;
-  let skippedDuplicate = 0;
-  let skippedInvalid = 0;
-  let failed = 0;
+  const counts: Record<LocalVocabularyImportStatus, number> = {
+    imported: 0,
+    skipped_duplicate: 0,
+    skipped_invalid: 0,
+    failed: 0,
+  };
 
   const record = (item: LocalVocabularyImportItemResult) => {
+    counts[item.status] += 1;
     items.push(item);
     options.onProgress?.(item);
   };
@@ -357,7 +347,6 @@ export async function importLocalVocabulary(
 
     const prepared = prepareVocabularyCard(entry.raw, { skipModes, random: options.random });
     if (!prepared.ok) {
-      skippedInvalid += 1;
       record({
         label: entry.label,
         index,
@@ -370,7 +359,6 @@ export async function importLocalVocabulary(
 
     const { card } = prepared;
     if (existingKeys.has(card.dedupKey)) {
-      skippedDuplicate += 1;
       record({
         label: entry.label,
         index,
@@ -381,25 +369,12 @@ export async function importLocalVocabulary(
       continue;
     }
 
-    if (dryRun) {
-      existingKeys.add(card.dedupKey);
-      imported += 1;
-      record({
-        label: entry.label,
-        index,
-        total,
-        status: 'imported',
-        exampleCount: card.examples.length,
-        skippedModes: [...skipModes],
-      });
-      continue;
-    }
-
     try {
-      const outcome = await insertCardInTransaction(options.database, ownerId, card, skipModeSet);
+      const result: CardInsertResult = dryRun
+        ? { outcome: 'imported' }
+        : await insertCardInTransaction(options.database, ownerId, card, skipModeSet);
       existingKeys.add(card.dedupKey);
-      if (outcome.outcome === 'duplicate') {
-        skippedDuplicate += 1;
+      if (result.outcome === 'duplicate') {
         record({
           label: entry.label,
           index,
@@ -408,13 +383,12 @@ export async function importLocalVocabulary(
           reason: 'duplicate_card',
         });
       } else {
-        imported += 1;
         record({
           label: entry.label,
           index,
           total,
           status: 'imported',
-          cardId: outcome.cardId,
+          ...(result.cardId !== undefined ? { cardId: result.cardId } : {}),
           exampleCount: card.examples.length,
           skippedModes: [...skipModes],
         });
@@ -423,7 +397,6 @@ export async function importLocalVocabulary(
       if (error instanceof VocabularyImportError) {
         throw error;
       }
-      failed += 1;
       record({
         label: entry.label,
         index,
@@ -437,10 +410,10 @@ export async function importLocalVocabulary(
   return {
     dryRun,
     total,
-    imported,
-    skippedDuplicate,
-    skippedInvalid,
-    failed,
+    imported: counts.imported,
+    skippedDuplicate: counts.skipped_duplicate,
+    skippedInvalid: counts.skipped_invalid,
+    failed: counts.failed,
     items,
   };
 }

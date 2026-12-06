@@ -178,7 +178,12 @@ describe('importLocalVocabulary', () => {
       const exampleInserts = txQueries.filter((q) =>
         q.text.startsWith('INSERT INTO vocabulary_examples'),
       );
-      expect(exampleInserts).toHaveLength(2);
+      expect(exampleInserts).toHaveLength(1);
+      expect(exampleInserts[0].text).toContain('$4::text::jsonb');
+      expect(exampleInserts[0].text).toContain('$8::text::jsonb');
+      expect(exampleInserts[0].params).toHaveLength(1 + 2 * 4);
+      expect(exampleInserts[0].params[1]).toBe(0);
+      expect(exampleInserts[0].params[5]).toBe(1);
 
       const translationInserts = txQueries.filter((q) =>
         q.text.startsWith('INSERT INTO translation_sets'),
@@ -188,11 +193,8 @@ describe('importLocalVocabulary', () => {
       const progressInserts = txQueries.filter((q) =>
         q.text.startsWith('INSERT INTO review_progress'),
       );
-      expect(progressInserts.map((q) => [q.params[2], q.params[3]])).toEqual([
-        ['speak', 0],
-        ['spell', 0],
-        ['translate', 0],
-      ]);
+      expect(progressInserts).toHaveLength(1);
+      expect(progressInserts[0].params.slice(2)).toEqual(['speak', 0, 'spell', 0, 'translate', 0]);
     });
   });
 
@@ -227,10 +229,14 @@ describe('importLocalVocabulary', () => {
       const progressInserts = fake.queries.filter((q) =>
         q.text.startsWith('INSERT INTO review_progress'),
       );
-      expect(progressInserts.map((q) => [q.params[2], q.params[3]])).toEqual([
-        ['speak', FINAL_ROUND],
-        ['spell', 0],
-        ['translate', FINAL_ROUND],
+      expect(progressInserts).toHaveLength(1);
+      expect(progressInserts[0].params.slice(2)).toEqual([
+        'speak',
+        FINAL_ROUND,
+        'spell',
+        0,
+        'translate',
+        FINAL_ROUND,
       ]);
     });
   });

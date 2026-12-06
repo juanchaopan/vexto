@@ -7,18 +7,11 @@
 // Reads NEON_CLI_VERSION from the environment and target settings from scripts/neon-targets.json.
 // The PostgreSQL connection string comes from `neonctl` stdout into process memory only: it is
 // never printed, written to disk, placed in environment variables, or passed on any command line.
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import postgres from 'postgres';
-import {
-  connectionStringArgs,
-  neonTarget,
-  parseNeonTargets,
-  readConnectionString,
-  type NeonTarget,
-  type NeonTargets,
-} from './lib/neon-targets.ts';
-import { pnpmSecretOutput, repoRoot } from './lib/node-tools.ts';
+import { fetchNeonDatabaseUrl, readNeonTargetsFile } from './lib/local-import-cli.ts';
+import { neonTarget, type NeonTargets } from './lib/neon-targets.ts';
+import { repoRoot } from './lib/node-tools.ts';
 import {
   describeVocabularyImportError,
   formatVocabularyImportItemLine,
@@ -32,38 +25,11 @@ import { importLocalVocabulary, postgresVocabularyDatabase } from './lib/vocabul
 
 const targetsConfigFile = path.join(repoRoot, 'scripts', 'neon-targets.json');
 
-async function fetchDatabaseUrl(
-  neonCliVersion: string | undefined,
-  target: NeonTarget,
-  targetName: string,
-): Promise<string> {
-  let args: string[];
-  try {
-    args = connectionStringArgs(neonCliVersion, target);
-  } catch (error) {
-    throw new VocabularyImportCommandError(
-      error instanceof Error ? error.message : 'NEON_CLI_VERSION is invalid.',
-    );
-  }
-  try {
-    return readConnectionString(await pnpmSecretOutput(args));
-  } catch {
-    throw new VocabularyImportCommandError(
-      `The Neon CLI gave no connection string for ${targetName}. Check that it is logged in ` +
-        `(pnpm dlx neonctl@${neonCliVersion} auth) and that scripts/neon-targets.json names the right project, branch and database.`,
-    );
-  }
-}
-
 function loadCommandAndTargets(): { command: ImportVocabularyCommand; targets: NeonTargets } {
-  let targets: NeonTargets;
-  try {
-    targets = parseNeonTargets(readFileSync(targetsConfigFile, 'utf8'));
-  } catch (error) {
-    throw new VocabularyImportCommandError(
-      error instanceof Error ? error.message : 'scripts/neon-targets.json could not be read.',
-    );
-  }
+  const targets = readNeonTargetsFile(
+    targetsConfigFile,
+    (message) => new VocabularyImportCommandError(message),
+  );
   const command = parseImportVocabularyArgs(process.argv.slice(2), targets);
   return { command, targets };
 }
@@ -83,7 +49,12 @@ const target = neonTarget(targets, command.target);
 
 let connectionString: string;
 try {
-  connectionString = await fetchDatabaseUrl(neonCliVersion, target, command.target);
+  connectionString = await fetchNeonDatabaseUrl(
+    neonCliVersion,
+    target,
+    command.target,
+    (message) => new VocabularyImportCommandError(message),
+  );
   console.log(
     `Resolved target ${command.target} via Neon CLI (database${command.dryRun ? ', dry-run' : ''}).`,
   );

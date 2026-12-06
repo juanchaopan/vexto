@@ -6,6 +6,13 @@ import {
   REVIEW_MODES,
   type ReviewMode,
 } from '../../src/features/vocabulary/domain/review-progress.ts';
+import {
+  describeSafeImportError,
+  formatImportSummary,
+  parseImportFlags,
+  sanitizeReasonCode,
+  stripControlChars,
+} from './local-import-cli.ts';
 import { neonTarget, type NeonTargets } from './neon-targets.ts';
 import {
   VocabularyImportError,
@@ -33,58 +40,6 @@ type OptionFlag = '--input' | '--target' | '--email' | '--skip-modes';
 const OPTION_FLAGS = new Set<OptionFlag>(['--input', '--target', '--email', '--skip-modes']);
 const REVIEW_MODE_SET = new Set<string>(REVIEW_MODES);
 const emailSchema = z.email();
-
-function parseFlagList(argv: readonly string[]): {
-  options: Partial<Record<OptionFlag, string>>;
-  dryRun: boolean;
-} {
-  const options: Partial<Record<OptionFlag, string>> = {};
-  let dryRun = false;
-
-  for (let i = 0; i < argv.length;) {
-    const token = argv[i];
-    if (token === '--dry-run') {
-      if (dryRun) {
-        throw new VocabularyImportCommandError('Give --dry-run only once.');
-      }
-      dryRun = true;
-      i += 1;
-      continue;
-    }
-
-    const eqPos = token.indexOf('=');
-    const flagName = (eqPos === -1 ? token : token.slice(0, eqPos)) as OptionFlag;
-    if (OPTION_FLAGS.has(flagName)) {
-      if (options[flagName] !== undefined) {
-        throw new VocabularyImportCommandError(`Give ${flagName} only once.`);
-      }
-      let value: string;
-      if (eqPos !== -1) {
-        value = token.slice(eqPos + 1);
-        i += 1;
-      } else {
-        const next = argv[i + 1];
-        if (next === undefined || next.startsWith('-')) {
-          throw new VocabularyImportCommandError(`${flagName} requires a value.`);
-        }
-        value = next;
-        i += 2;
-      }
-      if (value.trim().length === 0) {
-        throw new VocabularyImportCommandError(`${flagName} requires a non-empty value.`);
-      }
-      options[flagName] = value;
-      continue;
-    }
-
-    if (token.startsWith('-')) {
-      throw new VocabularyImportCommandError(`Unknown option ${JSON.stringify(token)}.`);
-    }
-    throw new VocabularyImportCommandError(`Unexpected argument ${JSON.stringify(token)}.`);
-  }
-
-  return { options, dryRun };
-}
 
 function parseEmailOption(raw: string | undefined): string {
   if (!raw) {
@@ -147,7 +102,11 @@ export function parseImportVocabularyArgs(
   argv: readonly string[],
   targets: NeonTargets,
 ): ImportVocabularyCommand {
-  const { options, dryRun } = parseFlagList(argv);
+  const { values: options, dryRun } = parseImportFlags(
+    argv,
+    OPTION_FLAGS,
+    (message) => new VocabularyImportCommandError(message),
+  );
   const inputPath = options['--input'];
   if (!inputPath) {
     throw new VocabularyImportCommandError(
@@ -161,16 +120,6 @@ export function parseImportVocabularyArgs(
   const email = parseEmailOption(options['--email']);
   const skipModes = parseSkipModesOption(options['--skip-modes']);
   return { inputPath, target, email, skipModes, dryRun };
-}
-
-const SAFE_CODE = /^[a-z0-9_]+$/;
-
-function cleanLabel(label: string): string {
-  return label.replace(/\p{Cc}/gu, '');
-}
-
-function cleanReason(reason: string | undefined, fallback: string): string {
-  return reason && SAFE_CODE.test(reason) ? reason : fallback;
 }
 
 function formatImportedDetail(event: LocalVocabularyImportItemResult): string {
@@ -190,7 +139,7 @@ export function formatVocabularyImportItemLine(
   event: LocalVocabularyImportItemResult,
   dryRun = false,
 ): string {
-  const head = `[${event.index}/${event.total}] ${cleanLabel(event.label)} ->`;
+  const head = `[${event.index}/${event.total}] ${stripControlChars(event.label)} ->`;
   if (event.status === 'imported') {
     const action = dryRun ? 'would import' : 'imported';
     return `${head} ${action}${formatImportedDetail(event)}`;
@@ -199,54 +148,14 @@ export function formatVocabularyImportItemLine(
     return `${head} skipped (duplicate card)`;
   }
   if (event.status === 'skipped_invalid') {
-    return `${head} skipped (invalid: ${cleanReason(event.reason, 'invalid')})`;
+    return `${head} skipped (invalid: ${sanitizeReasonCode(event.reason, 'invalid')})`;
   }
-  return `${head} failed (${cleanReason(event.reason, 'db_error')})`;
+  return `${head} failed (${sanitizeReasonCode(event.reason, 'db_error')})`;
 }
 
 /** Formats the final summary line of a vocabulary import run. */
 export function formatVocabularyImportSummary(summary: LocalVocabularyImportSummary): string {
-  const label = summary.dryRun ? 'Summary (dry-run):' : 'Summary:';
-  return (
-    `${label} total=${summary.total} imported=${summary.imported} ` +
-    `skipped_duplicate=${summary.skippedDuplicate} skipped_invalid=${summary.skippedInvalid} ` +
-    `failed=${summary.failed}`
-  );
-}
-
-const PG_SQLSTATE = /^[0-9A-Z]{5}$/;
-const DRIVER_CODE = /^[A-Z][A-Z0-9_]+$/;
-const CAUSE_LIMIT = 4;
-
-function readStringField(obj: unknown, field: 'name' | 'code'): string {
-  if (typeof obj !== 'object' || obj === null || !(field in obj)) {
-    return '';
-  }
-  const value: unknown = (obj as Record<string, unknown>)[field];
-  return typeof value === 'string' ? value : '';
-}
-
-function describeSingleError(candidate: unknown): string | undefined {
-  const code = readStringField(candidate, 'code');
-  if (readStringField(candidate, 'name') === 'PostgresError' && PG_SQLSTATE.test(code)) {
-    if (code === '42P01') {
-      return 'A required table does not exist in this database; run the migrations first.';
-    }
-    if (code === '42703') {
-      return 'The database schema is missing an expected column; run the migrations first.';
-    }
-    return `The database rejected the vocabulary import command (SQLSTATE ${code}).`;
-  }
-  if (code === 'ENOENT') {
-    return 'The input path does not exist.';
-  }
-  if (code === 'EACCES' || code === 'EPERM') {
-    return 'The input path cannot be read (permission denied).';
-  }
-  if (DRIVER_CODE.test(code)) {
-    return `The vocabulary import command could not complete (${code}).`;
-  }
-  return undefined;
+  return formatImportSummary(summary);
 }
 
 /**
@@ -254,28 +163,12 @@ function describeSingleError(candidate: unknown): string | undefined {
  * contain database credentials, card text, or member emails.
  */
 export function describeVocabularyImportError(error: unknown): string {
-  if (error instanceof VocabularyImportCommandError || error instanceof VocabularyImportError) {
-    return error.message;
-  }
-  const visited = new Set<unknown>();
-  let current: unknown = error;
-  for (
-    let depth = 0;
-    depth <= CAUSE_LIMIT && current !== null && current !== undefined;
-    depth += 1
-  ) {
-    if (visited.has(current)) {
-      break;
-    }
-    visited.add(current);
-    const described = describeSingleError(current);
-    if (described !== undefined) {
-      return described;
-    }
-    current =
-      typeof current === 'object' && 'cause' in current
-        ? (current as { cause?: unknown }).cause
-        : undefined;
-  }
-  return 'The vocabulary import command failed.';
+  return describeSafeImportError(error, {
+    commandName: 'vocabulary import command',
+    missingTableMessage:
+      'A required table does not exist in this database; run the migrations first.',
+    isSafeError: (candidate) =>
+      candidate instanceof VocabularyImportCommandError ||
+      candidate instanceof VocabularyImportError,
+  });
 }

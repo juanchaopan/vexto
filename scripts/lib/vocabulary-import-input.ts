@@ -6,6 +6,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { SPEECH_TEXT_MAX_LENGTH } from '../../src/features/audio/domain/audio-asset.ts';
 import {
   acceptedFormsWith,
   findTargetRanges,
@@ -28,9 +29,10 @@ import {
   type TranslationSet,
 } from '../../src/features/vocabulary/domain/translation-set.ts';
 import { sha256Hex } from '../../src/lib/digest.ts';
+import { stripControlChars } from './local-import-cli.ts';
 
 /** Maximum normalized length of a locally imported example sentence, matching vexto-tts. */
-export const EXAMPLE_MAX_CHARACTERS = 300;
+export const EXAMPLE_MAX_CHARACTERS = SPEECH_TEXT_MAX_LENGTH;
 
 const HAN = /\p{Script=Han}/u;
 const PART_OF_SPEECH_SET = new Set<string>(PARTS_OF_SPEECH);
@@ -115,10 +117,6 @@ function isPartOfSpeech(value: string): value is PartOfSpeech {
   return PART_OF_SPEECH_SET.has(value);
 }
 
-function sanitizeSourceLabel(label: string): string {
-  return label.replace(/\p{Cc}/gu, '');
-}
-
 /**
  * Computes the idempotent deduplication key for a member's card:
  * `(lemma_key, pos, meaningKey(meaning_zh))`.
@@ -174,7 +172,7 @@ export async function readLocalVocabularyEntries(inputPath: string): Promise<Raw
 
   const result: RawVocabularyEntry[] = [];
   for (const fileName of fileNames) {
-    const safeName = sanitizeSourceLabel(fileName);
+    const safeName = stripControlChars(fileName);
     const items = parseJsonItems(await readFile(path.join(inputPath, fileName), 'utf8'), safeName);
     items.forEach((raw, index) => {
       result.push({ label: `${safeName}#${index + 1}`, raw });
