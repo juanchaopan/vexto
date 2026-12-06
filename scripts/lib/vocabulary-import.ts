@@ -106,7 +106,7 @@ export const vocabularyImportStatements = {
   ): VocabularyStatement => ({
     text:
       'INSERT INTO vocabulary_examples (id, card_id, position, text, target_ranges, content_hash) ' +
-      'VALUES (gen_random_uuid(), $1, $2, $3, $4::jsonb, $5)',
+      'VALUES (gen_random_uuid(), $1, $2, $3, $4::text::jsonb, $5)',
     params: [
       cardId,
       example.position,
@@ -121,7 +121,7 @@ export const vocabularyImportStatements = {
   ): VocabularyStatement => ({
     text:
       'INSERT INTO translation_sets (card_id, options, correct_option_id) ' +
-      'VALUES ($1, $2::jsonb, $3)',
+      'VALUES ($1, $2::text::jsonb, $3)',
     params: [cardId, JSON.stringify(set.options), set.correctOptionId],
   }),
   insertReviewProgress: (
