@@ -65,10 +65,15 @@ function joinProgress(mode: ReviewMode, ownerId: string) {
 const everyMode = (condition: (mode: ReviewMode) => SQL) =>
   and(...REVIEW_MODES.map(condition)) as SQL;
 
-const isNew = everyMode(
-  (mode) => sql`(${progressRows[mode].round} = 0 and ${progressRows[mode].dueAt} is null)`,
-);
 const isArchived = everyMode((mode) => sql`${progressRows[mode].round} = ${FINAL_ROUND}`);
+// A card is New when it is not archived and every unfinished mode is still unanswered.
+const isNew = and(
+  not(isArchived),
+  everyMode(
+    (mode) =>
+      sql`(${progressRows[mode].round} = ${FINAL_ROUND} or (${progressRows[mode].round} = 0 and ${progressRows[mode].dueAt} is null))`,
+  ),
+) as SQL;
 
 function stateFilter(state: VocabularyQuery['state']): SQL | undefined {
   switch (state) {

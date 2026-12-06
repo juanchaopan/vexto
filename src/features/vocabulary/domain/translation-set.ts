@@ -32,7 +32,7 @@ export type TranslationRandom = {
 };
 
 /** A meaning as compared: without spaces or punctuation, so `坚韧的。` and `坚韧的` are one. */
-function meaningKey(meaning: string): string {
+export function meaningKey(meaning: string): string {
   return meaning.normalize('NFC').replace(/[\s\p{P}\p{S}]/gu, '');
 }
 

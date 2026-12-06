@@ -7,8 +7,8 @@ vars:
   # The Vercel CLI runs through pnpm dlx at the version the deployment workflow uses.
   # renovate: datasource=npm depName=vercel
   VERCEL_CLI_VERSION: 66.6.0
-  # The Neon CLI runs through pnpm dlx; `task member` and `task import-articles` use it to get
-  # target credentials.
+  # The Neon CLI runs through pnpm dlx; `task member`, `task import-articles` and
+  # `task import-vocabulary` use it to get target credentials.
   # renovate: datasource=npm depName=neonctl
   NEON_CLI_VERSION: 9.9.3
 
@@ -211,3 +211,12 @@ tasks:
       NEON_CLI_VERSION: '{{.NEON_CLI_VERSION}}'
     cmds:
       - node scripts/import-articles.ts {{.CLI_ARGS}}
+
+  # Local vocabulary card import into a target database for one active member. The database
+  # connection string comes from the Neon CLI and stays in memory.
+  import-vocabulary:
+    desc: 'Import local vocabulary cards for a member: task import-vocabulary -- --input <path> --target <target> --email <email> [--skip-modes <modes>] [--dry-run]'
+    env:
+      NEON_CLI_VERSION: '{{.NEON_CLI_VERSION}}'
+    cmds:
+      - node scripts/import-vocabulary.ts {{.CLI_ARGS}}

@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { FINAL_ROUND, newProgress, roundLabel } from './review-progress.ts';
+import { FINAL_ROUND, newCardProgress, newProgress, roundLabel } from './review-progress.ts';
 
 describe('newProgress', () => {
   it('starts a mode at round 0 with no due time', () => {
     expect(newProgress()).toEqual({ round: 0, dueAt: null });
+  });
+});
+
+describe('newCardProgress', () => {
+  it('starts every mode at round 0 with no due time', () => {
+    expect(newCardProgress()).toEqual({
+      speak: { round: 0, dueAt: null },
+      spell: { round: 0, dueAt: null },
+      translate: { round: 0, dueAt: null },
+    });
   });
 });
 

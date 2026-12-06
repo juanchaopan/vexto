@@ -65,6 +65,7 @@ vexto 是一个手机网页应用，用来听读英文文章、AI 查词和间�
 | `task member -- add\|revoke <邮箱> --target <环境>`                                                                          | 把一个人加进目标环境数据库的成员名单，或者取消他的资格                                                                                            |
 | `task member -- list --target <环境>`                                                                                        | 按加入时间列出目标环境的成员名单                                                                                                                  |
 | `task import-articles -- --input <路径> --target <环境> --source <来源键> [--category <分类键>] [--dry-run] [--lame <路径>]` | 在本机把 `.json`/`.md`/`.txt` 文章导入目标环境的数据库和对象存储，并完成离线朗读合成                                                              |
+| `task import-vocabulary -- --input <路径> --target <环境> --email <邮箱> [--skip-modes <模式列表>] [--dry-run]`              | 在本机把结构化 `.json` 词卡批量导入目标环境中指定成员的生词本，可选跳过指定复习模式                                                               |
 
 ## 代码怎样写
 
@@ -152,6 +153,8 @@ GitHub 环境里没有设置的名字会跳过，原有的副本不动，所以�
 成员名单：`task member` 修改目标环境数据库里的 `members` 表，目标名就是部署目标的名字。连接地址由 Neon CLI（`neonctl`，用 `pnpm dlx` 临时运行，版本是 `Taskfile.yml` 里的 `NEON_CLI_VERSION`）按 `scripts/neon-targets.json` 里该目标的 Neon 项目、分支和数据库取得；没写数据库时，用分支里唯一的那个。地址只在脚本的内存里，不显示，不写进文件，也不传给别的命令；出错时只报错误的种类。第一次用之前，先用 `pnpm dlx neonctl@<NEON_CLI_VERSION> auth` 登录 Neon。邮箱存成小写，比对不分大小写。`add` 对取消过的人把他设回有效；`revoke` 在一个事务里删除这个人的个人数据，清空绑定的 Clerk 用户和条款确认记录，再设为 `revoked`。个人数据表的删除语句写在 `scripts/lib/members.ts` 的 `memberDataRemovals` 里，每加一张存个人数据的表，就在那里加上它的语句。不用 GitHub 工作流管理名单，因为公开仓库的运行日志谁都能看。
 
 本机导入文章：`task import-articles` 在项目所有者的电脑上批量导入本地 `.json`/`.md`/`.txt` 文章到目标环境（`scripts/import-articles.ts`）。数据库连接地址与分支对象存储的 S3 凭据同样按 `scripts/neon-targets.json`（含各目标非密钥的 `storage` 配置）经 `neonctl` 读入进程内存，不写文件、不进命令行、不打印。非 `--dry-run` 时先依次探测 `--lame`/`LAME_BIN`、本机 `lame` 与 `vexto-worker:local` 镜像完成离线 MP3 编码准备，再核对 `.models/` 下固定版本的朗读模型校验和；导入的文章记为 `origin = 'import'`，不碰收集租约、月度额度、用量记录，也不被 95% 存储淘汰。
+
+本机导入词卡：`task import-vocabulary` 在项目所有者的电脑上把结构化 `.json` 词卡批量导入目标环境中指定 `active` 成员的生词本（`scripts/import-vocabulary.ts`）。脚本仅按 `scripts/neon-targets.json` 经 `neonctl` 把目标数据库连接地址读入进程内存（不需要对象存储凭据、朗读模型或 OpenAI 密钥），不写文件、不进命令行、不打印；支持 `--skip-modes` 将指定复习模式初始化为 `round = 7`、`due_at = null`（跳过 `translate` 时不写入 `translation_sets`），并在写入前按 `(owner_id, lemma_key, pos, meaningKey(meaning_zh))` 幂等去重。
 
 ## 分支和提交
 

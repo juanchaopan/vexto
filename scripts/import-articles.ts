@@ -8,7 +8,6 @@
 // Both the PostgreSQL connection string and the branch object storage S3 credentials come from
 // `neonctl` stdout into process memory only: they are never printed, written to disk, placed in
 // environment variables, or passed on any command line.
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   createSpeechSynthesizer,
@@ -34,13 +33,11 @@ import {
   parseImportArticlesArgs,
   type ImportArticlesCommand,
 } from './lib/import-articles-cli.ts';
+import { fetchNeonDatabaseUrl, readNeonTargetsFile } from './lib/local-import-cli.ts';
 import {
-  connectionStringArgs,
   neonTarget,
-  parseNeonTargets,
   parseStorageCredentials,
   parseStorageTokenId,
-  readConnectionString,
   requireTargetStorage,
   storageCredentialRevealArgs,
   storageCredentialsListArgs,
@@ -126,29 +123,6 @@ async function verifyLocalSpeechSetup(
   return { model, modelDir, encoder };
 }
 
-async function fetchDatabaseUrl(
-  neonCliVersion: string | undefined,
-  target: NeonTarget,
-  targetName: string,
-): Promise<string> {
-  let args: string[];
-  try {
-    args = connectionStringArgs(neonCliVersion, target);
-  } catch (error) {
-    throw new ImportCommandError(
-      error instanceof Error ? error.message : 'NEON_CLI_VERSION is invalid.',
-    );
-  }
-  try {
-    return readConnectionString(await pnpmSecretOutput(args));
-  } catch {
-    throw new ImportCommandError(
-      `The Neon CLI gave no connection string for ${targetName}. Check that it is logged in ` +
-        `(pnpm dlx neonctl@${neonCliVersion} auth) and that scripts/neon-targets.json names the right project, branch and database.`,
-    );
-  }
-}
-
 async function fetchStorageClient(
   neonCliVersion: string | undefined,
   target: NeonTarget,
@@ -186,14 +160,10 @@ async function fetchStorageClient(
 }
 
 function loadCommandAndTargets(): { command: ImportArticlesCommand; targets: NeonTargets } {
-  let targets: NeonTargets;
-  try {
-    targets = parseNeonTargets(readFileSync(targetsConfigFile, 'utf8'));
-  } catch (error) {
-    throw new ImportCommandError(
-      error instanceof Error ? error.message : 'scripts/neon-targets.json could not be read.',
-    );
-  }
+  const targets = readNeonTargetsFile(
+    targetsConfigFile,
+    (message) => new ImportCommandError(message),
+  );
   const command = parseImportArticlesArgs(process.argv.slice(2), sharedConfig, targets);
   return { command, targets };
 }
@@ -219,7 +189,12 @@ try {
   if (!command.dryRun) {
     speechSetup = await verifyLocalSpeechSetup(command);
   }
-  connectionString = await fetchDatabaseUrl(neonCliVersion, target, command.target);
+  connectionString = await fetchNeonDatabaseUrl(
+    neonCliVersion,
+    target,
+    command.target,
+    (message) => new ImportCommandError(message),
+  );
   if (command.dryRun) {
     storage = dryRunStorage;
     console.log(`Resolved target ${command.target} via Neon CLI (database, dry-run).`);

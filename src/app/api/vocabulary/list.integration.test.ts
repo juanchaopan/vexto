@@ -8,6 +8,7 @@ import {
   insertCard,
   insertCards,
   insertLookup,
+  setProgress,
   type CardSeed,
 } from '../../../features/vocabulary/testing.ts';
 import { expectApiError, readSuccess } from '../../../lib/api/testing.ts';
@@ -112,6 +113,36 @@ describe('GET /api/vocabulary', () => {
     expect(lemmas(await listed({ state: 'ongoing' }))).toEqual(['started']);
     expect(lemmas(await listed({ state: 'archived' }))).toEqual(['done']);
     expect((await listed({ state: 'all' })).meta.totalCount).toBe(3);
+  });
+
+  it('derives New, Ongoing and Archived tabs for cards with skipped modes', async () => {
+    const skippedCorrect = await addCard('alpha', {
+      progress: { translate: { round: 7, dueAt: null } },
+    });
+    const skippedIncorrect = await addCard('beta', {
+      progress: { translate: { round: 7, dueAt: null } },
+    });
+
+    expect(lemmas(await listed({ state: 'new' }))).toEqual(['alpha', 'beta']);
+    expect(lemmas(await listed({ state: 'ongoing' }))).toEqual([]);
+    expect(lemmas(await listed({ state: 'archived' }))).toEqual([]);
+
+    // Answering a remaining mode moves the card to Ongoing, whether correct (round 1 with dueAt)
+    // or incorrect (round 0 with dueAt).
+    await setProgress(member.id, skippedCorrect, 'speak', 1, hours(24));
+    await setProgress(member.id, skippedIncorrect, 'spell', 0, hours(1));
+
+    expect(lemmas(await listed({ state: 'new' }))).toEqual([]);
+    expect(lemmas(await listed({ state: 'ongoing' }))).toEqual(['alpha', 'beta']);
+    expect(lemmas(await listed({ state: 'archived' }))).toEqual([]);
+
+    // Completing the remaining modes moves the card to Archived.
+    await setProgress(member.id, skippedCorrect, 'speak', 7, null);
+    await setProgress(member.id, skippedCorrect, 'spell', 7, null);
+
+    expect(lemmas(await listed({ state: 'new' }))).toEqual([]);
+    expect(lemmas(await listed({ state: 'ongoing' }))).toEqual(['beta']);
+    expect(lemmas(await listed({ state: 'archived' }))).toEqual(['alpha']);
   });
 
   it('filters by the round of the next answer, or within a mode and across modes', async () => {

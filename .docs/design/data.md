@@ -217,28 +217,28 @@ Last visited 排序用 `visits` 的索引。
 
 ### vocabulary_cards
 
-| 列                       | 类型          | 约束                                       | 说明                                                   |
-| ------------------------ | ------------- | ------------------------------------------ | ------------------------------------------------------ |
-| `id`                     | `uuid`        | 主键                                       |                                                        |
-| `owner_id`               | `uuid`        | 外键 `members.id`                          |                                                        |
-| `source_lookup_entry_id` | `uuid`        | 可空，外键 `lookup_entries.id`，删除时置空 | 保存或最近一次替换用的查词结果；查词结果据此显示已保存 |
-| `lemma`                  | `text`        |                                            |                                                        |
-| `lemma_key`              | `text`        |                                            |                                                        |
-| `pos`                    | `text`        | CHECK 取值为固定的词性列表                 |                                                        |
-| `meaning_zh`             | `text`        | CHECK 最多 30 个字符（含标点）             |                                                        |
-| `accepted_forms`         | `text[]`      | CHECK 至少 1 项                            |                                                        |
-| `created_at`             | `timestamptz` |                                            | 新词按它出题                                           |
-| `updated_at`             | `timestamptz` |                                            | 替换和刷新例句时更新；替换请求带上它，用于发现改动     |
+| 列                       | 类型          | 约束                                       | 说明                                                                           |
+| ------------------------ | ------------- | ------------------------------------------ | ------------------------------------------------------------------------------ |
+| `id`                     | `uuid`        | 主键                                       |                                                                                |
+| `owner_id`               | `uuid`        | 外键 `members.id`                          |                                                                                |
+| `source_lookup_entry_id` | `uuid`        | 可空，外键 `lookup_entries.id`，删除时置空 | 保存或最近一次替换用的查词结果；本机导入的独立词卡为空；查词结果据此显示已保存 |
+| `lemma`                  | `text`        |                                            |                                                                                |
+| `lemma_key`              | `text`        |                                            |                                                                                |
+| `pos`                    | `text`        | CHECK 取值为固定的词性列表                 |                                                                                |
+| `meaning_zh`             | `text`        | CHECK 最多 30 个字符（含标点）             |                                                                                |
+| `accepted_forms`         | `text[]`      | CHECK 至少 1 项                            |                                                                                |
+| `created_at`             | `timestamptz` |                                            | 新词按它出题                                                                   |
+| `updated_at`             | `timestamptz` |                                            | 替换和刷新例句时更新；替换请求带上它，用于发现改动                             |
 
 索引：`(owner_id, lemma_key, pos)`，保存时找同一词条、同一词性的卡；`(owner_id, lemma_key, id)`，Word 排序；`(owner_id, created_at, id)`，新词出题；`(source_lookup_entry_id)`，查词结果找已保存的卡。同一个意思只有一张卡由保存的流程保证（见 `rules.md`），表上没有唯一约束，也不存义项键。
 
 ### vocabulary_examples
 
-词卡自己的例句。保存时从查词结果整组复制，用新的 ID；之后查词结果和词卡各自刷新，互不影响。列和约束与 `examples` 相同，只是 `lookup_entry_id` 换成 `card_id`（外键 `vocabulary_cards.id`，随词卡删除），另加一列由 `text` 生成的 `text_fts`（`tsvector`，`english` 配置），建 GIN 索引，用于 Vocabulary 搜索。
+词卡自己的例句。保存时从查词结果整组复制，或由本机导入命令写入，用新的 ID；之后查词结果和词卡各自刷新，互不影响。列和约束与 `examples` 相同，只是 `lookup_entry_id` 换成 `card_id`（外键 `vocabulary_cards.id`，随词卡删除），另加一列由 `text` 生成的 `text_fts`（`tsvector`，`english` 配置），建 GIN 索引，用于 Vocabulary 搜索。
 
 ### translation_sets
 
-Translate 的四个选项，保存时生成，替换词卡时重新生成。
+Translate 的四个选项，保存时生成，替换词卡时重新生成；本机导入时未跳过 `translate` 则按传入干扰项生成并写入，跳过 `translate` 时不写入本表行（对应词卡的 `translate` 进度为第 7 轮，不会出题）。
 
 | 列                  | 类型    | 约束                                         | 说明                                                                        |
 | ------------------- | ------- | -------------------------------------------- | --------------------------------------------------------------------------- |
@@ -248,7 +248,7 @@ Translate 的四个选项，保存时生成，替换词卡时重新生成。
 
 ### review_progress
 
-每张词卡每种模式一行，保存词卡时同时建三行。
+每张词卡每种模式一行，保存词卡或本机导入词卡时同时建三行（本机导入时指定跳过的模式初始化为 `round = 7`、`due_at` 为空，其余模式为 `round = 0`、`due_at` 为空）。
 
 | 列         | 类型          | 约束                                          | 说明               |
 | ---------- | ------------- | --------------------------------------------- | ------------------ |
@@ -260,7 +260,7 @@ Translate 的四个选项，保存时生成，替换词卡时重新生成。
 
 主键：`(owner_id, card_id, mode)`。索引：`(owner_id, mode, due_at, card_id)`，出题、计数和 Next 排序；`(owner_id, mode, round, card_id)`，Round 排序和轮次筛选。
 
-词卡的状态由三行派生，不存列：三行都是 `round = 0` 且 `due_at` 为空是 New，三行都是 `round = 7` 是 Archived，其余是 Ongoing。
+词卡的状态由三行派生，不存列：三行都是 `round = 7` 是 Archived；未归档且所有未完成模式（`round < 7`）都是 `round = 0` 且 `due_at` 为空是 New；其余是 Ongoing。
 
 Vocabulary 搜索先用 `owner_id` 的索引缩小到一个用户的词卡，再逐行做子串匹配；例句的全文搜索用 `text_fts` 的 GIN 索引。一个用户的词卡不多，不建三元组索引。
 
@@ -352,4 +352,4 @@ CHECK：`state = 'ready'` 时 `byte_size` 和 `duration_ms` 非空。`retiring` 
 | 回执超过 24 小时       | 删除这一行                                                                                                                                                                                                                                                           |                                                         |
 | 条目超过 180 天        | 删除 `seen_items` 的这一行                                                                                                                                                                                                                                           | 文章本身                                                |
 
-Last changed: #40 (2026-12-05)
+Last changed: #46 (2026-12-05)
