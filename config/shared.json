@@ -4,7 +4,8 @@
     { "key": "technology", "name": "Technology" },
     { "key": "science", "name": "Science" },
     { "key": "health", "name": "Health" },
-    { "key": "history", "name": "History" }
+    { "key": "history", "name": "History" },
+    { "key": "reading", "name": "Reading" }
   ],
   "feeds": [
     {
@@ -46,6 +47,14 @@
       "mark": "IA",
       "color": "#a0522d",
       "attribution": "Courtesy of the Library of Congress, Inside Adams blog."
+    },
+    {
+      "key": "reading-archive",
+      "name": "Reading Archive",
+      "category": "reading",
+      "mark": "RA",
+      "color": "#5b5ea6",
+      "attribution": "Personal reading archive."
     }
   ]
 }
