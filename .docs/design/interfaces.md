@@ -389,4 +389,52 @@ MP3 encoder: docker (vexto-worker:local).
 Summary: total=3 imported=2 skipped_duplicate=1 skipped_invalid=0 failed=0
 ```
 
-Last changed: #40 (2026-12-05)
+## 本机导入词卡命令 task import-vocabulary
+
+项目所有者在本机运行，将本地整理好的结构化 JSON 词卡批量导入指定成员在目标环境（`staging` 或 `production`）的生词本。脚本入口在 `scripts/import-vocabulary.ts`，不通过 GitHub Actions 或 Web 接口执行。
+
+| 项       | 内容                                                                                                                                                                                                                                                                                                                                                                        |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 命令     | `task import-vocabulary -- --input <路径> --target <环境> --email <邮箱> [--skip-modes <模式列表>] [--dry-run]`                                                                                                                                                                                                                                                             |
+| 参数     | `--input`：必填，本机单个 `.json` 文件或包含 `.json` 文件的目录路径；`--target`：必填，`scripts/neon-targets.json` 中配置的目标名（如 `staging`、`production`）；`--email`：必填，目标成员登录邮箱（不区分大小写，必须是 `active` 成员）；`--skip-modes`：可选，逗号分隔的跳过模式（`speak`、`spell`、`translate`，不能跳过全部 3 种）；`--dry-run`：可选，仅校验与去重预检 |
+| 前置依赖 | 本机已通过 `pnpm dlx neonctl@<版本> auth` 登录 Neon；不需要对象存储凭据、本机朗读模型或 OpenAI 密钥                                                                                                                                                                                                                                                                         |
+| 凭据读取 | 经 `neonctl` 按 `scripts/neon-targets.json` 仅读取目标数据库连接串到进程内存，不写文件、不进命令行、不打印；测试支持显式注入数据库连接                                                                                                                                                                                                                                      |
+| 写入     | `vocabulary_cards`（`source_lookup_entry_id = null`）、`vocabulary_examples`、三行 `review_progress`（跳过模式 `round = 7, due_at = null`，其余 `round = 0, due_at = null`），以及未跳过 `translate` 时的 `translation_sets`；不写 `lookup_entries`、`operation_receipts`、`usage_records` 与 `audio_assets`                                                                |
+| 退出码   | `0`：全部条目成功导入或幂等跳过（含 `--dry-run` 无错误）；非 `0`：参数、文件读取、成员不存在/非活跃、数据库连接错误，或批量中存在校验不合格或写入失败的条目                                                                                                                                                                                                                 |
+
+输入 JSON 条目结构（单文件可为单个对象或对象数组）：
+
+```json
+{
+  "lemma": "take into account",
+  "pos": "phrase",
+  "meaningZh": "考虑到；顾及",
+  "acceptedForms": [
+    "take into account",
+    "takes into account",
+    "took into account",
+    "taken into account",
+    "taking into account"
+  ],
+  "examples": [
+    "Planners must take into account local traffic patterns before expanding the highway."
+  ],
+  "distractors": ["无视", "推迟决定", "提出异议"]
+}
+```
+
+注：指定跳过 `translate`（如 `--skip-modes translate`）时，`distractors` 可省略且不写入 `translation_sets`。
+
+终端输出示例（仅显示条目序号、来源文件名/索引、状态、例句数、错误类别码与汇总计数，绝不打印词条、释义、例句正文、成员邮箱或数据库连接串）：
+
+```text
+$ task import-vocabulary -- --input /path/to/cards.json --target staging --email user@example.com --skip-modes translate
+Resolved target staging via Neon CLI (database).
+Verified active member in target database.
+[1/3] item #1 -> imported (2 examples, skipped modes: translate)
+[2/3] item #2 -> skipped (duplicate card)
+[3/3] item #3 -> imported (1 example, skipped modes: translate)
+Summary: total=3 imported=2 skipped_duplicate=1 skipped_invalid=0 failed=0
+```
+
+Last changed: #46 (2026-12-05)

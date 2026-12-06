@@ -344,11 +344,34 @@
 
 ### 列表
 
-- 状态标签：All、New（三种模式都没答过）、Ongoing、Archived（三种模式都完成）。状态由复习进度派生。
+- 状态标签：All、New（未归档且所有未完成模式都没答过，即至少有一种模式未到第 7 轮，且所有未到第 7 轮的模式均为 `round = 0` 且 `due_at` 为空；包含导入时跳过部分模式的新词卡）、Ongoing、Archived（三种模式都完成）。状态由三行复习进度纯派生，不另存列；若某张常规三模式词卡仅有一种模式完成到第 7 轮、另两种从未作答，也会按同一规则归入 New，直到任一未完成模式首次作答后进入 Ongoing。
 - 搜索：不超过 100 字符，提交时去掉首尾空格。词条、中文释义、词性和词卡的例句里含有搜索文字（不分大小写的子串，绑定参数的 `ILIKE`，转义 `%` 和 `_`），或者例句和搜索文字的英文全文搜索相符（`plainto_tsquery('english', …)`，能找到变形），就算符合。
 - 轮次筛选：每种模式多选 Round 1–7 和 Complete；同一模式之内是“或”，模式之间是“且”。Round n 指下一次要答的轮次，即 `round = n − 1`；Complete 是 `round = 7`。
 - 排序：Word（默认，按 `lemma_key` A–Z），以及每种模式的 Round 和 Next，共 7 个字段。Next 按实际的到期时间排；新词和已完成的没有到期时间，总排在最后，倒序时也一样。值相同时按 `lemma_key`、再按 ID 排。
 - 分批加载，每批 20 条，用键集游标。
+
+### 本机导入词卡
+
+项目所有者可以通过本机命令 `task import-vocabulary` 将本地整理好的结构化词卡直接导入指定成员在目标环境（`staging` 或 `production`）的生词本，并允许跳过指定复习模式（例如跳过 `translate`，仅开启 `speak` 和 `spell`）。命令参数、凭据获取和退出码见 `interfaces.md`。
+
+- **目标成员校验**：按 `--email` 规范化（去首尾空白并转小写）查询 `members` 表；成员不存在或状态为 `revoked` 时立即报错并以非 0 退出码结束，不处理任何词卡。
+- **输入格式**：`--input` 支持单个 `.json` 文件或包含多个 `.json` 文件的目录（按文件名排序读取，忽略隐藏文件）。每个 `.json` 文件顶层可为单个词卡对象或词卡对象数组；单个对象包含字段：
+  - `lemma`（必填非空字符串）：英文词条；
+  - `pos`（必填字符串）：必须在 12 项固定词性白名单内；
+  - `meaningZh`（必填非空字符串）：中文释义，至少含 1 个汉字，规范化后不超过 30 个字符；
+  - `acceptedForms`（必填非空字符串数组）：可接受词形列表；导入时按 `acceptedFormsWith(lemma, acceptedForms)` 将 `lemma` 置于首位并按 `lemma_key` 去重；
+  - `examples`（必填非空字符串数组，至少 1 条）：英文例句；
+  - `distractors`（条件必填字符串数组）：未跳过 `translate` 时必填，恰好 3 条中文干扰项；跳过 `translate` 时可省略（即使传入也不写入 `translation_sets`）。
+- **本机校验规则**（仅作用于本机导入，不改变 Web 端查词规则或数据库约束）：
+  - `lemma` 与合并后的全部 `acceptedForms` 均须符合英文词形字符集（拉丁字母、数字、空格、直/弯撇号、句点、连字符，1–10 词且各词形与 `lemma` 词数差不超过 1），且每个词形的 UTF-16 长度不超过 Spell 答题上限（80 字符）；
+  - 每条例句经 NFC 与合并连续空白规范化后必须非空、不含汉字、不超过朗读长度上限（300 字符）、同张词卡内按大小写不敏感去重无重复，且能按可接受词形（整词、不分大小写）定位到至少 1 处 `target_ranges`；本机导入不套用 AI 查词例句的 8–20 词限制；
+  - 未跳过 `translate` 时，`distractors` 的每条均须符合中文释义规则，并通过既有 `distractorProblems` 校验（恰好 3 条、与正确释义及其分句互不相同、三条互异、长度与正确释义相近），由 `translationSet` 生成随机顺序的四选一选项。
+- **跳过复习模式（`--skip-modes`）**：接受逗号分隔的模式名（取值 `speak`、`spell`、`translate`），不允许重复或未知模式名，也不允许跳过全部 3 种模式（至少保留 1 种待复习模式）。写入 `review_progress` 时，跳过的模式初始化为 `round = 7`、`due_at = null`，其余模式初始化为 `round = 0`、`due_at = null`；跳过 `translate` 时不写入 `translation_sets`。
+- **幂等去重**：按 `(owner_id, lemma_key, pos, meaningKey(meaning_zh))`（`meaningKey` 对中文释义做 NFC 规范化并去掉空白、标点与符号）判定重复词卡；既比对目标库中该成员已有词卡，也比对同批次前面已处理过的条目。命中的重复词卡直接跳过，不修改原有词卡或复习进度，允许多义词同词条、同词性的不同义项并存。
+- **预检模式（`--dry-run`）**：解析输入、校验全部字段、计算 `lemma_key` 与 `target_ranges`，并查询目标库完成成员检查与去重预检，不写入任何数据库行。
+- **事务、并发与容错**：每张合格的新词卡在独立短事务内写入——先锁住目标成员的 `members` 行（`SELECT … FOR UPDATE`），复核成员仍为 `active` 且未在并发下写入重复词卡，再写入 `vocabulary_cards`（`source_lookup_entry_id = null`）、`vocabulary_examples`、可选 `translation_sets` 及三行 `review_progress`。单条校验不合格或写入失败时记录安全错误类别并继续处理后续条目，结束后打印汇总计数；存在不合格或失败条目时以非 0 退出码结束。
+- **安全与边界**：本机导入不调用 OpenAI、不预合成或上传音频（单词和例句读音仍由 `vexto-tts` 按需合成），不写 `usage_records` 与 `operation_receipts`；终端输出与错误消息绝不打印词卡正文（词条、释义、例句）、成员邮箱、本地私钥或数据库连接串。
+- **跳过 `translate` 词卡的 Web 端行为**：列表状态按新派生规则归入 `New`（在 Speak 或 Spell 首次作答后进入 `Ongoing`，全部达到第 7 轮后归入 `Archived`）；`Translate` 复习不出题也不计入待复习/新词数，直接提交 `translate` 返回 409 `CONFLICT`；词卡详情、刷新例句、删除/批量删除、Speak/Spell 出题与按需播音照常工作；若日后通过查词替换该词卡，替换流程会按现有 `ON CONFLICT DO UPDATE` 写入新 `translation_sets` 并保持原有复习进度不变。
 
 ## 间隔复习
 
@@ -462,4 +485,4 @@
 - 文章朗读由收集任务记录，`owner_id` 为空；其余记录当时的用户。
 - 第一版不做费用看板，项目所有者直接查表。
 
-Last changed: #40 (2026-12-05)
+Last changed: #46 (2026-12-05)
