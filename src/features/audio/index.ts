@@ -15,9 +15,11 @@ export {
   type ArticleAudioRow,
 } from './server/article-audio.ts';
 export {
+  deletePendingAudio,
   findLiveAudio,
   markAudioReady,
   type AudioVersion,
+  type ClaimedAudioRow,
   type LiveAudioRow,
 } from './server/audio-rows.ts';
 export {
@@ -27,7 +29,7 @@ export {
 } from './server/audio-retirement.ts';
 export { storedAudioBytes } from './server/audio-storage.ts';
 export { audioAssets } from './server/schema.ts';
-export { speechAudioRow, speechCacheKey } from './server/speech-audio.ts';
+export { claimSpeechAudioRow, speechAudioRow, speechCacheKey } from './server/speech-audio.ts';
 export {
   speechAnswerSchema,
   speechRequestSchema,

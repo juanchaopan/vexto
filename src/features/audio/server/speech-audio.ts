@@ -5,12 +5,39 @@
 import type { Executor } from '../../../lib/db/client.ts';
 import { sha256Hex } from '../../../lib/digest.ts';
 import { normalizeSpeechText, speechObjectKey } from '../domain/audio-asset.ts';
-import { liveAudioRow, type AudioVersion, type LiveAudioRow } from './audio-rows.ts';
+import {
+  claimLiveAudioRow,
+  liveAudioRow,
+  type AudioRowRequest,
+  type AudioVersion,
+  type ClaimedAudioRow,
+  type LiveAudioRow,
+} from './audio-rows.ts';
 
 export function speechCacheKey(text: string, version: AudioVersion): string {
   return sha256Hex(
     [normalizeSpeechText(text), version.voice, version.modelRevision, version.encoding].join('\n'),
   );
+}
+
+function speechAudioRequest(text: string, version: AudioVersion): AudioRowRequest {
+  return {
+    cacheKey: speechCacheKey(text, version),
+    objectKeyOf: speechObjectKey,
+    version,
+  };
+}
+
+/**
+ * The text's live audio row, inserting a new `pending` one when it has none and reporting whether
+ * this call created the row.
+ */
+export function claimSpeechAudioRow(
+  executor: Executor,
+  text: string,
+  version: AudioVersion,
+): Promise<ClaimedAudioRow> {
+  return claimLiveAudioRow(executor, speechAudioRequest(text, version));
 }
 
 /** The text's live audio row, a new `pending` one when it has none. */
@@ -19,9 +46,5 @@ export function speechAudioRow(
   text: string,
   version: AudioVersion,
 ): Promise<LiveAudioRow> {
-  return liveAudioRow(executor, {
-    cacheKey: speechCacheKey(text, version),
-    objectKeyOf: speechObjectKey,
-    version,
-  });
+  return liveAudioRow(executor, speechAudioRequest(text, version));
 }

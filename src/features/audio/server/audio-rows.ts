@@ -19,6 +19,8 @@ export type LiveAudioRow = {
   durationMs: number | null;
 };
 
+export type ClaimedAudioRow = { row: LiveAudioRow; created: boolean };
+
 /**
  * The predicate of the partial unique index on cache_key, written as a literal: ON CONFLICT
  * finds the index only when its WHERE implies the index's own.
@@ -52,17 +54,20 @@ export type AudioRowRequest = {
   version: AudioVersion;
 };
 
-/** The live row of the cache key, inserting a `pending` one when there is none. */
-export async function liveAudioRow(
+/**
+ * The live row of the cache key, inserting a `pending` one when there is none and reporting
+ * whether this call inserted the row (`created: true`) or found an existing one.
+ */
+export async function claimLiveAudioRow(
   executor: Executor,
   request: AudioRowRequest,
-): Promise<LiveAudioRow> {
+): Promise<ClaimedAudioRow> {
   const existing = await findLiveAudio(executor, request.cacheKey);
   if (existing) {
-    return existing;
+    return { row: existing, created: false };
   }
   const id = randomUUID();
-  await executor
+  const [inserted] = await executor
     .insert(audioAssets)
     .values({
       id,
@@ -71,12 +76,24 @@ export async function liveAudioRow(
       state: 'pending',
       ...request.version,
     })
-    .onConflictDoNothing({ target: audioAssets.cacheKey, where: uniqueAmongLive });
+    .onConflictDoNothing({ target: audioAssets.cacheKey, where: uniqueAmongLive })
+    .returning(liveColumns);
+  if (inserted) {
+    return { row: inserted as LiveAudioRow, created: true };
+  }
   const row = await findLiveAudio(executor, request.cacheKey);
   if (!row) {
     throw new Error('The audio row of the cache key was retired as it was made.');
   }
-  return row;
+  return { row, created: false };
+}
+
+/** The live row of the cache key, inserting a `pending` one when there is none. */
+export async function liveAudioRow(
+  executor: Executor,
+  request: AudioRowRequest,
+): Promise<LiveAudioRow> {
+  return (await claimLiveAudioRow(executor, request)).row;
 }
 
 /**
@@ -94,4 +111,16 @@ export async function markAudioReady(
     .where(and(eq(audioAssets.id, audioId), eq(audioAssets.state, 'pending')))
     .returning({ id: audioAssets.id });
   return marked.length === 1;
+}
+
+/**
+ * Deletes an audio row only while it is still `pending`, so an aborted offline synthesis never
+ * removes a row that transitioned to `ready` or `retiring`.
+ */
+export async function deletePendingAudio(executor: Executor, audioId: string): Promise<boolean> {
+  const deleted = await executor
+    .delete(audioAssets)
+    .where(and(eq(audioAssets.id, audioId), eq(audioAssets.state, 'pending')))
+    .returning({ id: audioAssets.id });
+  return deleted.length === 1;
 }
