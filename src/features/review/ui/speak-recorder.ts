@@ -1,12 +1,15 @@
 'use client';
 
-// Browser audio capture, session-scoped microphone pre-warming, and local prechecks for Speak
-// review (.docs/design/rules.md, Speak, and .docs/design/screens.md, Speak): records natively with
-// MediaRecorder without transcoding, reuses a warmed MediaStream across recordings within an active
-// Speak session, monitors peak and RMS levels with AudioContext + AnalyserNode, enforces the
-// 10-second maximum and 250-millisecond minimum, rejects silent clips locally, and keeps audio
-// only in memory. Automated tests can supply a deterministic controller via
-// `globalThis.__vextoSpeakRecorder`.
+// Browser audio capture, audio session routing, session-scoped microphone pre-warming, playback
+// suspension, and local prechecks for Speak review (.docs/design/rules.md, Speak, and
+// .docs/design/screens.md, Speak): records natively with MediaRecorder without transcoding, sets
+// `navigator.audioSession.type` to `'auto'` before `getUserMedia` and restores `'playback'` when
+// entering a session, suspending for playback, or releasing the microphone, reuses a warmed
+// MediaStream across recordings within an active Speak session, monitors peak and RMS levels with
+// AudioContext + AnalyserNode, enforces the 10-second maximum and 250-millisecond minimum, rejects
+// silent clips locally, and keeps audio only in memory. Automated tests can supply a deterministic
+// controller via `globalThis.__vextoSpeakRecorder`.
+import { setAudioSessionType } from '../../../lib/ui/audio-session.ts';
 
 export const MAX_RECORD_MS = 10_000;
 export const MIN_RECORD_MS = 250;
@@ -36,6 +39,7 @@ export type ActiveRecording = {
 
 export type SpeakRecorderController = {
   warm?(): Promise<void>;
+  suspend?(): void;
   release?(): void;
   start(
     onAutoStop: (outcome: RecordingOutcome) => void,
@@ -85,6 +89,7 @@ function isStreamLive(stream: MediaStream): boolean {
 }
 
 function requestAudioStream(): Promise<MediaStream> {
+  setAudioSessionType('auto');
   try {
     return navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (error) {
@@ -337,17 +342,47 @@ export function warmSpeakMicrophone(): Promise<void> {
     : warmBrowserMicrophone(generation);
 }
 
-/**
- * Ends the active Speak microphone session, immediately stopping any cached tracks and invalidating
- * any in-flight warm or capture requests so late resolutions never leak tracks.
- */
-export function releaseSpeakMicrophone(): void {
-  sessionActive = false;
+function resetMicrophoneCapture(): void {
   sessionGeneration += 1;
   inFlightWarmPromise = null;
   inFlightAudioRequest = null;
   clearCachedStream();
   setWarming(false);
+  setAudioSessionType('playback');
+}
+
+/**
+ * Marks a Speak review session active and requests `'playback'` audio routing without opening the
+ * microphone, so a direct hold can still cache its acquired stream for same-question re-recording.
+ */
+export function activateSpeakMicrophoneSession(): void {
+  sessionActive = true;
+  setAudioSessionType('playback');
+}
+
+/**
+ * Suspends any cached or in-flight Speak microphone capture before audio playback and restores
+ * `'playback'` audio routing while keeping the Speak session active for subsequent warm-up or
+ * direct recording.
+ */
+export function suspendSpeakMicrophoneForPlayback(): void {
+  resetMicrophoneCapture();
+  const controller = getController();
+  if (controller?.suspend) {
+    controller.suspend();
+  } else {
+    controller?.release?.();
+  }
+}
+
+/**
+ * Ends the active Speak microphone session, immediately stopping any cached tracks, invalidating
+ * any in-flight warm or capture requests so late resolutions never leak tracks, and restoring
+ * `'playback'` audio routing.
+ */
+export function releaseSpeakMicrophone(): void {
+  sessionActive = false;
+  resetMicrophoneCapture();
   getController()?.release?.();
 }
 

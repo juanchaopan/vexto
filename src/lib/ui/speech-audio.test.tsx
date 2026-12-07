@@ -79,8 +79,8 @@ class FakeSpeech extends EventTarget implements SpeechElement {
 
 let latestSpeech: Speech | null = null;
 
-function Harness() {
-  const speech = useSpeech();
+function Harness({ onEnded }: { onEnded?: () => void }) {
+  const speech = useSpeech(onEnded ? { onEnded } : undefined);
   useEffect(() => {
     latestSpeech = speech;
   }, [speech]);
@@ -121,10 +121,10 @@ function createQueryClient() {
   });
 }
 
-function renderHarness(client = queryClient) {
+function renderHarness(client = queryClient, onEnded?: () => void) {
   return render(
     <QueryClientProvider client={client}>
-      <Harness />
+      <Harness onEnded={onEnded} />
     </QueryClientProvider>,
   );
 }
@@ -811,5 +811,145 @@ describe('speech access error handling', () => {
       expect(speech.plays).toEqual(['https://audio.test/word-after-offline.mp3']),
     );
     expect(sentLocators).toHaveLength(2);
+  });
+});
+
+function installFakeAudioSession(initialType = 'auto') {
+  const original = Object.getOwnPropertyDescriptor(navigator, 'audioSession');
+  const history: string[] = [];
+  let currentType = initialType;
+  const session = {
+    get type() {
+      return currentType;
+    },
+    set type(next: string) {
+      currentType = next;
+      history.push(next);
+    },
+  };
+  Object.defineProperty(navigator, 'audioSession', {
+    value: session,
+    configurable: true,
+  });
+  return {
+    session,
+    history,
+    restore() {
+      if (original) {
+        Object.defineProperty(navigator, 'audioSession', original);
+      } else {
+        Reflect.deleteProperty(navigator, 'audioSession');
+      }
+    },
+  };
+}
+
+describe('speech audioSession and onEnded lifecycle', () => {
+  it('sets navigator.audioSession.type to playback on tap and right before target.play()', async () => {
+    const fakeSession = installFakeAudioSession('play-and-record');
+    let resolveFetch!: (response: Response) => void;
+    try {
+      mockPlayback(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveFetch = resolve;
+          }),
+      );
+      renderHarness();
+
+      await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+      await waitFor(() => expect(sentLocators).toHaveLength(1));
+      expect(fakeSession.session.type).toBe('playback');
+
+      // Simulate another source switching the session while the playback URL fetch is in flight.
+      fakeSession.session.type = 'auto';
+      resolveFetch(
+        json(200, {
+          data: {
+            url: 'https://audio.test/word-session.mp3',
+            expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+          },
+        }),
+      );
+
+      await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-session.mp3']));
+      expect(fakeSession.session.type).toBe('playback');
+    } finally {
+      fakeSession.restore();
+    }
+  });
+
+  it('calls onEnded only when playback finishes naturally and uses the latest callback', async () => {
+    mockWordPlayback();
+    const firstEnded = vi.fn();
+    const latestEnded = vi.fn();
+    const rendered = renderHarness(queryClient, firstEnded);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
+
+    rendered.rerender(
+      <QueryClientProvider client={queryClient}>
+        <Harness onEnded={latestEnded} />
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      speech.dispatchEvent(new Event('ended'));
+    });
+
+    expect(firstEnded).not.toHaveBeenCalled();
+    expect(latestEnded).toHaveBeenCalledOnce();
+  });
+
+  it('does not call onEnded when stopped, interrupted by audio focus, failed, or unmounted', async () => {
+    mockWordPlayback();
+    const onEnded = vi.fn();
+    const rendered = renderHarness(queryClient, onEnded);
+
+    // Stopped explicitly via speech.stop().
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(speech.plays).toHaveLength(1));
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    act(() => {
+      speech.dispatchEvent(new Event('ended'));
+    });
+    expect(onEnded).not.toHaveBeenCalled();
+
+    // Interrupted by another audio holder taking focus.
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(speech.plays).toHaveLength(2));
+    act(() => {
+      takeAudioFocus({ pause: vi.fn() });
+      speech.dispatchEvent(new Event('ended'));
+    });
+    expect(onEnded).not.toHaveBeenCalled();
+
+    // Media error while playing.
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(speech.plays).toHaveLength(3));
+    act(() => {
+      speech.dispatchEvent(new Event('error'));
+      speech.dispatchEvent(new Event('ended'));
+    });
+    expect(onEnded).not.toHaveBeenCalled();
+
+    // play() rejection.
+    speech.rejectNextPlay = new Error('Playback rejected');
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toBeVisible());
+    act(() => {
+      speech.dispatchEvent(new Event('ended'));
+    });
+    expect(onEnded).not.toHaveBeenCalled();
+
+    // Unmounted while playing.
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() => expect(speech.plays).toHaveLength(5));
+    rendered.unmount();
+    act(() => {
+      speech.dispatchEvent(new Event('ended'));
+    });
+    expect(onEnded).not.toHaveBeenCalled();
   });
 });
