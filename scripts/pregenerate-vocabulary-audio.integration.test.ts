@@ -537,6 +537,77 @@ describe('failure cleanup, concurrent pending protection, and invalid DB text', 
     expect(await bucket.has(okRow.objectKey)).toBe(true);
   });
 
+  it('leaves a retiring row in PostgreSQL when S3 delete fails after a post-upload error so scheduled cleanup can retry', async () => {
+    const member = await createMember();
+    await insertRawCardWithExamples(member.id, 'retiring-on-s3-delete-fail', ['recovers-cleanly']);
+
+    const baseStore = drizzleVocabularyAudioStore(getDatabase());
+    const fastSynthesizer = createLocalSpeechItemSynthesizer(
+      toneEngine(),
+      mp3Encoder(speechConfig.encoding.comment),
+    );
+    const targetCacheKey = speechCacheKey('retiring-on-s3-delete-fail', version);
+    let targetAudioId = '';
+    let targetObjectKey = '';
+
+    const store = {
+      ...baseStore,
+      async claimSpeechRow(text: string, audioVersion: typeof version) {
+        const claimed = await baseStore.claimSpeechRow(text, audioVersion);
+        if (speechCacheKey(text, audioVersion) === targetCacheKey) {
+          targetAudioId = claimed.row.id;
+          targetObjectKey = claimed.row.objectKey;
+        }
+        return claimed;
+      },
+      async markReady(audioId: string, audio: { byteSize: number; durationMs: number }) {
+        if (audioId === targetAudioId) {
+          throw new Error('simulated markReady failure');
+        }
+        return baseStore.markReady(audioId, audio);
+      },
+    };
+
+    const interceptedStorage: ObjectStorage = {
+      putObject: (key, body, contentType) => storage.putObject(key, body, contentType),
+      async deleteObject(key) {
+        if (key === targetObjectKey) {
+          throw new Error('simulated transient S3 delete failure');
+        }
+        return storage.deleteObject(key);
+      },
+    };
+
+    const summary = await pregenerateVocabularyAudio({
+      store,
+      storage: interceptedStorage,
+      loadSynthesizer: async () => fastSynthesizer,
+    });
+
+    expect(summary).toEqual({
+      dryRun: false,
+      total: 2,
+      synthesized: 1,
+      missing: 0,
+      skippedReady: 0,
+      skippedInvalid: 0,
+      failed: 1,
+    });
+
+    const retiringRows = await audioRowsFor('retiring-on-s3-delete-fail');
+    expect(retiringRows).toHaveLength(1);
+    expect(retiringRows[0]).toMatchObject({
+      id: targetAudioId,
+      objectKey: targetObjectKey,
+      state: 'retiring',
+    });
+    expect(await testBucket().has(targetObjectKey)).toBe(true);
+
+    const [okRow] = await audioRowsFor('recovers-cleanly');
+    expect(okRow.state).toBe('ready');
+    expect(await testBucket().has(okRow.objectKey)).toBe(true);
+  });
+
   it('preserves a pre-existing concurrent pending row when synthesis fails and still completes remaining items', async () => {
     const member = await createMember();
     await insertRawCardWithExamples(member.id, 'concurrent-pending', ['subsequent-valid']);

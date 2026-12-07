@@ -279,6 +279,8 @@ describe('sensitive data redaction in scan, progress, summary and errors', () =>
       markReady: async () => true,
       findLive: async () => undefined,
       deletePending: async () => true,
+      retirePending: async () => true,
+      deleteRetiring: async () => true,
     };
     return store;
   }

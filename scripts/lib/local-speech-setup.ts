@@ -90,6 +90,25 @@ export function modelFileError(
   );
 }
 
+function speechModelConfigError(error: unknown, createError: (message: string) => Error): Error {
+  const code = errorCodeOf(error);
+  if (code === 'ENOENT') {
+    return createError('config/speech-model.json does not exist.');
+  }
+  if (code === 'EACCES' || code === 'EPERM') {
+    return createError(
+      'Cannot read config/speech-model.json (permission denied); check file permissions.',
+    );
+  }
+  if (error instanceof SyntaxError) {
+    return createError('config/speech-model.json is not valid JSON.');
+  }
+  if (error instanceof Error && error.message.startsWith('config/speech-model.json is invalid:')) {
+    return createError(error.message);
+  }
+  return createError('Could not read or parse config/speech-model.json.');
+}
+
 /**
  * Verifies that a local MP3 encoder is available and that every pinned speech model file under
  * `.models/` exists and matches its SHA-256 checksum in `config/speech-model.json`.
@@ -105,7 +124,12 @@ export async function verifyLocalSpeechSetup(
   } catch (error) {
     throw createError(error instanceof Error ? error.message : 'No MP3 encoder is available.');
   }
-  const model = readSpeechModel();
+  let model: SpeechModel;
+  try {
+    model = readSpeechModel();
+  } catch (error) {
+    throw speechModelConfigError(error, createError);
+  }
   const modelDir = localModelDir(model);
   for (const file of model.files) {
     let matched: boolean;

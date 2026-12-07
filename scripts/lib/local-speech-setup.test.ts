@@ -173,6 +173,65 @@ describe('verifyLocalSpeechSetup and loadVerifiedSpeechEngine', () => {
     );
   });
 
+  it('wraps readSpeechModel failures via createError without leaking raw host paths', async () => {
+    resolveLocalMp3EncoderMock.mockReturnValue(sampleEncoder);
+
+    readSpeechModelMock.mockImplementationOnce(() => {
+      throw Object.assign(new Error('ENOENT: /secret/host/config/speech-model.json'), {
+        code: 'ENOENT',
+      });
+    });
+    const enoent = await verifyLocalSpeechSetup({}, makeError).catch((error: unknown) => error);
+    expect(enoent).toBeInstanceOf(TestSetupError);
+    expect((enoent as Error).message).toBe('config/speech-model.json does not exist.');
+    expect((enoent as Error).message).not.toContain('/secret/host');
+
+    readSpeechModelMock.mockImplementationOnce(() => {
+      throw Object.assign(new Error('EACCES: /secret/host/config/speech-model.json'), {
+        code: 'EACCES',
+      });
+    });
+    const eacces = await verifyLocalSpeechSetup({}, makeError).catch((error: unknown) => error);
+    expect(eacces).toBeInstanceOf(TestSetupError);
+    expect((eacces as Error).message).toContain('config/speech-model.json (permission denied)');
+    expect((eacces as Error).message).not.toContain('/secret/host');
+
+    readSpeechModelMock.mockImplementationOnce(() => {
+      throw Object.assign(new Error('EPERM: /secret/host/config/speech-model.json'), {
+        code: 'EPERM',
+      });
+    });
+    const eperm = await verifyLocalSpeechSetup({}, makeError).catch((error: unknown) => error);
+    expect(eperm).toBeInstanceOf(TestSetupError);
+    expect((eperm as Error).message).toContain('config/speech-model.json (permission denied)');
+
+    readSpeechModelMock.mockImplementationOnce(() => {
+      throw new SyntaxError('Unexpected token } in JSON at position 10');
+    });
+    const badJson = await verifyLocalSpeechSetup({}, makeError).catch((error: unknown) => error);
+    expect(badJson).toBeInstanceOf(TestSetupError);
+    expect((badJson as Error).message).toBe('config/speech-model.json is not valid JSON.');
+
+    readSpeechModelMock.mockImplementationOnce(() => {
+      throw new Error('config/speech-model.json is invalid: revision must be a full commit SHA.');
+    });
+    const invalidSchema = await verifyLocalSpeechSetup({}, makeError).catch(
+      (error: unknown) => error,
+    );
+    expect(invalidSchema).toBeInstanceOf(TestSetupError);
+    expect((invalidSchema as Error).message).toBe(
+      'config/speech-model.json is invalid: revision must be a full commit SHA.',
+    );
+
+    readSpeechModelMock.mockImplementationOnce(() => {
+      throw new Error('unexpected /secret/host/failure');
+    });
+    const unknown = await verifyLocalSpeechSetup({}, makeError).catch((error: unknown) => error);
+    expect(unknown).toBeInstanceOf(TestSetupError);
+    expect((unknown as Error).message).toBe('Could not read or parse config/speech-model.json.');
+    expect((unknown as Error).message).not.toContain('/secret/host');
+  });
+
   it('loads the speech engine and wraps load failures safely via modelFileError', async () => {
     const fakeEngine = { synthesize: vi.fn() } as unknown as SpeechEngine;
     loadSpeechEngineMock.mockResolvedValueOnce(fakeEngine);

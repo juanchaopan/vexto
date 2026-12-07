@@ -11,9 +11,11 @@ import {
   audioAssets,
   claimSpeechAudioRow,
   deletePendingAudio,
+  deleteRetiringAudioRow,
   findLiveAudio,
   markAudioReady,
   normalizeSpeechText,
+  retirePendingAudioRow,
   SPEECH_TEXT_MAX_LENGTH,
   speechCacheKey,
   type AudioVersion,
@@ -70,6 +72,8 @@ export type VocabularyAudioPregenStore = {
   markReady(audioId: string, audio: { byteSize: number; durationMs: number }): Promise<boolean>;
   findLive(cacheKey: string): Promise<LiveAudioRow | undefined>;
   deletePending(audioId: string): Promise<boolean>;
+  retirePending(audioId: string): Promise<boolean>;
+  deleteRetiring(audioId: string): Promise<boolean>;
 };
 
 export type PregenerateVocabularyAudioOptions = {
@@ -152,6 +156,14 @@ export function drizzleVocabularyAudioStore(database: Database): VocabularyAudio
     deletePending(audioId: string): Promise<boolean> {
       return deletePendingAudio(database, audioId);
     },
+
+    retirePending(audioId: string): Promise<boolean> {
+      return retirePendingAudioRow(database, audioId);
+    },
+
+    deleteRetiring(audioId: string): Promise<boolean> {
+      return deleteRetiringAudioRow(database, audioId);
+    },
   };
 }
 
@@ -200,11 +212,14 @@ function classifySynthesisError(error: unknown): string {
   return 'synthesis_error';
 }
 
-async function deleteObjectQuietly(storage: ObjectStorage, objectKey: string): Promise<void> {
+async function deleteObjectQuietly(storage: ObjectStorage, objectKey: string): Promise<boolean> {
   try {
     await storage.deleteObject(objectKey);
+    return true;
   } catch {
-    // Best-effort cleanup: orphaned objects are reclaimed by scheduled retirement.
+    // Best-effort cleanup so a secondary storage error never masks the primary failure; when a
+    // `retiring` row remains in the database, vexto-collect retries object deletion later.
+    return false;
   }
 }
 
@@ -222,11 +237,45 @@ async function findLiveQuietly(
 async function deletePendingQuietly(
   store: VocabularyAudioPregenStore,
   audioId: string,
+): Promise<void> {
+  try {
+    await store.deletePending(audioId);
+  } catch {
+    // Best-effort cleanup so a secondary DB error never masks the primary failure.
+  }
+}
+
+async function retirePendingQuietly(
+  store: VocabularyAudioPregenStore,
+  audioId: string,
 ): Promise<boolean | undefined> {
   try {
-    return await store.deletePending(audioId);
+    return await store.retirePending(audioId);
   } catch {
     return undefined;
+  }
+}
+
+async function deleteRetiringQuietly(
+  store: VocabularyAudioPregenStore,
+  audioId: string,
+): Promise<void> {
+  try {
+    await store.deleteRetiring(audioId);
+  } catch {
+    // Best-effort cleanup so a secondary DB error never masks the primary failure.
+  }
+}
+
+async function deleteObjectIfNotLive(
+  store: VocabularyAudioPregenStore,
+  storage: ObjectStorage,
+  cacheKey: string,
+  row: LiveAudioRow,
+): Promise<void> {
+  const live = await findLiveQuietly(store, cacheKey);
+  if (live.ok && live.row?.id !== row.id) {
+    await deleteObjectQuietly(storage, row.objectKey);
   }
 }
 
@@ -235,21 +284,30 @@ async function cleanupFailedAttempt(
   storage: ObjectStorage,
   candidate: SpeechCandidate,
   claimed: ClaimedAudioRow,
-  uploaded: boolean,
+  uploadAttempted: boolean,
 ): Promise<void> {
-  // Never delete a pre-existing pending row that a concurrent request may still be using.
-  const deleted = claimed.created ? await deletePendingQuietly(store, claimed.row.id) : false;
-  if (!uploaded) {
+  if (!uploadAttempted) {
+    // Never delete a pre-existing pending row that a concurrent request may still be using.
+    if (claimed.created) {
+      await deletePendingQuietly(store, claimed.row.id);
+    }
     return;
   }
-  if (deleted !== false) {
-    await deleteObjectQuietly(storage, claimed.row.objectKey);
+  if (!claimed.created) {
+    await deleteObjectIfNotLive(store, storage, candidate.cacheKey, claimed.row);
     return;
   }
-  const live = await findLiveQuietly(store, candidate.cacheKey);
-  if (live.ok && live.row?.id !== claimed.row.id) {
-    await deleteObjectQuietly(storage, claimed.row.objectKey);
+  const retired = await retirePendingQuietly(store, claimed.row.id);
+  if (retired === undefined) {
+    return;
   }
+  if (retired) {
+    if (await deleteObjectQuietly(storage, claimed.row.objectKey)) {
+      await deleteRetiringQuietly(store, claimed.row.id);
+    }
+    return;
+  }
+  await deleteObjectIfNotLive(store, storage, candidate.cacheKey, claimed.row);
 }
 
 async function resolveUnmarkedRow(
@@ -283,11 +341,11 @@ async function synthesizePendingRow(
     return { status: 'failed', reason: classifySynthesisError(error) };
   }
 
-  let uploaded = false;
+  let uploadAttempted = false;
   let failureReason = 'upload_error';
   try {
+    uploadAttempted = true;
     await storage.putObject(claimed.row.objectKey, audio.mp3, AUDIO_CONTENT_TYPE);
-    uploaded = true;
     failureReason = 'db_error';
     const marked = await store.markReady(claimed.row.id, {
       byteSize: audio.mp3.byteLength,
@@ -298,7 +356,7 @@ async function synthesizePendingRow(
     }
     return await resolveUnmarkedRow(store, storage, candidate, claimed.row);
   } catch {
-    await cleanupFailedAttempt(store, storage, candidate, claimed, uploaded);
+    await cleanupFailedAttempt(store, storage, candidate, claimed, uploadAttempted);
     return { status: 'failed', reason: failureReason };
   }
 }

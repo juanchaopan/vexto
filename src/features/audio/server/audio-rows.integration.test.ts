@@ -1,12 +1,18 @@
-// Integration tests for speech audio row claiming and safe pending-row cleanup against real
-// PostgreSQL (.docs/design/rules.md, 朗读和存储上限): verifies first-claim insertion, idempotent
-// re-claims for pending/ready rows, concurrent conflict resolution, re-claiming after retirement,
-// and state-guarded deletion of pending rows.
+// Integration tests for speech audio row claiming and state-guarded audio row cleanup against
+// real PostgreSQL (.docs/design/rules.md, 朗读和存储上限): verifies first-claim insertion,
+// idempotent re-claims for pending/ready rows, concurrent conflict resolution, re-claiming after
+// retirement, and state-guarded deletion/retirement of pending and retiring rows.
 import { randomUUID } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { closeDatabase, getDatabase } from '../../../lib/db/client.ts';
-import { deletePendingAudio, markAudioReady, type AudioVersion } from './audio-rows.ts';
+import {
+  deletePendingAudio,
+  deleteRetiringAudioRow,
+  markAudioReady,
+  retirePendingAudioRow,
+  type AudioVersion,
+} from './audio-rows.ts';
 import { audioAssets } from './schema.ts';
 import { claimSpeechAudioRow, speechCacheKey } from './speech-audio.ts';
 
@@ -142,5 +148,58 @@ describe('deletePendingAudio', () => {
       .where(eq(audioAssets.id, retiringClaim.row.id));
     expect(readyRow).toEqual({ state: 'ready' });
     expect(retiringRow).toEqual({ state: 'retiring' });
+  });
+});
+
+describe('retirePendingAudioRow and deleteRetiringAudioRow', () => {
+  it('retires only pending rows and leaves ready or already retiring rows untouched', async () => {
+    const pendingClaim = await claimSpeechAudioRow(db, uniqueSpeechText(), version);
+    const readyClaim = await claimSpeechAudioRow(db, uniqueSpeechText(), version);
+    await markAudioReady(db, readyClaim.row.id, { byteSize: 3072, durationMs: 950 });
+
+    expect(await retirePendingAudioRow(db, pendingClaim.row.id)).toBe(true);
+    expect(await retirePendingAudioRow(db, pendingClaim.row.id)).toBe(false);
+    expect(await retirePendingAudioRow(db, readyClaim.row.id)).toBe(false);
+    expect(await retirePendingAudioRow(db, randomUUID())).toBe(false);
+
+    const [retiredRow] = await db
+      .select({ state: audioAssets.state })
+      .from(audioAssets)
+      .where(eq(audioAssets.id, pendingClaim.row.id));
+    const [readyRow] = await db
+      .select({ state: audioAssets.state })
+      .from(audioAssets)
+      .where(eq(audioAssets.id, readyClaim.row.id));
+    expect(retiredRow).toEqual({ state: 'retiring' });
+    expect(readyRow).toEqual({ state: 'ready' });
+  });
+
+  it('deletes only retiring rows and leaves pending and ready rows untouched', async () => {
+    const pendingClaim = await claimSpeechAudioRow(db, uniqueSpeechText(), version);
+    const readyClaim = await claimSpeechAudioRow(db, uniqueSpeechText(), version);
+    await markAudioReady(db, readyClaim.row.id, { byteSize: 2048, durationMs: 650 });
+    const retiringClaim = await claimSpeechAudioRow(db, uniqueSpeechText(), version);
+    expect(await retirePendingAudioRow(db, retiringClaim.row.id)).toBe(true);
+
+    expect(await deleteRetiringAudioRow(db, pendingClaim.row.id)).toBe(false);
+    expect(await deleteRetiringAudioRow(db, readyClaim.row.id)).toBe(false);
+    expect(await deleteRetiringAudioRow(db, retiringClaim.row.id)).toBe(true);
+    expect(await deleteRetiringAudioRow(db, retiringClaim.row.id)).toBe(false);
+
+    const [pendingRow] = await db
+      .select({ state: audioAssets.state })
+      .from(audioAssets)
+      .where(eq(audioAssets.id, pendingClaim.row.id));
+    const [readyRow] = await db
+      .select({ state: audioAssets.state })
+      .from(audioAssets)
+      .where(eq(audioAssets.id, readyClaim.row.id));
+    const deletedRows = await db
+      .select({ id: audioAssets.id })
+      .from(audioAssets)
+      .where(eq(audioAssets.id, retiringClaim.row.id));
+    expect(pendingRow).toEqual({ state: 'pending' });
+    expect(readyRow).toEqual({ state: 'ready' });
+    expect(deletedRows).toEqual([]);
   });
 });

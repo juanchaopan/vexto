@@ -60,6 +60,8 @@ function createHarness(options: {
 
   const deletedObjects: string[] = [];
   const deletedPendingIds: string[] = [];
+  const retiredPendingIds: string[] = [];
+  const deletedRetiringIds: string[] = [];
   const synthesizedTexts: string[] = [];
 
   const store: VocabularyAudioPregenStore = {
@@ -119,6 +121,27 @@ function createHarness(options: {
       }
       return true;
     }),
+    retirePending: vi.fn(async (audioId: string) => {
+      retiredPendingIds.push(audioId);
+      const row = rowsById.get(audioId);
+      if (!row || row.retired || row.state !== 'pending') {
+        return false;
+      }
+      row.retired = true;
+      return true;
+    }),
+    deleteRetiring: vi.fn(async (audioId: string) => {
+      deletedRetiringIds.push(audioId);
+      const row = rowsById.get(audioId);
+      if (!row || !row.retired) {
+        return false;
+      }
+      rowsById.delete(audioId);
+      if (rowsByCacheKey.get(row.cacheKey)?.id === audioId) {
+        rowsByCacheKey.delete(row.cacheKey);
+      }
+      return true;
+    }),
   };
 
   const storage: ObjectStorage = {
@@ -155,6 +178,8 @@ function createHarness(options: {
     objects,
     deletedObjects,
     deletedPendingIds,
+    retiredPendingIds,
+    deletedRetiringIds,
     synthesizedTexts,
   };
 }
@@ -274,6 +299,8 @@ describe('pregenerateVocabularyAudio', () => {
     expect(harness.store.claimSpeechRow).not.toHaveBeenCalled();
     expect(harness.store.markReady).not.toHaveBeenCalled();
     expect(harness.store.deletePending).not.toHaveBeenCalled();
+    expect(harness.store.retirePending).not.toHaveBeenCalled();
+    expect(harness.store.deleteRetiring).not.toHaveBeenCalled();
     expect(harness.storage.putObject).not.toHaveBeenCalled();
     expect(harness.storage.deleteObject).not.toHaveBeenCalled();
   });
@@ -395,7 +422,7 @@ describe('pregenerateVocabularyAudio', () => {
     expect(summary).toEqual(expectedSummary({ total: 2, synthesized: 1, failed: 1 }));
   });
 
-  it('classifies tts, encode, generic synthesis, and upload failures, cleans up self-created pending rows, and continues', async () => {
+  it('classifies tts, encode, generic synthesis, and upload failures, cleans up self-created pending rows safely, and continues', async () => {
     const harness = createHarness({
       texts: ['tts fail', 'encode fail', 'generic fail', 'upload fail', 'succeeds'],
       synthesize: async (text) => {
@@ -412,11 +439,15 @@ describe('pregenerateVocabularyAudio', () => {
       },
     });
 
+    let uploadFailObjectKey = '';
     const originalPut = harness.storage.putObject;
     harness.storage.putObject = vi.fn(async (key, body, contentType) => {
       const uploadRow = harness.rowsByCacheKey.get(speechCacheKey('upload fail', TEST_VERSION));
       if (uploadRow && key === uploadRow.objectKey) {
-        throw new Error('S3 503');
+        uploadFailObjectKey = key;
+        // Simulate an ambiguous network/timeout error after S3 already stored the object.
+        await originalPut(key, body, contentType);
+        throw new Error('S3 timeout after write');
       }
       return originalPut(key, body, contentType);
     });
@@ -430,10 +461,123 @@ describe('pregenerateVocabularyAudio', () => {
       { index: 4, total: 5, status: 'failed', reason: 'upload_error' },
       { index: 5, total: 5, status: 'synthesized', durationMs: 1500 },
     ]);
-    expect(harness.deletedPendingIds).toHaveLength(4);
-    expect(harness.deletedObjects).toEqual([]);
+    // Pre-upload synthesis failures delete the pending row directly without touching S3.
+    expect(harness.deletedPendingIds).toHaveLength(3);
+    // Ambiguous upload failure retires the pending row, deletes the object, then deletes retiring.
+    expect(harness.retiredPendingIds).toHaveLength(1);
+    expect(harness.deletedObjects).toEqual([uploadFailObjectKey]);
+    expect(harness.deletedRetiringIds).toEqual(harness.retiredPendingIds);
     expect(harness.objects.size).toBe(1);
     expect(summary).toEqual(expectedSummary({ total: 5, synthesized: 1, failed: 4 }));
+  });
+
+  it('never calls retirePending or deleteObject when synthesis fails before upload is attempted', async () => {
+    const harness = createHarness({
+      texts: ['synth fails before upload'],
+      synthesize: async () => {
+        throw new NarrationError('synthesis', 'model failed');
+      },
+    });
+
+    const { summary, events } = await runPregen(harness);
+
+    expect(events).toEqual([{ index: 1, total: 1, status: 'failed', reason: 'tts_error' }]);
+    expect(summary).toEqual(expectedSummary({ total: 1, failed: 1 }));
+    expect(harness.deletedPendingIds).toHaveLength(1);
+    expect(harness.retiredPendingIds).toEqual([]);
+    expect(harness.deletedRetiringIds).toEqual([]);
+    expect(harness.deletedObjects).toEqual([]);
+    expect(harness.rowsById.size).toBe(0);
+  });
+
+  it('executes retirePending -> deleteObject -> deleteRetiring in order on ambiguous putObject error', async () => {
+    const harness = createHarness({ texts: ['ambiguous put'] });
+    const steps: string[] = [];
+
+    const originalPut = harness.storage.putObject;
+    harness.storage.putObject = vi.fn(async (key, body, contentType) => {
+      steps.push('putObject');
+      await originalPut(key, body, contentType);
+      throw new Error('socket hang up');
+    });
+    const originalRetire = harness.store.retirePending;
+    harness.store.retirePending = vi.fn(async (audioId) => {
+      steps.push('retirePending');
+      return originalRetire(audioId);
+    });
+    const originalDeleteObj = harness.storage.deleteObject;
+    harness.storage.deleteObject = vi.fn(async (key) => {
+      steps.push('deleteObject');
+      return originalDeleteObj(key);
+    });
+    const originalDeleteRetiring = harness.store.deleteRetiring;
+    harness.store.deleteRetiring = vi.fn(async (audioId) => {
+      steps.push('deleteRetiring');
+      return originalDeleteRetiring(audioId);
+    });
+
+    const { summary, events } = await runPregen(harness);
+
+    expect(events).toEqual([{ index: 1, total: 1, status: 'failed', reason: 'upload_error' }]);
+    expect(summary).toEqual(expectedSummary({ total: 1, failed: 1 }));
+    expect(steps).toEqual(['putObject', 'retirePending', 'deleteObject', 'deleteRetiring']);
+    expect(harness.deletedPendingIds).toEqual([]);
+    expect(harness.objects.size).toBe(0);
+    expect(harness.rowsById.size).toBe(0);
+  });
+
+  it('never deletes the uploaded object when retirePending throws due to a database error', async () => {
+    const harness = createHarness({ texts: ['db disconnect after upload', 'next ok'] });
+    const disconnectKey = speechCacheKey('db disconnect after upload', TEST_VERSION);
+    let disconnectedObjectKey = '';
+    const originalMarkReady = harness.store.markReady;
+    harness.store.markReady = vi.fn(async (audioId, audio) => {
+      const row = harness.rowsById.get(audioId)!;
+      if (row.cacheKey === disconnectKey) {
+        disconnectedObjectKey = row.objectKey;
+        // Even if the commit actually succeeded in Postgres before the connection dropped:
+        row.state = 'ready';
+        row.byteSize = audio.byteSize;
+        row.durationMs = audio.durationMs;
+        throw new Error('connection terminated unexpectedly');
+      }
+      return originalMarkReady(audioId, audio);
+    });
+    harness.store.retirePending = vi.fn(async () => {
+      throw new Error('connection still down');
+    });
+
+    const { summary, events } = await runPregen(harness);
+
+    expect(events).toEqual([
+      { index: 1, total: 2, status: 'failed', reason: 'db_error' },
+      { index: 2, total: 2, status: 'synthesized', durationMs: 1200 },
+    ]);
+    expect(summary).toEqual(expectedSummary({ total: 2, synthesized: 1, failed: 1 }));
+    expect(harness.deletedObjects).toEqual([]);
+    expect(harness.deletedRetiringIds).toEqual([]);
+    expect(harness.objects.has(disconnectedObjectKey)).toBe(true);
+  });
+
+  it('preserves the ready object when retirePending returns false because the row already became ready', async () => {
+    const harness = createHarness({ texts: ['already ready on failure'] });
+    let uploadedObjectKey = '';
+    harness.store.markReady = vi.fn(async (audioId, audio) => {
+      const row = harness.rowsById.get(audioId)!;
+      uploadedObjectKey = row.objectKey;
+      row.state = 'ready';
+      row.byteSize = audio.byteSize;
+      row.durationMs = audio.durationMs;
+      throw new Error('connection reset after commit');
+    });
+
+    const { summary } = await runPregen(harness);
+
+    expect(summary).toEqual(expectedSummary({ total: 1, failed: 1 }));
+    expect(harness.retiredPendingIds).toHaveLength(1);
+    expect(harness.deletedObjects).toEqual([]);
+    expect(harness.deletedRetiringIds).toEqual([]);
+    expect(harness.objects.has(uploadedObjectKey)).toBe(true);
   });
 
   it('never deletes a pre-existing concurrent pending row on failure and only deletes uploaded objects if retired', async () => {
@@ -478,6 +622,8 @@ describe('pregenerateVocabularyAudio', () => {
     const { summary, events } = await runPregen(harness);
 
     expect(harness.deletedPendingIds).toEqual([]);
+    expect(harness.retiredPendingIds).toEqual([]);
+    expect(harness.deletedRetiringIds).toEqual([]);
     expect(harness.deletedObjects).toEqual([
       preExisting.get('concurrent mark fail retired')!.objectKey,
     ]);
@@ -490,15 +636,17 @@ describe('pregenerateVocabularyAudio', () => {
     expect(summary).toEqual(expectedSummary({ total: 3, failed: 3 }));
   });
 
-  it('cleans up both uploaded object and self-created pending row when markReady throws, swallowing cleanup errors', async () => {
+  it('keeps the retiring row when deleteObject throws after retiring so scheduled cleanup can retry', async () => {
     const harness = createHarness({ texts: ['mark throws', 'recovers'] });
     const markThrowsKey = speechCacheKey('mark throws', TEST_VERSION);
     let failedRowKey = '';
+    let failedRowId = '';
     const originalMarkReady = harness.store.markReady;
     harness.store.markReady = vi.fn(async (audioId, audio) => {
       const row = harness.rowsById.get(audioId)!;
       if (row.cacheKey === markThrowsKey) {
         failedRowKey = row.objectKey;
+        failedRowId = row.id;
         throw new Error('connection reset');
       }
       return originalMarkReady(audioId, audio);
@@ -510,8 +658,11 @@ describe('pregenerateVocabularyAudio', () => {
 
     const { summary } = await runPregen(harness);
 
-    expect(harness.deletedPendingIds).toHaveLength(1);
+    expect(harness.deletedPendingIds).toEqual([]);
+    expect(harness.retiredPendingIds).toEqual([failedRowId]);
     expect(harness.deletedObjects).toEqual([failedRowKey]);
+    expect(harness.deletedRetiringIds).toEqual([]);
+    expect(harness.rowsById.get(failedRowId)?.retired).toBe(true);
     expect(summary).toEqual(expectedSummary({ total: 2, synthesized: 1, failed: 1 }));
   });
 

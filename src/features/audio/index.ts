@@ -16,8 +16,10 @@ export {
 } from './server/article-audio.ts';
 export {
   deletePendingAudio,
+  deleteRetiringAudioRow,
   findLiveAudio,
   markAudioReady,
+  retirePendingAudioRow,
   type AudioVersion,
   type ClaimedAudioRow,
   type LiveAudioRow,
