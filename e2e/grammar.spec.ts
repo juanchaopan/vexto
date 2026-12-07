@@ -34,12 +34,28 @@ const CACHE_ARTICLES: Record<string, (typeof DEMO_ARTICLES)[number]> = {
   'iphone-webkit': DEMO_ARTICLES[2],
 };
 
-function cacheArticleFor(projectName: string) {
-  const article = CACHE_ARTICLES[projectName];
+const KEYBOARD_ARTICLES: Record<string, (typeof DEMO_ARTICLES)[number]> = {
+  'android-chromium': DEMO_ARTICLES[3],
+  'iphone-webkit': DEMO_ARTICLES[4],
+};
+
+function articleForProject(
+  table: Record<string, (typeof DEMO_ARTICLES)[number]>,
+  projectName: string,
+) {
+  const article = table[projectName];
   if (!article) {
     throw new Error(`No dedicated demo article configured for project "${projectName}".`);
   }
   return article;
+}
+
+function cacheArticleFor(projectName: string) {
+  return articleForProject(CACHE_ARTICLES, projectName);
+}
+
+function keyboardArticleFor(projectName: string) {
+  return articleForProject(KEYBOARD_ARTICLES, projectName);
 }
 
 async function translationOf(response: Response): Promise<string> {
@@ -290,4 +306,74 @@ test('grammar cache is shared across members and refresh handles 503 retry and 4
   } finally {
     await contextB.close();
   }
+});
+
+test('keyboard shortcuts open grammar, refresh, run nested lookup and restore focus', async ({
+  page: signInPage,
+}, testInfo) => {
+  const article = keyboardArticleFor(testInfo.project.name);
+  await clearSentenceGrammar(article.id, 1);
+
+  const page = await memberOnArticle(
+    signInPage,
+    'grammar-keyboard',
+    testInfo,
+    article.id,
+    article.title,
+  );
+
+  // Move to sentence 2 and press a to open its Sentence grammar card without a mouse.
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('[data-sentence-row="1"][data-active]')).toBeVisible();
+
+  const grammarPath = `/api/articles/${article.id}/sentences/1/grammar`;
+  const created = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === grammarPath,
+  );
+  await page.keyboard.press('a');
+  const createdResponse = await created;
+  expect(createdResponse.status()).toBe(201);
+  const v1 = await translationOf(createdResponse);
+
+  const card = page.getByRole('region', { name: 'Grammar of sentence 2' });
+  await expect(card.getByText('Sentence grammar')).toBeVisible();
+  await expect(card.getByText(v1, { exact: true })).toBeVisible();
+  // Opening grammar adds no extra visible Select words button inside the card.
+  await expect(card.getByRole('button', { name: 'Select words for lookup' })).toHaveCount(0);
+
+  // Pressing r refreshes the sentence grammar analysis.
+  const refreshed = page.waitForResponse((response) => {
+    const pathname = new URL(response.url()).pathname;
+    return pathname.startsWith(`${grammarPath}/`) && pathname.endsWith('/refresh');
+  });
+  await page.keyboard.press('r');
+  const refreshedResponse = await refreshed;
+  expect(refreshedResponse.status()).toBe(200);
+  const v2 = await translationOf(refreshedResponse);
+  expect(v2).not.toBe(v1);
+  await expect(card.getByText(v2, { exact: true })).toBeVisible();
+
+  // Pressing w opens Select words without adding visible buttons to the grammar card, and Enter
+  // pushes a nested lookup layer above the grammar card.
+  await page.keyboard.press('w');
+  const tool = page.getByRole('dialog', { name: 'Select words' });
+  await expect(tool).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Select words for lookup' })).toHaveCount(0);
+  await tool.getByRole('combobox', { name: 'From' }).press('Enter');
+
+  const grammarLayer = page.locator('[data-grammar-layer]');
+  const lookupLayer = page.locator('[data-lookup-layer]');
+  await expect(lookupLayer).toHaveCount(1);
+  await expect(grammarLayer).toHaveAttribute('inert', '');
+
+  // Escape closes the nested lookup first, then closes the grammar card and restores focus to
+  // Analyze sentence 2.
+  await page.keyboard.press('Escape');
+  await expect(lookupLayer).toHaveCount(0);
+  await expect(grammarLayer).not.toHaveAttribute('inert');
+  await expect(card).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(card).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Analyze sentence 2', exact: true })).toBeFocused();
 });

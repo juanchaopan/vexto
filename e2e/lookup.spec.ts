@@ -191,3 +191,81 @@ test('drag-selecting multiple words keeps example navigation and Close working o
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
   await expect(page.getByRole('region', { name: /^Explanation/ })).toHaveCount(0);
 });
+
+test('keyboard shortcuts drive Select words, lookup actions, nested lookup and focus restore', async ({
+  page: signInPage,
+}, testInfo) => {
+  const page = await memberReading(signInPage, 'keyboard-lookup', testInfo);
+  const selectWords = page.getByRole('button', { name: 'Select words for lookup' }).first();
+
+  // Move to sentence 3, then press w so Select words pre-selects sentence 3.
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('[data-sentence-row="2"][data-active]')).toBeVisible();
+
+  await page.keyboard.press('w');
+  const tool = page.getByRole('dialog', { name: 'Select words' });
+  await expect(tool).toBeVisible();
+  await expect(tool.getByRole('combobox', { name: 'Sentence' })).toHaveValue('2');
+  await tool.getByRole('combobox', { name: 'From' }).selectOption('5');
+  const toSelect = tool.getByRole('combobox', { name: 'To' });
+  await toSelect.selectOption('5');
+  await toSelect.press('Enter');
+
+  const resilient = explanation(page, 'resilient');
+  await expect(resilient.getByRole('heading', { name: 'resilient', level: 2 })).toBeVisible();
+  await expect(resilient.getByText('有韧性的；经得起损耗的')).toBeVisible();
+  await expect(resilient.getByText('1 / 2')).toBeVisible();
+
+  // p plays word audio, e plays example audio, ArrowRight steps examples, r refreshes the example,
+  // and s saves the word to Vocabulary.
+  const wordAudioRequest = page.waitForRequest(
+    (request) =>
+      request.url().endsWith('/api/media/playback') &&
+      request.method() === 'POST' &&
+      (request.postDataJSON() as { kind?: string } | null)?.kind === 'lookup-word',
+  );
+  await page.keyboard.press('p');
+  await wordAudioRequest;
+  await expect(resilient.getByRole('alert')).toContainText("Audio isn't available right now.");
+
+  const exampleAudioRequest = page.waitForRequest(
+    (request) =>
+      request.url().endsWith('/api/media/playback') &&
+      request.method() === 'POST' &&
+      (request.postDataJSON() as { kind?: string } | null)?.kind === 'lookup-example',
+  );
+  await page.keyboard.press('e');
+  await exampleAudioRequest;
+
+  await page.keyboard.press('ArrowRight');
+  await expect(resilient.getByText('2 / 2')).toBeVisible();
+  await expect(page.getByText('Example 2 of 2')).toBeVisible();
+
+  await page.keyboard.press('r');
+  await expect(resilient.getByText(/shows how a resilient idea can help people/)).toBeVisible();
+
+  await page.keyboard.press('s');
+  await expect(page.getByText('Saved to Vocabulary.')).toBeVisible();
+  await expect(resilient.getByRole('button', { name: 'Saved to Vocabulary' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+
+  // w opens Select words for the current example to push a nested lookup layer, and Escape unwinds
+  // each layer cleanly before restoring focus to Select words in the reader.
+  await page.keyboard.press('w');
+  await expect(tool).toBeVisible();
+  await tool.getByRole('combobox', { name: 'From' }).press('Enter');
+  await expect(page.locator('[data-lookup-layer]')).toHaveCount(2);
+  await expect(resilient).toHaveAttribute('inert', '');
+
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-lookup-layer]')).toHaveCount(1);
+  await expect(resilient).not.toHaveAttribute('inert');
+  await expect(resilient).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-lookup-layer]')).toHaveCount(0);
+  await expect(selectWords).toBeFocused();
+});

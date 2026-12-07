@@ -66,6 +66,7 @@ function Options({ options }: { options: TranslateOption[] }) {
   const chosen = useSession('translate', (session) => session.optionId);
   const locked = useSession('translate', isLocked);
   const wrong = useSession('translate', wrongChoice);
+  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
     if (locked) {
@@ -76,10 +77,14 @@ function Options({ options }: { options: TranslateOption[] }) {
         return;
       }
       const index = optionIndexForKey(event);
-      const option = index === null ? undefined : options[index];
+      if (index === null) {
+        return;
+      }
+      const option = options[index];
       if (option) {
         event.preventDefault();
         chooseOption('translate', option.id);
+        buttonRefs.current[index]?.focus({ preventScroll: true });
       }
     };
     document.addEventListener('keydown', onKeyDown);
@@ -88,9 +93,12 @@ function Options({ options }: { options: TranslateOption[] }) {
 
   return (
     <div role="group" aria-label="Options" className="mt-2.5 grid gap-1.5">
-      {options.map((option) => (
+      {options.map((option, index) => (
         <button
           key={option.id}
+          ref={(element) => {
+            buttonRefs.current[index] = element;
+          }}
           type="button"
           data-translate-option
           aria-pressed={chosen === option.id}

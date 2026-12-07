@@ -325,6 +325,94 @@ test('unified sentence playback and keyboard shortcuts work in the reader', asyn
   await expect(page.locator('[data-sentence-row="2"][data-active]')).toBeVisible();
 });
 
+test('desktop keyboard shortcuts control Articles filters, navigation, playback and Reader controls', async ({
+  page: signInPage,
+}, testInfo) => {
+  const page = await memberOnArticles(signInPage, 'keyboard-articles-reader', testInfo);
+  await expect(cardTitle(page, newest.title)).toBeVisible();
+
+  // Articles: / focuses search and Escape blurs it.
+  const search = page.getByRole('textbox', { name: 'Search article text' });
+  await page.keyboard.press('/');
+  await expect(search).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(search).not.toBeFocused();
+
+  // Articles: f, c and s open Source, Category and Sort popovers; Escape closes each one.
+  await page.keyboard.press('f');
+  await expect(page.getByRole('dialog', { name: 'Source' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Source' })).toHaveCount(0);
+
+  await page.keyboard.press('c');
+  await expect(page.getByRole('dialog', { name: 'Category' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Category' })).toHaveCount(0);
+
+  await page.keyboard.press('s');
+  await expect(page.getByRole('dialog', { name: 'Sort' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Sort' })).toHaveCount(0);
+
+  // Articles: ArrowDown moves between cards and Enter opens the focused article in the Reader.
+  await page.keyboard.press('ArrowDown');
+  await expect(cardTitle(page, newest.title)).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(cardTitle(page, second.title)).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(new RegExp(`/articles/${second.id}$`));
+  await expect(page.getByRole('heading', { name: second.title, level: 1 })).toBeVisible();
+
+  // Reader: Space toggles play/pause, ArrowDown/ArrowUp step sentences, [ / ] adjust speed,
+  // s opens the Speed popover, and b returns to Articles preserving state and focus.
+  const playback = page.waitForResponse(
+    (response) => response.url().endsWith('/api/media/playback') && response.status() === 200,
+  );
+  await page.keyboard.press('Space');
+  await playback;
+  await expectPlaying(page);
+  await expect(page.locator('[data-sentence-row="0"][data-active]')).toBeVisible();
+
+  await page.keyboard.press('Space');
+  await expect(playerOf(page).getByRole('button', { name: 'Resume article' })).toBeVisible();
+
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('[data-sentence-row="1"][data-active]')).toBeVisible();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.locator('[data-sentence-row="0"][data-active]')).toBeVisible();
+
+  await page.keyboard.press(']');
+  await expect(page.getByRole('button', { name: 'Playback speed, 1.25×' })).toBeVisible();
+  await page.keyboard.press('[');
+  await expect(page.getByRole('button', { name: 'Playback speed, 1×' })).toBeVisible();
+
+  await page.keyboard.press('s');
+  await expect(page.getByRole('dialog', { name: 'Playback speed' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Playback speed' })).toHaveCount(0);
+
+  await page.keyboard.press('b');
+  await expect(page).toHaveURL(/\/$/);
+  await expect(cardTitle(page, second.title)).toBeFocused();
+
+  // Articles: p plays from the focused article, and plays all from the top when focus is outside
+  // any card.
+  await page.keyboard.press('p');
+  await expect(page).toHaveURL(new RegExp(`/articles/${second.id}$`));
+  await expectPlaying(page);
+  await expect(playerOf(page).getByRole('button', { name: 'Next article' })).toBeVisible();
+
+  await page.keyboard.press('b');
+  await expect(page).toHaveURL(/\/$/);
+  await expect(cardTitle(page, newest.title)).toBeVisible();
+
+  await page.keyboard.press('s');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('p');
+  await expect(page).toHaveURL(new RegExp(`/articles/${newest.id}$`));
+  await expectPlaying(page);
+});
+
 test('player previous and next sentence buttons navigate sentences and advance a queue', async ({
   page: signInPage,
 }, testInfo) => {

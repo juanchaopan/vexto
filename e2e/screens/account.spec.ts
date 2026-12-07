@@ -89,6 +89,25 @@ test('51 and 62 the account menu, and the terms read from it', async () => {
   await captureScreen(page, '62-terms-read-only');
 });
 
+test('93 the keyboard shortcuts help overlay', async () => {
+  await withDemoDay(page, account.email);
+  await account.open('/');
+  await expectShell(page);
+  await expect(page.getByRole('button', { name: 'Load more' })).toBeVisible();
+
+  const search = page.getByRole('textbox', { name: 'Search article text' });
+  await search.fill('satellite');
+  await search.press('Enter');
+  await expect(page.getByText('2 articles')).toBeVisible();
+  await expect(page.getByText('All loaded')).toBeVisible();
+
+  await search.press('Escape');
+  await expect(search).not.toBeFocused();
+  await page.keyboard.press('?');
+  await expect(page.getByRole('heading', { name: 'Keyboard shortcuts' })).toBeVisible();
+  await captureScreen(page, '93-keyboard-shortcuts');
+});
+
 test('02 a Google account that is not on the invitation list', async () => {
   await forgetMember(account.email);
   try {

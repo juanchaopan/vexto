@@ -306,6 +306,17 @@ describe('the Translate review', () => {
     await userEvent.keyboard('{Enter}');
     expect(screen.getByText('2 / 2')).toBeVisible();
     expect(submits(sent)).toHaveLength(0);
+
+    // Selecting an option via 1–4 moves focus to that option so Enter submits even when focus was
+    // previously sitting on an independent button such as Select words.
+    const selectWords = screen.getByRole('button', { name: 'Select words for lookup' });
+    selectWords.focus();
+    await userEvent.keyboard('2');
+    expect(option(MEANING)).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Correct · Next review in 1 day')).toBeVisible();
+    expect(submits(sent)).toHaveLength(1);
+    expect(openSelectionTool).not.toHaveBeenCalled();
   });
 
   it('does not let a synchronous digit key overwrite the option after Enter starts submitting', async () => {
