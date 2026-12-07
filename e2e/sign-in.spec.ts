@@ -7,6 +7,17 @@ import { expect, test } from '@playwright/test';
 // component is loaded from Clerk's servers when the page opens.
 
 const CLERK_LOAD_TIMEOUT = 20_000;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const ICO_MAGIC = Buffer.from([0x00, 0x00, 0x01, 0x00]);
+
+function readPngDimensions(buffer: Buffer): { width: number; height: number } {
+  expect(buffer.subarray(0, 8)).toEqual(PNG_SIGNATURE);
+  expect(buffer.subarray(12, 16).toString('ascii')).toBe('IHDR');
+  return {
+    width: buffer.readUInt32BE(16),
+    height: buffer.readUInt32BE(20),
+  };
+}
 
 test(
   'a visitor without a session is sent to the sign-in page',
@@ -71,6 +82,82 @@ test(
     expect(response.status()).toBe(401);
     expect(response.headers()['cache-control']).toBe('no-store');
     expect(await response.json()).toMatchObject({ error: { code: 'UNAUTHENTICATED' } });
+  },
+);
+
+test(
+  'app icons, brand logo and web app manifest are served and linked on sign-in',
+  { tag: ['@smoke', '@production-safe'] },
+  async ({ page, request }) => {
+    const iconSvg = await request.get('/icon.svg');
+    expect(iconSvg.status()).toBe(200);
+    expect(iconSvg.headers()['content-type']).toContain('image/svg+xml');
+    const iconSvgBody = await iconSvg.text();
+    expect(iconSvgBody).toContain('<svg');
+    expect(iconSvgBody).not.toContain('>v</text>');
+
+    const logoSvg = await request.get('/vexto-logo.svg');
+    expect(logoSvg.status()).toBe(200);
+    expect(logoSvg.headers()['content-type']).toContain('image/svg+xml');
+    const logoSvgBody = await logoSvg.text();
+    expect(logoSvgBody).toContain('<svg');
+    expect(logoSvgBody).toContain('vexto');
+    expect(logoSvgBody).not.toContain('>v</text>');
+
+    const favicon = await request.get('/favicon.ico');
+    expect(favicon.status()).toBe(200);
+    const faviconBody = await favicon.body();
+    expect(faviconBody.length).toBeGreaterThan(ICO_MAGIC.length);
+    expect(faviconBody.subarray(0, 4)).toEqual(ICO_MAGIC);
+
+    const pngIcons = [
+      { path: '/apple-icon.png', width: 180, height: 180 },
+      { path: '/icons/icon-192.png', width: 192, height: 192 },
+      { path: '/icons/icon-512.png', width: 512, height: 512 },
+    ];
+    for (const { path, width, height } of pngIcons) {
+      const response = await request.get(path);
+      expect(response.status(), path).toBe(200);
+      expect(response.headers()['content-type'], path).toContain('image/png');
+      expect(readPngDimensions(await response.body()), path).toEqual({ width, height });
+    }
+
+    const manifestResponse = await request.get('/manifest.webmanifest');
+    expect(manifestResponse.status()).toBe(200);
+    expect(manifestResponse.headers()['content-type']).toMatch(/manifest\+json|json/i);
+    const manifest = (await manifestResponse.json()) as {
+      name?: string;
+      short_name?: string;
+      display?: string;
+      icons?: Array<{ src?: string; sizes?: string }>;
+    };
+    expect(manifest).toMatchObject({
+      name: 'vexto',
+      short_name: 'vexto',
+      display: 'standalone',
+    });
+    expect(manifest.icons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ src: '/icons/icon-192.png', sizes: '192x192' }),
+        expect.objectContaining({ src: '/icons/icon-512.png', sizes: '512x512' }),
+      ]),
+    );
+
+    await page.goto('/sign-in', { waitUntil: 'domcontentloaded' });
+    const iconHrefs = await page
+      .locator('head link[rel="icon"]')
+      .evaluateAll((links) => links.map((link) => link.getAttribute('href') ?? ''));
+    expect(
+      iconHrefs.some((href) => href.includes('icon.svg') || href.includes('favicon.ico')),
+    ).toBe(true);
+    await expect(page.locator('head link[rel="apple-touch-icon"]')).toHaveAttribute(
+      'href',
+      /apple-icon\.png/,
+    );
+    await expect(page.locator('head link[rel="manifest"]')).toHaveAttribute(
+      'href',
+      /\/manifest\.webmanifest/,
+    );
   },
 );
 

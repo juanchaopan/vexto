@@ -11,15 +11,17 @@
 // An empty review asks again when the page gets the focus back; a question shown is never
 // swapped for another while the person answers it.
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useLayoutEffect } from 'react';
+import { useCallback, useEffect, useLayoutEffect } from 'react';
 import { offersRetry } from '../../../lib/api/client.ts';
 import { formatTimeUntil } from '../../../lib/format/time-text.ts';
 import { pauseAllAudio } from '../../../lib/ui/audio-focus.ts';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import { isPageShortcutIgnored } from '../../../lib/ui/keyboard.ts';
 import { useCloseTo } from '../../../lib/ui/navigation-history.tsx';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
 import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import { returnToVocabulary } from '../../../lib/ui/vocabulary-return.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import { nextQuestionKey, requestNextQuestion } from './review-api.ts';
@@ -99,10 +101,26 @@ function useSpeakMicrophoneSession(mode: ReviewableMode): void {
   }, [mode]);
 }
 
+function isShiftEscapeExit(event: KeyboardEvent): boolean {
+  return !isPageShortcutIgnored(event) && event.shiftKey && event.key === 'Escape';
+}
+
 export function ReviewScreen({ mode }: { mode: ReviewableMode }) {
   const close = useCloseTo(VOCABULARY_PATH);
   const next = useNextQuestion(mode);
   useSpeakMicrophoneSession(mode);
+
+  const returnToList = useCallback(() => {
+    returnToVocabulary(modeButtonSelector(mode));
+    close();
+  }, [close, mode]);
+
+  useDocumentKeyDown((event) => {
+    if (isShiftEscapeExit(event)) {
+      event.preventDefault();
+      returnToList();
+    }
+  });
 
   useLayoutEffect(() => {
     pauseAllAudio();
@@ -136,10 +154,7 @@ export function ReviewScreen({ mode }: { mode: ReviewableMode }) {
           variant="flat"
           shape="icon"
           aria-label="Close review and return to Vocabulary"
-          onClick={() => {
-            returnToVocabulary(modeButtonSelector(mode));
-            close();
-          }}
+          onClick={returnToList}
         >
           <Icon name="x" />
         </Button>

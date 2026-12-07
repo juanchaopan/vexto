@@ -22,6 +22,8 @@ export type AccountMenuProps = {
   onOpenTerms: () => void;
   onOpenLicense: () => void;
   onLogOut: () => void;
+  /** Optional ref to the avatar button so global keyboard shortcuts can open the menu. */
+  triggerRef?: RefObject<HTMLButtonElement | null>;
 };
 
 const MENU_FOCUS_KEYS = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End']);
@@ -108,10 +110,17 @@ function useMenuFocusAndDismiss(
   }, [open, container, panel, close]);
 }
 
-export function AccountMenu({ initials, onOpenTerms, onOpenLicense, onLogOut }: AccountMenuProps) {
+export function AccountMenu({
+  initials,
+  onOpenTerms,
+  onOpenLicense,
+  onLogOut,
+  triggerRef,
+}: AccountMenuProps) {
   const panelId = useId();
   const container = useRef<HTMLDivElement>(null);
-  const avatar = useRef<HTMLButtonElement>(null);
+  const internalAvatar = useRef<HTMLButtonElement>(null);
+  const avatar = triggerRef ?? internalAvatar;
   const panel = useRef<HTMLElement>(null);
   const { open, toggle, close } = usePopover(avatar);
 

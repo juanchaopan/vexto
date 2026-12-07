@@ -2,14 +2,17 @@
 
 // The Select words helper (.docs/design/screens.md, 选词, screen 64): a small panel next to the
 // button that opened it, titled `Select words` with a close button; a `Sentence` choice when
-// there is more than one sentence or part to choose from; `From` and `To` listing the words of
-// that sentence, `To` never before `From`; and `Look up`. Opening it calls nothing; closing via
-// Escape or its close button returns focus to its trigger button, while clicking outside leaves
-// focus alone; Look up hands the trigger to the lookup stack (for non-nested lookups) so focus
-// moves directly to the explanation layer and returns to the trigger when the stack closes.
-import { useCallback, useRef, useState } from 'react';
+// there is more than one sentence or part to choose from (optionally pre-selected to the caller's
+// `initialChoice`); `From` and `To` listing the words of that sentence, `To` never before `From`;
+// and `Look up` (also triggered by pressing Enter on any `<select>`). Opening it calls nothing;
+// closing via Escape or its close button returns focus to `returnFocusTo` (defaulting to the
+// anchor), while clicking outside leaves focus alone; Look up hands the focus target to the lookup
+// stack (for non-nested lookups) so focus moves directly to the explanation layer and returns when
+// the stack closes.
+import { useCallback, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { create } from 'zustand';
 import { Button } from '../../../lib/ui/button.tsx';
+import { isPlainKey } from '../../../lib/ui/keyboard.ts';
 import type { LookupTarget, SelectionToolRequest } from '../../../lib/ui/lookup-bridge.ts';
 import { Popover, PopoverTitle } from '../../../lib/ui/popover.tsx';
 import { selectableWords } from '../domain/selection.ts';
@@ -64,24 +67,93 @@ const fieldClass = 'mb-2.5 grid min-w-0 gap-1 text-[11px]';
 const selectClass =
   'min-h-11 w-full max-w-full min-w-0 rounded border border-line bg-surface px-3 text-base text-ink';
 
+function initialChoiceOf(requested: number | undefined, count: number): number {
+  if (requested === undefined || !Number.isFinite(requested) || count <= 0) {
+    return 0;
+  }
+  return Math.max(0, Math.min(count - 1, Math.trunc(requested)));
+}
+
+function isNestedRequest(request: SelectionToolRequest): boolean {
+  if (request.nested !== undefined) {
+    return request.nested;
+  }
+  return request.context.kind === 'example' && request.context.lookup.kind === 'lookup-example';
+}
+
+type WordRangeFieldsProps = {
+  words: readonly { start: number; text: string }[];
+  from: number;
+  to: number;
+  onFromChange: (next: number) => void;
+  onToChange: (next: number) => void;
+  onKeyDown: (event: ReactKeyboardEvent<HTMLSelectElement>) => void;
+};
+
+function WordRangeFields({
+  words,
+  from,
+  to,
+  onFromChange,
+  onToChange,
+  onKeyDown,
+}: WordRangeFieldsProps) {
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      <label className={fieldClass}>
+        From
+        <select
+          className={selectClass}
+          value={from}
+          onKeyDown={onKeyDown}
+          onChange={(event) => onFromChange(Number(event.target.value))}
+        >
+          {words.map((word, index) => (
+            <option key={word.start} value={index}>
+              {word.text}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className={fieldClass}>
+        To
+        <select
+          className={selectClass}
+          value={to}
+          onKeyDown={onKeyDown}
+          onChange={(event) => onToChange(Number(event.target.value))}
+        >
+          {words.map((word, index) => (
+            <option key={word.start} value={index} disabled={index < from}>
+              {word.text}
+            </option>
+          ))}
+        </select>
+      </label>
+    </div>
+  );
+}
+
 function Tool({ request }: { request: SelectionToolRequest }) {
   const anchor = useRef<HTMLElement>(request.anchor);
   const choices = choicesOf(request.context);
-  const [choice, setChoice] = useState(0);
+  const [choice, setChoice] = useState(() =>
+    initialChoiceOf(request.initialChoice, choices.length),
+  );
   const [from, setFrom] = useState(0);
   const [to, setTo] = useState(0);
   const words = selectableWords(choices[choice]?.text ?? '');
-  const nested =
-    request.context.kind === 'example' && request.context.lookup.kind === 'lookup-example';
+  const nested = isNestedRequest(request);
+  const focusTarget = request.returnFocusTo === undefined ? request.anchor : request.returnFocusTo;
 
   const close = useCallback(
     (returnFocus = true) => {
       closeSelectionTool();
-      if (returnFocus && request.anchor.isConnected) {
-        request.anchor.focus();
+      if (returnFocus && focusTarget?.isConnected) {
+        focusTarget.focus({ preventScroll: true });
       }
     },
-    [request.anchor],
+    [focusTarget],
   );
 
   const lookUpChosen = () => {
@@ -93,10 +165,17 @@ function Tool({ request }: { request: SelectionToolRequest }) {
     }
     closeSelectionTool();
     const opened = lookUp(choices[choice].target(first.start, last.end), nested, {
-      returnFocusTo: nested ? undefined : request.anchor,
+      returnFocusTo: nested ? undefined : focusTarget,
     });
-    if (!opened && request.anchor.isConnected) {
-      request.anchor.focus();
+    if (!opened && focusTarget?.isConnected) {
+      focusTarget.focus({ preventScroll: true });
+    }
+  };
+
+  const onSelectKeyDown = (event: ReactKeyboardEvent<HTMLSelectElement>) => {
+    if (isPlainKey(event, 'Enter') && words.length > 0) {
+      event.preventDefault();
+      lookUpChosen();
     }
   };
 
@@ -109,6 +188,7 @@ function Tool({ request }: { request: SelectionToolRequest }) {
           <select
             className={selectClass}
             value={choice}
+            onKeyDown={onSelectKeyDown}
             onChange={(event) => {
               setChoice(Number(event.target.value));
               setFrom(0);
@@ -123,40 +203,17 @@ function Tool({ request }: { request: SelectionToolRequest }) {
           </select>
         </label>
       ) : null}
-      <div className="grid grid-cols-2 gap-2">
-        <label className={fieldClass}>
-          From
-          <select
-            className={selectClass}
-            value={from}
-            onChange={(event) => {
-              const next = Number(event.target.value);
-              setFrom(next);
-              setTo((current) => Math.max(current, next));
-            }}
-          >
-            {words.map((word, index) => (
-              <option key={word.start} value={index}>
-                {word.text}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className={fieldClass}>
-          To
-          <select
-            className={selectClass}
-            value={to}
-            onChange={(event) => setTo(Number(event.target.value))}
-          >
-            {words.map((word, index) => (
-              <option key={word.start} value={index} disabled={index < from}>
-                {word.text}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+      <WordRangeFields
+        words={words}
+        from={from}
+        to={to}
+        onFromChange={(next) => {
+          setFrom(next);
+          setTo((current) => Math.max(current, next));
+        }}
+        onToChange={setTo}
+        onKeyDown={onSelectKeyDown}
+      />
       <Button variant="primary" disabled={words.length === 0} onClick={lookUpChosen}>
         Look up
       </Button>

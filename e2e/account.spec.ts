@@ -86,3 +86,69 @@ test('the license page is public and its close button goes to sign-in', async ({
   await page.getByRole('button', { name: 'Close license' }).click();
   await expect(page).toHaveURL(/\/sign-in/);
 });
+
+test('a member opens keyboard shortcuts with ? and navigates with g chords', async ({
+  page: signInPage,
+}, testInfo) => {
+  const email = testEmail('keyboard-shell', testInfo);
+  await ensureClerkUser(email);
+  await inviteMember(email);
+
+  await signInPage.goto('/sign-in');
+  const page = await signInAndOpen(signInPage, email, '/license');
+  const accepted = await page.request.post('/api/terms/acceptance', { data: { version: 1 } });
+  expect(accepted.status()).toBe(200);
+
+  await page.goto('/');
+  await expect(articlesTitle(page)).toBeVisible();
+
+  const accountMenuButton = page.getByRole('button', { name: 'Account menu' });
+  await accountMenuButton.focus();
+  await expect(accountMenuButton).toBeFocused();
+
+  // Pressing ? opens the shortcuts modal with focus on its close button; ? and Escape both close
+  // it and restore focus to the element that was focused before.
+  const shortcutsDialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await page.keyboard.press('?');
+  await expect(shortcutsDialog).toBeVisible();
+  await expect(
+    shortcutsDialog.getByRole('button', { name: 'Close keyboard shortcuts' }),
+  ).toBeFocused();
+
+  await page.keyboard.press('?');
+  await expect(shortcutsDialog).toHaveCount(0);
+  await expect(accountMenuButton).toBeFocused();
+
+  await page.keyboard.press('?');
+  await expect(shortcutsDialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(shortcutsDialog).toHaveCount(0);
+  await expect(accountMenuButton).toBeFocused();
+
+  // Pressing ? inside the search input types the character without opening the shortcuts modal.
+  const search = page.getByRole('textbox', { name: 'Search article text' });
+  await search.focus();
+  await page.keyboard.press('?');
+  await expect(search).toHaveValue('?');
+  await expect(shortcutsDialog).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(search).not.toBeFocused();
+
+  // Global g-chords navigate to Vocabulary, back to Articles, and open the Account menu.
+  await page.keyboard.press('g');
+  await page.keyboard.press('v');
+  await expect(page).toHaveURL(/\/vocabulary$/);
+  await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
+
+  await page.keyboard.press('g');
+  await page.keyboard.press('a');
+  await expect(page).toHaveURL(/\/$/);
+  await expect(articlesTitle(page)).toBeVisible();
+
+  await page.keyboard.press('g');
+  await page.keyboard.press('m');
+  await expect(page.getByRole('button', { name: 'Log out' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Log out' })).toHaveCount(0);
+  await expect(accountMenuButton).toBeFocused();
+});

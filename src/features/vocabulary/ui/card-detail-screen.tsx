@@ -17,15 +17,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { leavesPage } from '../../../lib/api/access-handling.ts';
 import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
 import { Button } from '../../../lib/ui/button.tsx';
-import { ExampleCarousel } from '../../../lib/ui/example-carousel.tsx';
+import { ExampleCarousel, handleExampleStepKey } from '../../../lib/ui/example-carousel.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
-import { useLookupBridge } from '../../../lib/ui/lookup-bridge.ts';
+import { isPageShortcutIgnored, isPlainKey } from '../../../lib/ui/keyboard.ts';
+import { useLookupBridge, type LookupBridge } from '../../../lib/ui/lookup-bridge.ts';
 import { CHANGED_ELSEWHERE, NEW_EXAMPLE_FAILED } from '../../../lib/ui/messages.ts';
 import { useCloseTo } from '../../../lib/ui/navigation-history.tsx';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
-import { useSpeech } from '../../../lib/ui/speech-audio.ts';
+import { useSpeech, type Speech } from '../../../lib/ui/speech-audio.ts';
 import { SpeechButton, SpeechFailureRow } from '../../../lib/ui/speech-controls.tsx';
 import { showToast } from '../../../lib/ui/toast.tsx';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import { returnToVocabulary } from '../../../lib/ui/vocabulary-return.ts';
 import { cardTitleSelector, VOCABULARY_PATH } from './paths.ts';
 import { ProgressGroups } from './progress-groups.tsx';
@@ -104,6 +106,70 @@ function useExampleRefresh(card: CardDetail, onDeleted: () => void) {
   return { refreshing, refresh };
 }
 
+type CardShortcutContext = {
+  card: CardDetail;
+  shownIndex: number;
+  setIndex: (index: number) => void;
+  speech: Speech;
+  refresh: (exampleId: string) => void;
+  openSelection: () => void;
+  bridge: LookupBridge | null;
+};
+
+function playCardAudio(
+  event: KeyboardEvent,
+  ctx: CardShortcutContext,
+  example: CardExample | undefined,
+): boolean {
+  if (isPlainKey(event, 'p')) {
+    event.preventDefault();
+    if (ctx.speech.pending === null) {
+      ctx.speech.play('word', { kind: 'card-word', cardId: ctx.card.id });
+    }
+    return true;
+  }
+  if (isPlainKey(event, 'e') && example) {
+    event.preventDefault();
+    if (ctx.speech.pending === null) {
+      ctx.speech.play(`example:${example.id}`, {
+        kind: 'card-example',
+        cardId: ctx.card.id,
+        exampleId: example.id,
+      });
+    }
+    return true;
+  }
+  return false;
+}
+
+function handleCardContentKey(event: KeyboardEvent, ctx: CardShortcutContext): void {
+  if (isPageShortcutIgnored(event)) {
+    return;
+  }
+  const example = ctx.card.examples[ctx.shownIndex];
+  if (
+    playCardAudio(event, ctx, example) ||
+    handleExampleStepKey(event, {
+      index: ctx.shownIndex,
+      count: ctx.card.examples.length,
+      onStep: ctx.setIndex,
+    })
+  ) {
+    return;
+  }
+  if (isPlainKey(event, 'r') && example) {
+    event.preventDefault();
+    ctx.refresh(example.id);
+  } else if (isPlainKey(event, 'w') && example && ctx.bridge) {
+    event.preventDefault();
+    ctx.openSelection();
+  }
+}
+
+function useCardContentShortcuts(ctx: CardShortcutContext): void {
+  useDocumentKeyDown((event) => handleCardContentKey(event, ctx));
+}
+
 function CardContent({ card, onDeleted }: { card: CardDetail; onDeleted: () => void }) {
   const speech = useSpeech();
   const bridge = useLookupBridge();
@@ -120,11 +186,20 @@ function CardContent({ card, onDeleted }: { card: CardDetail; onDeleted: () => v
     }
   }, [gone, onDeleted]);
 
-  const exampleLocator = example && {
-    kind: 'vocabulary-example' as const,
-    cardId: card.id,
-    exampleId: example.id,
-  };
+  const openSelection = useCallback(() => {
+    if (example && selectWords.current) {
+      bridge?.openSelectionTool({
+        anchor: selectWords.current,
+        context: {
+          kind: 'example',
+          lookup: { kind: 'vocabulary-example', cardId: card.id, exampleId: example.id },
+          text: example.text,
+        },
+      });
+    }
+  }, [bridge, card.id, example]);
+
+  useCardContentShortcuts({ card, shownIndex, setIndex, speech, refresh, openSelection, bridge });
 
   return (
     <>
@@ -159,7 +234,7 @@ function CardContent({ card, onDeleted }: { card: CardDetail; onDeleted: () => v
             })
           }
           controls={
-            example && exampleLocator ? (
+            example ? (
               <>
                 <button
                   ref={selectWords}
@@ -167,14 +242,7 @@ function CardContent({ card, onDeleted }: { card: CardDetail; onDeleted: () => v
                   className="inline-flex min-h-11 w-11 items-center justify-center disabled:opacity-45"
                   aria-label="Select words for lookup"
                   disabled={!bridge}
-                  onClick={() => {
-                    if (selectWords.current) {
-                      bridge?.openSelectionTool({
-                        anchor: selectWords.current,
-                        context: { kind: 'example', lookup: exampleLocator, text: example.text },
-                      });
-                    }
-                  }}
+                  onClick={openSelection}
                 >
                   <Icon name="text-cursor-input" />
                 </button>
@@ -209,6 +277,18 @@ export function CardDetailScreen({ cardId }: { cardId: string }) {
   const wordDeleted = useWordDeleted();
   const missing = hasErrorCode(card.error, 'NOT_FOUND');
 
+  const returnToList = useCallback(() => {
+    returnToVocabulary(cardTitleSelector(cardId));
+    close();
+  }, [cardId, close]);
+
+  useDocumentKeyDown((event) => {
+    if (!isPageShortcutIgnored(event) && isPlainKey(event, 'b')) {
+      event.preventDefault();
+      returnToList();
+    }
+  });
+
   useEffect(() => {
     if (missing) {
       wordDeleted();
@@ -236,10 +316,7 @@ export function CardDetailScreen({ cardId }: { cardId: string }) {
           variant="flat"
           shape="icon"
           aria-label="Close word and return to Vocabulary"
-          onClick={() => {
-            returnToVocabulary(cardTitleSelector(cardId));
-            close();
-          }}
+          onClick={returnToList}
         >
           <Icon name="x" />
         </Button>

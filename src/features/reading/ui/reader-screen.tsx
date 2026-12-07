@@ -6,7 +6,7 @@
 // without a notice when that fails. An article that no longer exists sends the person back to
 // the list with a notice; another failure shows in place of the text with Retry, and no player.
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
 import { formatFullDateTime } from '../../../lib/format/time-text.ts';
@@ -29,17 +29,10 @@ import { categoryName, feedOf, SourceMark } from './source-mark.tsx';
 
 const LOAD_FAILED = "Couldn't load this article.";
 
-function BackToArticles() {
-  const close = useCloseTo(ARTICLES_PATH);
+function BackToArticles({ onBack }: { onBack: () => void }) {
   return (
     <div className="mb-[15px] flex items-center justify-between gap-2.5">
-      <Button
-        variant="flat"
-        onClick={() => {
-          restoreListOnReturn();
-          close();
-        }}
-      >
+      <Button variant="flat" onClick={onBack}>
         <Icon name="arrow-left" />
         Articles
       </Button>
@@ -114,20 +107,28 @@ function Attribution({ article }: { article: ReaderArticle }) {
   );
 }
 
-function SelectWordsButton({ article }: { article: ReaderArticle }) {
+function SelectWordsButton({
+  article,
+  buttonRef,
+  defaultChoice,
+}: {
+  article: ReaderArticle;
+  buttonRef: RefObject<HTMLButtonElement | null>;
+  defaultChoice: number;
+}) {
   const bridge = useLookupBridge();
-  const button = useRef<HTMLButtonElement>(null);
   return (
     <button
-      ref={button}
+      ref={buttonRef}
       type="button"
       className="inline-flex min-h-11 w-11 items-center justify-center disabled:opacity-45"
       aria-label="Select words for lookup"
       disabled={!bridge}
       onClick={() => {
-        if (bridge && button.current) {
+        if (bridge && buttonRef.current) {
           bridge.openSelectionTool({
-            anchor: button.current,
+            anchor: buttonRef.current,
+            initialChoice: defaultChoice,
             context: { kind: 'article', articleId: article.id, sentences: article.sentences },
           });
         }
@@ -138,7 +139,17 @@ function SelectWordsButton({ article }: { article: ReaderArticle }) {
   );
 }
 
-function ArticleHead({ article, view }: { article: ReaderArticle; view: View }) {
+function ArticleHead({
+  article,
+  view,
+  highlighted,
+  selectWordsRef,
+}: {
+  article: ReaderArticle;
+  view: View;
+  highlighted: boolean;
+  selectWordsRef: RefObject<HTMLButtonElement | null>;
+}) {
   const words = countWords(article.sentences.map((sentence) => sentence.text));
   const playing = isPlaying(view.status);
   return (
@@ -165,19 +176,40 @@ function ArticleHead({ article, view }: { article: ReaderArticle; view: View }) 
         >
           <Icon name={playing ? 'pause' : 'play'} />
         </Button>
-        <SelectWordsButton article={article} />
+        <SelectWordsButton
+          article={article}
+          buttonRef={selectWordsRef}
+          defaultChoice={highlighted ? view.sentence : 0}
+        />
       </div>
     </header>
   );
 }
 
-function Reader({ article }: { article: ReaderArticle }) {
+function Reader({
+  article,
+  articleRef,
+  selectWordsRef,
+  speedTriggerRef,
+}: {
+  article: ReaderArticle;
+  articleRef: RefObject<HTMLElement | null>;
+  selectWordsRef: RefObject<HTMLButtonElement | null>;
+  speedTriggerRef: RefObject<HTMLButtonElement | null>;
+}) {
   const view = usePlayerView(article.id);
-  useReaderShortcuts();
   const highlighted = view.current && (view.status !== 'idle' || view.started);
   return (
-    <article className="relative rounded-t-[5px] border border-b-0 border-line bg-surface">
-      <ArticleHead article={article} view={view} />
+    <article
+      ref={articleRef}
+      className="relative rounded-t-[5px] border border-b-0 border-line bg-surface"
+    >
+      <ArticleHead
+        article={article}
+        view={view}
+        highlighted={highlighted}
+        selectWordsRef={selectWordsRef}
+      />
       <ReaderText
         articleId={article.id}
         sentences={article.sentences}
@@ -191,6 +223,7 @@ function Reader({ article }: { article: ReaderArticle }) {
         sentenceCount={article.sentences.length}
         sentence={view.sentence}
         current={view.current}
+        speedTriggerRef={speedTriggerRef}
       />
     </article>
   );
@@ -199,6 +232,23 @@ function Reader({ article }: { article: ReaderArticle }) {
 export function ReaderScreen({ articleId }: { articleId: string }) {
   const queryClient = useQueryClient();
   const article = useArticle(articleId);
+  const close = useCloseTo(ARTICLES_PATH);
+  const articleRef = useRef<HTMLElement | null>(null);
+  const selectWordsRef = useRef<HTMLButtonElement | null>(null);
+  const speedTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const goBack = useCallback(() => {
+    restoreListOnReturn();
+    close();
+  }, [close]);
+
+  useReaderShortcuts({
+    article: article.data ?? null,
+    articleRef,
+    selectWordsRef,
+    speedTriggerRef,
+    onBack: goBack,
+  });
 
   useEffect(() => {
     recordVisit(queryClient, articleId).catch(() => undefined);
@@ -219,7 +269,14 @@ export function ReaderScreen({ articleId }: { articleId: string }) {
 
   let content = null;
   if (article.data) {
-    content = <Reader article={article.data} />;
+    content = (
+      <Reader
+        article={article.data}
+        articleRef={articleRef}
+        selectWordsRef={selectWordsRef}
+        speedTriggerRef={speedTriggerRef}
+      />
+    );
   } else if (article.isError && !gone) {
     content = (
       <article className="rounded-[5px] border border-line bg-surface">
@@ -235,7 +292,7 @@ export function ReaderScreen({ articleId }: { articleId: string }) {
 
   return (
     <main className="px-3 pt-[15px]" aria-busy={article.isPending}>
-      <BackToArticles />
+      <BackToArticles onBack={goBack} />
       {content}
     </main>
   );

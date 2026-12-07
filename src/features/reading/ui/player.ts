@@ -41,7 +41,7 @@ import {
   forgetArticle,
   type ReaderArticle,
 } from './article-api.ts';
-import { isPlaying, stoppedPlayer, usePlayerStore } from './player-store.ts';
+import { isPlaying, SPEEDS, stoppedPlayer, usePlayerStore } from './player-store.ts';
 import { feedName } from './source-mark.tsx';
 
 export const PLAY_FAILED = "Couldn't play this article.";
@@ -401,6 +401,18 @@ export function setSpeed(speed: number): void {
   if (audio) {
     audio.playbackRate = speed;
   }
+}
+
+/** Steps playback speed down or up one notch within `SPEEDS`, clamped at both bounds. */
+export function stepSpeed(delta: -1 | 1): number {
+  const current = state().speed;
+  const index = (SPEEDS as readonly number[]).indexOf(current);
+  const base = index === -1 ? (SPEEDS as readonly number[]).indexOf(1) : index;
+  const next = SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, base + delta))];
+  if (next !== current) {
+    setSpeed(next);
+  }
+  return next;
 }
 
 /** Tap to continue, and the lock screen's play: plays on from the current sentence. */

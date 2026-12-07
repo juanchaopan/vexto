@@ -5,7 +5,7 @@
 const NON_TEXT_INPUT_TYPES = new Set(['range', 'button', 'checkbox', 'radio', 'submit', 'reset']);
 
 const INTERACTIVE_SELECTOR =
-  'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+  'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
@@ -32,6 +32,21 @@ function isEditableContent(element: HTMLElement): boolean {
 /** Whether a keyboard event carries a Ctrl, Meta or Alt modifier. */
 export function hasModifier(event: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'altKey'>): boolean {
   return event.ctrlKey || event.metaKey || event.altKey;
+}
+
+export type ComposingKeyboardEvent = Partial<Pick<KeyboardEvent, 'isComposing'>> & {
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
+  keyCode?: number;
+};
+
+/** Whether a keyboard event belongs to an active IME composition session. */
+export function isComposingEvent(event: ComposingKeyboardEvent): boolean {
+  return Boolean(
+    event.isComposing ||
+    event.nativeEvent?.isComposing ||
+    event.keyCode === 229 ||
+    event.nativeEvent?.keyCode === 229,
+  );
 }
 
 /**
@@ -65,14 +80,14 @@ export function isRangeInput(target: EventTarget | null): boolean {
   );
 }
 
-/** Whether an event target sits inside a natively interactive or focusable control. */
+/** Whether an event target sits inside an enabled natively interactive or focusable control. */
 export function isInteractiveTarget(target: EventTarget | null): boolean {
   const element = asElement(target);
-  return (
-    element !== null &&
-    typeof element.closest === 'function' &&
-    element.closest(INTERACTIVE_SELECTOR) !== null
-  );
+  if (!element || typeof element.closest !== 'function') {
+    return false;
+  }
+  const match = element.closest(INTERACTIVE_SELECTOR);
+  return match !== null && !(match as HTMLButtonElement).disabled;
 }
 
 function matchesAny(selector: string, root?: ParentNode): boolean {
@@ -203,4 +218,197 @@ export function blurOnPointerClick(event: { detail: number; currentTarget: HTMLE
   if (event.detail > 0) {
     event.currentTarget.blur();
   }
+}
+
+/**
+ * Whether a keyboard event is an unhandled, unmodified single-key press matching `key`
+ * (case-insensitively), with Shift also excluded.
+ */
+export function isPlainKey(
+  event: Pick<
+    KeyboardEvent,
+    'defaultPrevented' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'key'
+  >,
+  key: string,
+): boolean {
+  return (
+    !event.defaultPrevented &&
+    !hasModifier(event) &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === key.toLowerCase()
+  );
+}
+
+export type PageShortcutGuardOptions = {
+  /** Whether auto-repeated keydown events are allowed through. Defaults to false. */
+  allowRepeat?: boolean;
+  /** Document or subtree to check for open overlays. Defaults to `document`. */
+  root?: ParentNode;
+};
+
+/**
+ * Whether a keyboard event should bypass page-level shortcuts: already handled, carrying
+ * Ctrl/Meta/Alt, auto-repeated (unless `allowRepeat` is true), while an overlay is open, or
+ * targeting a text-entry control.
+ */
+export function isPageShortcutIgnored(
+  event: Pick<
+    KeyboardEvent,
+    'defaultPrevented' | 'ctrlKey' | 'metaKey' | 'altKey' | 'repeat' | 'target'
+  >,
+  options?: PageShortcutGuardOptions,
+): boolean {
+  return (
+    event.defaultPrevented ||
+    hasModifier(event) ||
+    (!options?.allowRepeat && event.repeat) ||
+    hasOpenOverlay(options?.root) ||
+    isTextEditableTarget(event.target)
+  );
+}
+
+/**
+ * Vertical list-navigation direction for unmodified ArrowDown/`j` (`1`) and ArrowUp/`k` (`-1`),
+ * or `null` for any other key.
+ */
+export function verticalStepDirection(
+  event: Pick<
+    KeyboardEvent,
+    'defaultPrevented' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'key'
+  >,
+): -1 | 1 | null {
+  if (isPlainKey(event, 'ArrowDown') || isPlainKey(event, 'j')) {
+    return 1;
+  }
+  if (isPlainKey(event, 'ArrowUp') || isPlainKey(event, 'k')) {
+    return -1;
+  }
+  return null;
+}
+
+/**
+ * Whether a keyboard event is an unhandled `?` press without Ctrl, Meta or Alt. Shift is allowed
+ * because `?` requires Shift on standard US layouts.
+ */
+export function isQuestionMarkKey(
+  event: Pick<KeyboardEvent, 'defaultPrevented' | 'ctrlKey' | 'metaKey' | 'altKey' | 'key'>,
+): boolean {
+  return !event.defaultPrevented && !hasModifier(event) && event.key === '?';
+}
+
+/**
+ * Blurs an active text-entry target when Escape is pressed outside any open modal dialog or
+ * popover (and outside active IME composition), returning true when the event was handled.
+ */
+export function blurEditableOnEscape(
+  event: Pick<KeyboardEvent, 'key' | 'defaultPrevented' | 'target' | 'preventDefault'> &
+    ComposingKeyboardEvent,
+): boolean {
+  if (
+    event.defaultPrevented ||
+    event.key !== 'Escape' ||
+    isComposingEvent(event) ||
+    !isTextEditableTarget(event.target)
+  ) {
+    return false;
+  }
+  const element = asElement(event.target);
+  if (!element || hasOpenModalOrPopover(element.ownerDocument)) {
+    return false;
+  }
+  event.preventDefault();
+  element.blur();
+  return true;
+}
+
+/**
+ * Moves focus to the previous or next item in `items` relative to whichever item holds or contains
+ * `active`, clamped to the list bounds. When `active` is outside the list, focuses `items[0]`.
+ */
+export function moveFocusInList(
+  items: readonly HTMLElement[],
+  direction: -1 | 1,
+  active?: Element | null,
+): HTMLElement | null {
+  if (items.length === 0) {
+    return null;
+  }
+  const current =
+    active !== undefined
+      ? active
+      : (items[0].ownerDocument?.activeElement ??
+        (typeof document === 'undefined' ? null : document.activeElement));
+  const index = current
+    ? items.findIndex((item) => item === current || item.contains(current))
+    : -1;
+  const nextIndex = index === -1 ? 0 : Math.max(0, Math.min(items.length - 1, index + direction));
+  const target = items[nextIndex];
+  target.focus();
+  if (typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ block: 'nearest' });
+  }
+  return target;
+}
+
+export type KeyChord = {
+  /** Arms the chord leader and starts (or restarts) the expiration timer. */
+  arm: () => void;
+  /**
+   * Consumes the next key of a chord. When armed, disarms and returns the normalized key; when
+   * disarmed and `key` matches the leader, arms the chord and returns null; otherwise returns null.
+   */
+  consume: (key: string) => string | null;
+  /** Disarms the chord and cancels any pending timeout. */
+  clear: () => void;
+  /** Whether the leader key is currently armed and waiting for a follow-up key. */
+  isArmed: () => boolean;
+  /** Releases any pending timer and disarms the chord. */
+  dispose: () => void;
+};
+
+/**
+ * Tracks a two-key leader chord (such as `g` then `a`/`v`/`m`) within `timeoutMs`. Call
+ * `dispose()` on teardown so no timer outlives its owner.
+ */
+export function createKeyChord(leader: string, timeoutMs = 800): KeyChord {
+  const normalizedLeader = leader.toLowerCase();
+  let armed = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const clear = () => {
+    armed = false;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const arm = () => {
+    clear();
+    armed = true;
+    timer = setTimeout(() => {
+      armed = false;
+      timer = null;
+    }, timeoutMs);
+  };
+
+  const consume = (key: string): string | null => {
+    const normalized = key.toLowerCase();
+    if (armed) {
+      clear();
+      return normalized;
+    }
+    if (normalized === normalizedLeader) {
+      arm();
+    }
+    return null;
+  };
+
+  return {
+    arm,
+    consume,
+    clear,
+    isArmed: () => armed,
+    dispose: clear,
+  };
 }

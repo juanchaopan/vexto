@@ -20,6 +20,7 @@
 import { useRef, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { Button } from './button.tsx';
 import { Icon } from './icon.tsx';
+import { isPlainKey, isRangeInput } from './keyboard.ts';
 import { renderTappableWords } from './tappable-words.tsx';
 import { offsetIn, useTextSelectionRelease } from './text-selection.ts';
 import { showToast } from './toast.tsx';
@@ -181,6 +182,43 @@ function ExampleText({ example, lastSwipeAt, onLookUp }: ExampleTextProps) {
   );
 }
 
+/** Moves to an adjacent example within `[0, count)` and announces `Example <n> of <N>`. */
+export function stepExample(
+  index: number,
+  count: number,
+  delta: -1 | 1,
+  onStep: (next: number) => void,
+): boolean {
+  const next = index + delta;
+  if (next < 0 || next >= count) {
+    return false;
+  }
+  onStep(next);
+  showToast(`Example ${next + 1} of ${count}`);
+  return true;
+}
+
+export type ExampleStepKeyOptions = {
+  index: number;
+  count: number;
+  disabled?: boolean;
+  onStep: (next: number) => void;
+};
+
+/** Handles plain ArrowLeft / ArrowRight stepping through examples while preserving range sliders. */
+export function handleExampleStepKey(
+  event: KeyboardEvent,
+  options: ExampleStepKeyOptions,
+): boolean {
+  const delta = isPlainKey(event, 'ArrowLeft') ? -1 : isPlainKey(event, 'ArrowRight') ? 1 : null;
+  if (delta === null || isRangeInput(event.target) || options.disabled || options.count <= 1) {
+    return false;
+  }
+  event.preventDefault();
+  stepExample(options.index, options.count, delta, options.onStep);
+  return true;
+}
+
 export function ExampleCarousel({
   examples,
   index,
@@ -193,12 +231,8 @@ export function ExampleCarousel({
   const lastSwipeAt = useRef<number | null>(null);
   const example = examples[index];
 
-  const move = (delta: number) => {
-    const next = index + delta;
-    if (next >= 0 && next < examples.length) {
-      onIndexChange(next);
-      showToast(`Example ${next + 1} of ${examples.length}`);
-    }
+  const move = (delta: -1 | 1) => {
+    stepExample(index, examples.length, delta, onIndexChange);
   };
 
   const onPointerDown = (event: PointerEvent<HTMLElement>) => {

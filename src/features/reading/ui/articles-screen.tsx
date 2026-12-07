@@ -1,13 +1,15 @@
 'use client';
 
-// The Articles screen (.docs/design/screens.md, Articles): the title and Play all, the search box
-// and the count, the Source, Category and sort controls, and the cards in batches of 20. Applying
-// a filter, changing the sort or submitting a search starts again from the first batch. Coming
-// back from the reader restores the scroll position and puts the focus on the article that was
-// opened; a continuous play moving to its next article has the list load up to it and show it.
+// The Articles screen (.docs/design/screens.md, Articles and 焦点与键鼠操作): the title and Play
+// all, the search box and the count, the Source, Category and sort controls, the cards in batches
+// of 20, and page-level keyboard shortcuts (`/`, `ArrowUp`/`ArrowDown`/`j`/`k`, `p`, `f`, `c`,
+// `s`). Applying a filter, changing the sort or submitting a search starts again from the first
+// batch. Coming back from the reader restores the scroll position and puts the focus on the
+// article that was opened; a continuous play moving to its next article has the list load up to it
+// and show it.
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { isAccessError, offersRetry } from '../../../lib/api/client.ts';
 import { sharedConfig } from '../../../lib/config/shared-config.ts';
@@ -19,11 +21,18 @@ import {
 } from '../../../lib/ui/batched-list.ts';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import {
+  isPageShortcutIgnored,
+  isPlainKey,
+  moveFocusInList,
+  verticalStepDirection,
+} from '../../../lib/ui/keyboard.ts';
 import { FilterControl, SortControl } from '../../../lib/ui/list-controls.tsx';
 import { ListFooter } from '../../../lib/ui/list-footer.tsx';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
 import { SearchBox } from '../../../lib/ui/search-box.tsx';
 import { showToast } from '../../../lib/ui/toast.tsx';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import {
   ARTICLE_SEARCH_MAX_LENGTH,
   effectiveChoices,
@@ -68,7 +77,9 @@ const sortFields: { value: ArticleSort; label: string }[] = [
 ];
 
 function cardTitle(articleId: string): HTMLElement | null {
-  return document.querySelector<HTMLElement>(`[data-article-id="${CSS.escape(articleId)}"] button`);
+  return document.querySelector<HTMLElement>(
+    `[data-article-id="${CSS.escape(articleId)}"] [data-article-open]`,
+  );
 }
 
 function countText(total: number) {
@@ -76,6 +87,95 @@ function countText(total: number) {
 }
 
 type ArticleList = ReturnType<typeof useArticleList>;
+
+type ArticlesShortcutRefs = {
+  main: RefObject<HTMLElement | null>;
+  searchInput: RefObject<HTMLInputElement | null>;
+  sourceTrigger: RefObject<HTMLButtonElement | null>;
+  categoryTrigger: RefObject<HTMLButtonElement | null>;
+  sortTrigger: RefObject<HTMLButtonElement | null>;
+};
+
+function activeCard(root: HTMLElement): HTMLElement | null {
+  const active = document.activeElement;
+  if (!active || !root.contains(active)) {
+    return null;
+  }
+  return active.closest<HTMLElement>('[data-article-card]');
+}
+
+function moveArticleFocus(root: HTMLElement, direction: -1 | 1): boolean {
+  const buttons = Array.from(root.querySelectorAll<HTMLElement>('[data-article-open]'));
+  if (buttons.length === 0) {
+    return false;
+  }
+  // Resolve focus inside a card (such as its Play button) to that card's open button so moving
+  // up or down advances cleanly to the adjacent card rather than restarting at the top.
+  const activeOpen = activeCard(root)?.querySelector<HTMLElement>('[data-article-open]') ?? null;
+  moveFocusInList(buttons, direction, activeOpen);
+  return true;
+}
+
+function openControlByKey(event: KeyboardEvent, refs: ArticlesShortcutRefs): boolean {
+  if (isPlainKey(event, '/')) {
+    refs.searchInput.current?.focus();
+    return true;
+  }
+  if (isPlainKey(event, 'f')) {
+    refs.sourceTrigger.current?.click();
+    return true;
+  }
+  if (isPlainKey(event, 'c')) {
+    refs.categoryTrigger.current?.click();
+    return true;
+  }
+  if (isPlainKey(event, 's')) {
+    refs.sortTrigger.current?.click();
+    return true;
+  }
+  return false;
+}
+
+function playFromShortcut(
+  root: HTMLElement | null,
+  hasItems: boolean,
+  play: (startId: string | null) => void,
+): void {
+  const id = root ? (activeCard(root)?.dataset.articleId ?? null) : null;
+  if (id) {
+    play(id);
+  } else if (hasItems) {
+    play(null);
+  }
+}
+
+function useArticlesShortcuts(
+  refs: ArticlesShortcutRefs,
+  hasItems: boolean,
+  play: (startId: string | null) => void,
+) {
+  useDocumentKeyDown((event) => {
+    if (isPageShortcutIgnored(event, { allowRepeat: true })) {
+      return;
+    }
+    const direction = verticalStepDirection(event);
+    if (direction !== null) {
+      if (refs.main.current && moveArticleFocus(refs.main.current, direction)) {
+        event.preventDefault();
+      }
+      return;
+    }
+    if (event.repeat) {
+      return;
+    }
+    if (isPlainKey(event, 'p')) {
+      event.preventDefault();
+      playFromShortcut(refs.main.current, hasItems, play);
+    } else if (openControlByKey(event, refs)) {
+      event.preventDefault();
+    }
+  });
+}
 
 /** Back from the reader: the scroll position and focus of the moment the article was opened. */
 function useRestoreOnReturn(loaded: boolean) {
@@ -133,21 +233,24 @@ function useListActions(query: ArticleQuery, list: ArticleList, items: ArticleLi
     router.push(readerPath(id));
   };
 
-  const play = (startId: string | null) => {
-    preparePlayback();
-    fetchArticleIds(queryClient, query)
-      .then((ids) => {
-        const first = startId ?? ids[0];
-        if (first) {
-          startQueue(ids, first);
-        }
-      })
-      .catch((error: unknown) => {
-        if (!isAccessError(error)) {
-          showToast(PLAY_FAILED, offersRetry(error) ? { retry: () => play(startId) } : {});
-        }
-      });
-  };
+  const play = useCallback(
+    function start(startId: string | null) {
+      preparePlayback();
+      fetchArticleIds(queryClient, query)
+        .then((ids) => {
+          const first = startId ?? ids[0];
+          if (first) {
+            startQueue(ids, first);
+          }
+        })
+        .catch((error: unknown) => {
+          if (!isAccessError(error)) {
+            showToast(PLAY_FAILED, offersRetry(error) ? { retry: () => start(startId) } : {});
+          }
+        });
+    },
+    [queryClient, query],
+  );
 
   return { changeQuery, openArticle, play, loadMore };
 }
@@ -206,11 +309,28 @@ export function ArticlesScreen() {
   const total = listTotal(list);
   const actions = useListActions(query, list, items);
   const { changeQuery } = actions;
+  const mainRef = useRef<HTMLElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const sourceTriggerRef = useRef<HTMLButtonElement>(null);
+  const categoryTriggerRef = useRef<HTMLButtonElement>(null);
+  const sortTriggerRef = useRef<HTMLButtonElement>(null);
+
   useRestoreOnReturn(Boolean(list.data));
   useReveal(list, items);
+  useArticlesShortcuts(
+    {
+      main: mainRef,
+      searchInput: searchInputRef,
+      sourceTrigger: sourceTriggerRef,
+      categoryTrigger: categoryTriggerRef,
+      sortTrigger: sortTriggerRef,
+    },
+    items.length > 0,
+    actions.play,
+  );
 
   return (
-    <main className="px-3 py-[15px]">
+    <main ref={mainRef} className="px-3 py-[15px]">
       <div className="mb-[15px] flex items-center justify-between gap-2.5">
         <h1 className="min-w-0 truncate text-[19px] font-semibold tracking-[-0.3px]">Articles</h1>
         <Button
@@ -229,6 +349,7 @@ export function ArticlesScreen() {
           maxLength={ARTICLE_SEARCH_MAX_LENGTH}
           value={query.q}
           onSearch={(q) => changeQuery({ q })}
+          inputRef={searchInputRef}
         />
         <span className="ml-auto text-xs whitespace-nowrap text-muted">
           {total === undefined ? '' : countText(total)}
@@ -241,6 +362,7 @@ export function ArticlesScreen() {
           options={feedOptions}
           selected={query.feeds}
           onApply={(values) => changeQuery({ feeds: effectiveChoices(values, feedKeys) })}
+          triggerRef={sourceTriggerRef}
         />
         <FilterControl
           title="Category"
@@ -248,6 +370,7 @@ export function ArticlesScreen() {
           options={categoryOptions}
           selected={query.categories}
           onApply={(values) => changeQuery({ categories: effectiveChoices(values, categoryKeys) })}
+          triggerRef={categoryTriggerRef}
         />
         <SortControl
           fields={sortFields}
@@ -255,6 +378,7 @@ export function ArticlesScreen() {
           direction={query.direction}
           onField={(sort) => changeQuery({ sort })}
           onDirection={(direction) => changeQuery({ direction })}
+          triggerRef={sortTriggerRef}
         />
       </div>
       <div className="min-w-0 rounded-[5px] border border-line bg-surface">

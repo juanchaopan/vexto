@@ -2,6 +2,7 @@ import { expect as baseExpect, test, type Page, type TestInfo } from '@playwrigh
 import { DEMO_ARTICLES, seedDemoArticles } from './support/articles.ts';
 import { ensureClerkUser, signInAndOpen, testEmail } from './support/clerk.ts';
 import { inviteMember } from './support/members.ts';
+import { RESILIENT, seedReviewCard, STICKY } from './support/review-cards.ts';
 
 // Saving looked-up words and keeping the vocabulary (.docs/design/screens.md, 保存到生词本,
 // Vocabulary and 词卡详情) against the demo article of the confirmed prototype. The application
@@ -133,4 +134,143 @@ test('a member saves a word, replaces it with the same meaning, finds it and del
   await expect(
     page.getByText('No words yet. Select a word while reading to look it up.'),
   ).toBeVisible();
+});
+
+test('desktop keyboard shortcuts control Vocabulary tabs, filters, detail view and multi-select', async ({
+  page: signInPage,
+}, testInfo) => {
+  const email = testEmail('keyboard-vocab', testInfo);
+  await ensureClerkUser(email);
+  await inviteMember(email);
+  const due = { round: 2, dueInMinutes: -60 };
+  await seedReviewCard(email, {
+    ...RESILIENT,
+    progress: { speak: due, spell: due, translate: due },
+  });
+  await seedReviewCard(email, { ...STICKY, savedMinutesAgo: 30 });
+
+  await signInPage.goto('/sign-in');
+  const page = await signInAndOpen(signInPage, email, '/license');
+  const accepted = await page.request.post('/api/terms/acceptance', { data: { version: 1 } });
+  expect(accepted.status()).toBe(200);
+
+  await page.goto('/vocabulary');
+  await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
+  await expect(page.getByText('2 words', { exact: true })).toBeVisible();
+
+  // / focuses search and Escape blurs it.
+  const search = page.getByRole('textbox', { name: 'Search words, examples, 中文' });
+  await page.keyboard.press('/');
+  await expect(search).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(search).not.toBeFocused();
+
+  // 1–4 switch between All, New, Ongoing and Archived status tabs.
+  const stateTabs = page.getByRole('tablist', { name: 'Word state' });
+  const stateTab = (name: string) => stateTabs.getByRole('tab', { name, exact: true });
+  await page.keyboard.press('2');
+  await expect(stateTab('New')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('1 word', { exact: true })).toBeVisible();
+  await page.keyboard.press('3');
+  await expect(stateTab('Ongoing')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('1 word', { exact: true })).toBeVisible();
+  await page.keyboard.press('4');
+  await expect(stateTab('Archived')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('0 words', { exact: true })).toBeVisible();
+  await page.keyboard.press('1');
+  await expect(stateTab('All')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('2 words', { exact: true })).toBeVisible();
+
+  // r focuses the review bar (ArrowRight steps modes), f focuses the filter bar (ArrowRight steps
+  // filters), and s opens the Sort popover.
+  await page.keyboard.press('r');
+  await expect(page.locator('[data-review-mode="speak"]')).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('[data-review-mode="spell"]')).toBeFocused();
+
+  await page.keyboard.press('f');
+  await expect(page.getByRole('button', { name: 'Filter Speak round' })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Filter Spell round' })).toBeFocused();
+
+  await page.keyboard.press('s');
+  await expect(page.getByRole('dialog', { name: 'Sort' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Sort' })).toHaveCount(0);
+
+  // ArrowDown + Enter opens Card Detail; p, e, ArrowRight, w and b work on Card Detail.
+  const resilientCard = page.getByRole('button', { name: 'resilient', exact: true });
+  await page.keyboard.press('ArrowDown');
+  await expect(resilientCard).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/vocabulary\/[^/]+$/);
+  await expect(page.getByRole('heading', { name: 'resilient', level: 1 })).toBeVisible();
+  await expect(page.getByText('1 / 2')).toBeVisible();
+
+  const cardWordAudio = page.waitForRequest(
+    (request) =>
+      request.url().endsWith('/api/media/playback') &&
+      request.method() === 'POST' &&
+      (request.postDataJSON() as { kind?: string } | null)?.kind === 'card-word',
+  );
+  await page.keyboard.press('p');
+  await cardWordAudio;
+  await expect(page.getByRole('main').getByRole('alert')).toContainText(
+    "Audio isn't available right now.",
+  );
+
+  const cardExampleAudio = page.waitForRequest(
+    (request) =>
+      request.url().endsWith('/api/media/playback') &&
+      request.method() === 'POST' &&
+      (request.postDataJSON() as { kind?: string } | null)?.kind === 'card-example',
+  );
+  await page.keyboard.press('e');
+  await cardExampleAudio;
+
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByText('2 / 2')).toBeVisible();
+  await expect(page.getByText('Example 2 of 2')).toBeVisible();
+
+  await page.keyboard.press('w');
+  await expect(page.getByRole('dialog', { name: 'Select words' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Select words' })).toHaveCount(0);
+
+  await page.keyboard.press('b');
+  await expect(page).toHaveURL(/\/vocabulary$/);
+  await expect(resilientCard).toBeFocused();
+
+  // x enters multi-select and toggles the focused word, a toggles Loaded select-all, Delete opens
+  // the batch confirmation dialog (Escape cancels), and Escape exits select mode.
+  await page.keyboard.press('x');
+  const selectionBar = page.getByRole('region', { name: 'Selected words' });
+  await expect(selectionBar).toBeVisible();
+  await expect(selectionBar.getByText('1 selected')).toBeVisible();
+  const resilientCheckbox = page.getByRole('checkbox', { name: 'Select resilient' });
+  await expect(resilientCheckbox).toBeChecked();
+
+  await page.keyboard.press('x');
+  await expect(resilientCheckbox).not.toBeChecked();
+  await expect(selectionBar.getByText('0 selected')).toBeVisible();
+  await page.keyboard.press('x');
+  await expect(resilientCheckbox).toBeChecked();
+
+  await page.keyboard.press('a');
+  await expect(selectionBar.getByText('2 selected')).toBeVisible();
+  await page.keyboard.press('a');
+  await expect(selectionBar.getByText('0 selected')).toBeVisible();
+  await page.keyboard.press('a');
+  await expect(selectionBar.getByText('2 selected')).toBeVisible();
+
+  await page.keyboard.press('Delete');
+  const batchDelete = page.getByRole('dialog', { name: 'Delete 2 words?' });
+  await expect(batchDelete).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(batchDelete).toHaveCount(0);
+  await expect(selectionBar).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(selectionBar).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Select words' })).toBeFocused();
 });

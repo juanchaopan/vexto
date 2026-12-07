@@ -39,6 +39,12 @@ export type TextSegment = { start: number; text: string };
 /** What the Select words helper chooses from, next to the button that opened it. */
 export type SelectionToolRequest = {
   anchor: HTMLElement;
+  /** Optional 0-based index of the sentence or segment to pre-select when opening. */
+  initialChoice?: number;
+  /** Opens the resulting lookup as a nested layer above the current floating card. */
+  nested?: boolean;
+  /** Element to restore focus to when closing without a lookup (defaults to `anchor`). */
+  returnFocusTo?: HTMLElement | null;
   context:
     | { kind: 'article'; articleId: string; sentences: readonly SelectableSentence[] }
     | {

@@ -771,3 +771,161 @@ test('Speak shows Starting feedback, cancels silently on drag-out, recovers on d
   await expect(shown(page).getByText('Recorded · 2.4s')).toBeVisible();
   await submitAndSee(page, 'Correct · Next review in 4 days');
 });
+
+test('desktop keyboard shortcuts drive Speak, Spell and Translate reviews without a mouse', async ({
+  page: signInPage,
+}, testInfo) => {
+  const page = await memberWithCards(signInPage, 'review-keyboard', testInfo);
+  const exampleAudioUrl = 'https://audio.test/keyboard-example.wav';
+  const silentAudio = silentWavBuffer();
+  await page.route('**/api/media/playback', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        data: {
+          url: exampleAudioUrl,
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        },
+      }),
+    }),
+  );
+  await page.route(exampleAudioUrl, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'audio/wav',
+      body: silentAudio,
+    }),
+  );
+  await installFakeBrowserMic(page, ['transcript:Resilient.']);
+
+  // Speak: enter via r + Enter, play example with e, verify bare Escape stays on Speak, hold
+  // Space globally (without focusing Hold to speak) to record, toggle recording playback with p,
+  // submit and advance with Enter, and return to Vocabulary with Shift+Escape.
+  await page.keyboard.press('r');
+  await expect(page.locator('[data-review-mode="speak"]')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
+  await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
+
+  await page.keyboard.press('e');
+  await expect.poll(async () => (await readFakeMicStats(page)).playedAudioCount).toBe(1);
+  await finishLastAudioPlayback(page);
+
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
+
+  await expect(button(page, 'Hold to speak')).not.toBeFocused();
+  await page.keyboard.down(' ');
+  await expect(shown(page).getByText(/Recording… 0:\d\d/)).toBeVisible();
+  await page.waitForTimeout(350);
+  await page.keyboard.up(' ');
+  await expect(shown(page).getByText(/Recorded · \d+\.\ds/)).toBeVisible();
+
+  await page.keyboard.press('p');
+  await expect(shown(page).getByRole('button', { name: 'Stop recording' })).toBeVisible();
+  await expect.poll(async () => (await readFakeMicStats(page)).playedAudioCount).toBe(2);
+  await page.keyboard.press('p');
+  await expect(shown(page).getByRole('button', { name: 'Play your recording' })).toBeVisible();
+
+  await page.keyboard.press('Enter');
+  await expect(
+    shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(shown(page).getByText(STICKY.meaningZh, { exact: true })).toBeVisible();
+
+  await page.keyboard.press('Shift+Escape');
+  await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
+  await expect(page.locator('[data-review-mode="speak"]')).toBeFocused();
+
+  // Spell: enter via r + ArrowRight + Enter; Shift+Enter inside Your answer replays the example
+  // without submitting, Escape blurs without exiting, e/w/i work, Enter submits & advances, and
+  // Shift+Escape returns to Vocabulary.
+  await page.keyboard.press('r');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('[data-review-mode="spell"]')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Spell', level: 1 })).toBeVisible();
+  await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
+
+  const answer = shown(page).getByRole('textbox', { name: 'Your answer' });
+  await page.keyboard.press('i');
+  await expect(answer).toBeFocused();
+
+  const beforeReplay = (await readFakeMicStats(page)).playedAudioCount;
+  await page.keyboard.press('Shift+Enter');
+  await expect
+    .poll(async () => (await readFakeMicStats(page)).playedAudioCount)
+    .toBe(beforeReplay + 1);
+  await expect(answer).toBeFocused();
+  await expect(button(page, 'Submit')).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(answer).not.toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Spell', level: 1 })).toBeVisible();
+
+  await page.keyboard.press('e');
+  await expect
+    .poll(async () => (await readFakeMicStats(page)).playedAudioCount)
+    .toBe(beforeReplay + 2);
+
+  await page.keyboard.press('w');
+  await expect(page.getByRole('dialog', { name: 'Select words' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Select words' })).toHaveCount(0);
+
+  await page.keyboard.press('i');
+  await expect(answer).toBeFocused();
+  await page.keyboard.type('Resilient');
+  await page.keyboard.press('Enter');
+  await expect(
+    shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(shown(page).getByText(STICKY.meaningZh, { exact: true })).toBeVisible();
+
+  if (await answer.evaluate((element) => element === document.activeElement)) {
+    await page.keyboard.press('Escape');
+  }
+  await page.keyboard.press('Shift+Escape');
+  await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
+  await expect(page.locator('[data-review-mode="spell"]')).toBeFocused();
+
+  // Translate: enter via r + ArrowRight x2 + Enter; ArrowRight steps examples, w opens Select
+  // words, 1–4 selects an option, Enter submits & advances, and Shift+Escape returns to Vocabulary.
+  await page.keyboard.press('r');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('[data-review-mode="translate"]')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Translate', level: 1 })).toBeVisible();
+  await expect(shown(page).getByText('1 / 2')).toBeVisible();
+
+  await page.keyboard.press('ArrowRight');
+  await expect(shown(page).getByText('2 / 2')).toBeVisible();
+
+  await page.keyboard.press('w');
+  await expect(page.getByRole('dialog', { name: 'Select words' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Select words' })).toHaveCount(0);
+
+  const optionButtons = shown(page).getByRole('group', { name: 'Options' }).getByRole('button');
+  const labels = await optionButtons.allTextContents();
+  const correctIndex = labels.findIndex((text) => text.startsWith(RESILIENT.meaningZh));
+  expect(correctIndex).toBeGreaterThanOrEqual(0);
+  await page.keyboard.press(String(correctIndex + 1));
+  await expect(option(page, RESILIENT.meaningZh)).toHaveAttribute('aria-pressed', 'true');
+
+  await page.keyboard.press('Enter');
+  await expect(
+    shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(shown(page).locator('p[lang="en"]')).toHaveText(STICKY.lemma);
+  await expect(shown(page).getByText('Round 1')).toBeVisible();
+
+  await page.keyboard.press('Shift+Escape');
+  await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
+  await expect(page.locator('[data-review-mode="translate"]')).toBeFocused();
+});

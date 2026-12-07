@@ -12,9 +12,10 @@ import {
   useEffect,
   useRef,
   useState,
-  type KeyboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import {
   pauseAllAudio,
@@ -24,10 +25,16 @@ import {
 } from '../../../lib/ui/audio-focus.ts';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import {
+  hasOpenOverlay,
+  isInteractiveTarget,
+  isPageShortcutIgnored,
+  isPlainKey,
+} from '../../../lib/ui/keyboard.ts';
 import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
 import { useSpeech, type Speech } from '../../../lib/ui/speech-audio.ts';
 import { SpeechFailureRow } from '../../../lib/ui/speech-controls.tsx';
-import { showToast } from '../../../lib/ui/toast.tsx';
+import { useDocumentKey, useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import { PlayExampleButton } from './play-example-button.tsx';
 import type { SpeakQuestion } from './review-api.ts';
 import {
@@ -38,10 +45,14 @@ import {
   isSpeakBusy,
   prepareSpeakRecording,
   sessionOf,
-  showExample,
   stopSpeakRecording,
   useSession,
 } from './review-session.ts';
+import {
+  handleExampleNavigationKey,
+  playExampleAudio,
+  stepReviewExample,
+} from './review-shortcuts.ts';
 import {
   isSpeakMicrophoneSessionActive,
   MIC_ACCESS_ERROR,
@@ -87,25 +98,15 @@ type ExampleAudioCardProps = {
   exampleIds: readonly string[];
   index: number;
   disabled: boolean;
-  onIndexChange: (index: number) => void;
 };
 
-function ExampleAudioCard({
-  speech,
-  cardId,
-  exampleIds,
-  index,
-  disabled,
-  onIndexChange,
-}: ExampleAudioCardProps) {
+function ExampleAudioCard({ speech, cardId, exampleIds, index, disabled }: ExampleAudioCardProps) {
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
   const exampleId = exampleIds[index];
 
-  const move = (delta: number) => {
-    const next = index + delta;
-    if (!disabled && next >= 0 && next < exampleIds.length) {
-      onIndexChange(next);
-      showToast(`Example ${next + 1} of ${exampleIds.length}`);
+  const move = (delta: -1 | 1) => {
+    if (!disabled) {
+      stepReviewExample('speak', index, exampleIds.length, delta);
     }
   };
 
@@ -319,9 +320,11 @@ function useRecordingPlayback(
 }
 
 type HoldSource = 'pointer' | 'keyboard';
+type SpeakKeyboardKey = ' ' | 'Enter';
 
 type HoldState = {
   source: HoldSource | null;
+  keyboardKey: SpeakKeyboardKey | null;
   pointerId: number | null;
   pointerDownHadCoords: boolean;
   cancelling: boolean;
@@ -341,6 +344,7 @@ type HoldCallbacks = {
 function createHoldState(): HoldState {
   return {
     source: null,
+    keyboardKey: null,
     pointerId: null,
     pointerDownHadCoords: false,
     cancelling: false,
@@ -363,6 +367,7 @@ function clearHoldTimer(state: HoldState): void {
 function resetHold(state: HoldState): void {
   clearHoldTimer(state);
   state.source = null;
+  state.keyboardKey = null;
   state.pointerId = null;
   state.pointerDownHadCoords = false;
   state.cancelling = false;
@@ -485,6 +490,7 @@ function beginHoldState(
   source: HoldSource,
   pointerId: number | null,
   pointerDownHadCoords: boolean,
+  keyboardKey: SpeakKeyboardKey | null,
   speech: Speech,
   callbacks: HoldCallbacks,
   cancelHold: () => void,
@@ -495,6 +501,7 @@ function beginHoldState(
   const token = state.token + 1;
   state.token = token;
   state.source = source;
+  state.keyboardKey = keyboardKey;
   state.pointerId = pointerId;
   state.pointerDownHadCoords = pointerDownHadCoords;
   state.cancelling = false;
@@ -538,11 +545,43 @@ function endHoldState(state: HoldState, source: HoldSource, callbacks: HoldCallb
   }
   state.releaseRequested = true;
   state.source = null;
+  state.keyboardKey = null;
   state.pointerId = null;
   state.pointerDownHadCoords = false;
   state.cancelling = false;
   callbacks.setCancelling(false);
   stopSpeakRecording();
+}
+
+function endKeyboardHoldState(
+  state: HoldState,
+  key: SpeakKeyboardKey,
+  callbacks: HoldCallbacks,
+): boolean {
+  if (state.source !== 'keyboard' || state.keyboardKey !== key) {
+    return false;
+  }
+  endHoldState(state, 'keyboard', callbacks);
+  return true;
+}
+
+function movePointerHoldState(
+  state: HoldState,
+  event: PointerEvent<HTMLButtonElement>,
+  setCancelling: (cancelling: boolean) => void,
+): void {
+  if (state.source !== 'pointer' || state.pointerId !== event.pointerId) {
+    return;
+  }
+  const outside = !isWithinCancelBoundary(
+    event.currentTarget.getBoundingClientRect(),
+    event.clientX,
+    event.clientY,
+  );
+  if (state.cancelling !== outside) {
+    state.cancelling = outside;
+    setCancelling(outside);
+  }
 }
 
 function isPointerReleaseOutside(
@@ -565,6 +604,7 @@ function useHoldLifecycle(
   holdRef: { current: HoldState },
   locked: boolean,
   cancelHold: () => void,
+  endHold: (source: HoldSource) => void,
 ): void {
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -572,13 +612,20 @@ function useHoldLifecycle(
         cancelHold();
       }
     };
+    const onWindowBlur = () => {
+      if (holdRef.current.source === 'keyboard') {
+        endHold('keyboard');
+      }
+    };
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', cancelHold);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', cancelHold);
+      window.removeEventListener('blur', onWindowBlur);
     };
-  }, [cancelHold]);
+  }, [cancelHold, endHold, holdRef]);
 
   useEffect(() => {
     if (locked) {
@@ -607,7 +654,12 @@ function useHoldRecorder(locked: boolean, speech: Speech) {
   }, []);
 
   const beginHold = useCallback(
-    (source: HoldSource, pointerId: number | null, pointerDownHadCoords = false): boolean => {
+    (
+      source: HoldSource,
+      pointerId: number | null,
+      pointerDownHadCoords = false,
+      keyboardKey: SpeakKeyboardKey | null = null,
+    ): boolean => {
       const state = holdRef.current;
       if (locked || isSpeakLockedNow() || state.source !== null) {
         return false;
@@ -617,6 +669,7 @@ function useHoldRecorder(locked: boolean, speech: Speech) {
         source,
         pointerId,
         pointerDownHadCoords,
+        keyboardKey,
         speech,
         { setElapsedSeconds, setCancelling },
         cancelHold,
@@ -626,24 +679,23 @@ function useHoldRecorder(locked: boolean, speech: Speech) {
     [cancelHold, locked, speech],
   );
 
+  const beginKeyboardHold = useCallback(
+    (key: SpeakKeyboardKey): boolean => beginHold('keyboard', null, false, key),
+    [beginHold],
+  );
+
   const endHold = useCallback((source: HoldSource) => {
     endHoldState(holdRef.current, source, { setElapsedSeconds, setCancelling });
   }, []);
 
+  const endKeyboardHold = useCallback(
+    (key: SpeakKeyboardKey): boolean =>
+      endKeyboardHoldState(holdRef.current, key, { setElapsedSeconds, setCancelling }),
+    [],
+  );
+
   const movePointerHold = useCallback((event: PointerEvent<HTMLButtonElement>) => {
-    const state = holdRef.current;
-    if (state.source !== 'pointer' || state.pointerId !== event.pointerId) {
-      return;
-    }
-    const outside = !isWithinCancelBoundary(
-      event.currentTarget.getBoundingClientRect(),
-      event.clientX,
-      event.clientY,
-    );
-    if (state.cancelling !== outside) {
-      state.cancelling = outside;
-      setCancelling(outside);
-    }
+    movePointerHoldState(holdRef.current, event, setCancelling);
   }, []);
 
   const finishPointerHold = useCallback(
@@ -671,13 +723,15 @@ function useHoldRecorder(locked: boolean, speech: Speech) {
     [cancelHold],
   );
 
-  useHoldLifecycle(holdRef, locked, cancelHold);
+  useHoldLifecycle(holdRef, locked, cancelHold, endHold);
 
   return {
     elapsedSeconds,
     cancelling,
     beginHold,
+    beginKeyboardHold,
     endHold,
+    endKeyboardHold,
     cancelHold,
     movePointerHold,
     finishPointerHold,
@@ -796,15 +850,19 @@ function holdButtonVisual(
   };
 }
 
+type HoldRecorder = ReturnType<typeof useHoldRecorder>;
+
 type SpeakHoldButtonProps = {
+  buttonRef: RefObject<HTMLButtonElement | null>;
   disabled: boolean;
   starting: boolean;
   recording: boolean;
   hasRecorded: boolean;
-  hold: ReturnType<typeof useHoldRecorder>;
+  hold: HoldRecorder;
 };
 
 function SpeakHoldButton({
+  buttonRef,
   disabled,
   starting,
   recording,
@@ -814,24 +872,24 @@ function SpeakHoldButton({
   const phase = holdButtonPhase(starting, recording, hold.cancelling);
   const visual = holdButtonVisual(phase, hold.elapsedSeconds, hasRecorded);
 
-  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if ((event.key === ' ' || event.key === 'Enter') && !disabled) {
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (!disabled && isPlainKey(event, 'Enter') && !hasOpenOverlay()) {
       event.preventDefault();
       if (!event.repeat) {
-        hold.beginHold('keyboard', null);
+        hold.beginKeyboardHold('Enter');
       }
     }
   };
 
-  const onKeyUp = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (event.key === ' ' || event.key === 'Enter') {
+  const onKeyUp = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === 'Enter' && hold.endKeyboardHold('Enter')) {
       event.preventDefault();
-      hold.endHold('keyboard');
     }
   };
 
   return (
     <Button
+      ref={buttonRef}
       disabled={disabled}
       aria-busy={visual.busy || undefined}
       className={`min-h-[52px] w-full touch-none text-sm select-none ${visual.className}`}
@@ -856,6 +914,98 @@ function SpeakHoldButton({
       {visual.content}
     </Button>
   );
+}
+
+type SpeakShortcutContext = {
+  question: SpeakQuestion;
+  shownIndex: number;
+  speech: Speech;
+  hold: HoldRecorder;
+  holdButtonRef: RefObject<HTMLButtonElement | null>;
+  togglePlayback: () => void;
+};
+
+function isInsideHoldButton(
+  target: EventTarget | null,
+  holdButtonRef: RefObject<HTMLButtonElement | null>,
+): boolean {
+  const button = holdButtonRef.current;
+  return button !== null && target instanceof Node && button.contains(target);
+}
+
+function handleSpeakSpaceDown(
+  event: KeyboardEvent,
+  holdButtonRef: RefObject<HTMLButtonElement | null>,
+  hold: HoldRecorder,
+): boolean {
+  if (!isPlainKey(event, ' ')) {
+    return false;
+  }
+  if (
+    !isSpeakLockedNow() &&
+    (!isInteractiveTarget(event.target) || isInsideHoldButton(event.target, holdButtonRef))
+  ) {
+    event.preventDefault();
+    if (!event.repeat) {
+      hold.beginKeyboardHold(' ');
+    }
+  }
+  return true;
+}
+
+function handleSpeakPlaybackKey(
+  event: KeyboardEvent,
+  ctx: SpeakShortcutContext,
+  busy: boolean,
+): void {
+  const session = sessionOf('speak').getState();
+  if (isPlainKey(event, 'e')) {
+    const exampleId = ctx.question.exampleIds[ctx.shownIndex];
+    if (!busy && !session.sending && exampleId) {
+      event.preventDefault();
+      playExampleAudio(ctx.speech, ctx.question.cardId, exampleId);
+    }
+    return;
+  }
+  if (isPlainKey(event, 'p') && !busy && !isLocked(session) && session.recorded !== null) {
+    event.preventDefault();
+    ctx.togglePlayback();
+  }
+}
+
+function handleSpeakActionKey(event: KeyboardEvent, ctx: SpeakShortcutContext): void {
+  if (event.repeat) {
+    return;
+  }
+  const busy = isSpeakBusy(sessionOf('speak').getState());
+  if (
+    handleExampleNavigationKey(event, {
+      mode: 'speak',
+      index: ctx.shownIndex,
+      count: ctx.question.exampleIds.length,
+      disabled: busy,
+    })
+  ) {
+    return;
+  }
+  handleSpeakPlaybackKey(event, ctx, busy);
+}
+
+function useSpeakShortcuts(ctx: SpeakShortcutContext): void {
+  useDocumentKeyDown((event) => {
+    if (isPageShortcutIgnored(event, { allowRepeat: true })) {
+      return;
+    }
+    if (!handleSpeakSpaceDown(event, ctx.holdButtonRef, ctx.hold)) {
+      handleSpeakActionKey(event, ctx);
+    }
+  });
+
+  useDocumentKey('keyup', (event) => {
+    if (event.key === ' ' && ctx.hold.endKeyboardHold(' ')) {
+      event.preventDefault();
+    }
+  });
 }
 
 function useSpeakPromptMicrophone() {
@@ -936,9 +1086,18 @@ export function SpeakPrompt({ question }: { question: SpeakQuestion }) {
     return () => window.removeEventListener('pagehide', stopSpeechPlayback);
   }, [stopSpeechPlayback]);
   const hold = useHoldRecorder(locked, speech);
+  const holdButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     cancelHoldRef.current = hold.cancelHold;
   }, [hold.cancelHold]);
+  useSpeakShortcuts({
+    question,
+    shownIndex,
+    speech,
+    hold,
+    holdButtonRef,
+    togglePlayback: playback.toggle,
+  });
 
   return (
     <>
@@ -950,11 +1109,11 @@ export function SpeakPrompt({ question }: { question: SpeakQuestion }) {
         exampleIds={question.exampleIds}
         index={shownIndex}
         disabled={busy}
-        onIndexChange={(next) => showExample('speak', next)}
       />
       <SpeechFailureRow speech={speech} disabled={busy} />
       <div className="mt-[18px] grid gap-2.5">
         <SpeakHoldButton
+          buttonRef={holdButtonRef}
           disabled={locked}
           starting={starting}
           recording={recording}

@@ -2,11 +2,16 @@
 // stand-ins for the review endpoints: the lemma, the plain examples and the four options; no
 // option chosen; a chosen option pressed; a right and a wrong answer with the options locked and
 // the wrong choice marked; and lookups in the card's example.
-import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
-import { provideLookup, type LookupTarget } from '../../../lib/ui/lookup-bridge.ts';
+import {
+  provideLookup,
+  type LookupTarget,
+  type SelectionToolRequest,
+} from '../../../lib/ui/lookup-bridge.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
+import { clearVocabularyReturn, peekVocabularyReturn } from '../../../lib/ui/vocabulary-return.ts';
 import {
   errorBody,
   json,
@@ -40,6 +45,7 @@ vi.mock('next/navigation', () => ({
 
 const fetchMock = vi.spyOn(window, 'fetch');
 const lookUp = vi.fn<(target: LookupTarget) => void>();
+const openSelectionTool = vi.fn<(request: SelectionToolRequest) => void>();
 let removeBridge: () => void = () => undefined;
 
 beforeEach(() => {
@@ -47,7 +53,9 @@ beforeEach(() => {
   router.replace.mockReset();
   router.back.mockReset();
   lookUp.mockReset();
-  removeBridge = provideLookup({ lookUp, openSelectionTool: vi.fn() });
+  openSelectionTool.mockReset();
+  clearVocabularyReturn();
+  removeBridge = provideLookup({ lookUp, openSelectionTool });
 });
 
 afterEach(() => {
@@ -298,6 +306,17 @@ describe('the Translate review', () => {
     await userEvent.keyboard('{Enter}');
     expect(screen.getByText('2 / 2')).toBeVisible();
     expect(submits(sent)).toHaveLength(0);
+
+    // Selecting an option via 1–4 moves focus to that option so Enter submits even when focus was
+    // previously sitting on an independent button such as Select words.
+    const selectWords = screen.getByRole('button', { name: 'Select words for lookup' });
+    selectWords.focus();
+    await userEvent.keyboard('2');
+    expect(option(MEANING)).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Correct · Next review in 1 day')).toBeVisible();
+    expect(submits(sent)).toHaveLength(1);
+    expect(openSelectionTool).not.toHaveBeenCalled();
   });
 
   it('does not let a synchronous digit key overwrite the option after Enter starts submitting', async () => {
@@ -323,5 +342,79 @@ describe('the Translate review', () => {
 
     pending.resolve(resultAnswer({ result: 'incorrect', answer: MEANING, round: 2 }));
     expect(await screen.findByText(`${MEANING} · Try again in 10 mins`)).toBeVisible();
+  });
+
+  it('switches examples with ArrowLeft/ArrowRight, opens Select words with w, and exits only on Shift+Escape', async () => {
+    await openTranslate();
+
+    await userEvent.keyboard('{ArrowRight}');
+    expect(screen.getByText('2 / 2')).toBeVisible();
+    expect(await screen.findByText('Example 2 of 2')).toBeVisible();
+
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(screen.getByText('1 / 2')).toBeVisible();
+    expect(await screen.findByText('Example 1 of 2')).toBeVisible();
+
+    await userEvent.keyboard('w');
+    expect(openSelectionTool).toHaveBeenCalledOnce();
+    expect(openSelectionTool).toHaveBeenCalledWith({
+      anchor: screen.getByRole('button', { name: 'Select words for lookup' }),
+      context: {
+        kind: 'example',
+        lookup: { kind: 'vocabulary-example', cardId: 'card-1', exampleId: 'example-1' },
+        text: 'A resilient city can adapt to unexpected challenges.',
+      },
+    });
+
+    await userEvent.keyboard('{Escape}');
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(router.back).not.toHaveBeenCalled();
+
+    await userEvent.keyboard('{Shift>}{Escape}{/Shift}');
+    expect(peekVocabularyReturn()).toEqual({ focus: '[data-review-mode="translate"]' });
+    expect(router.replace).toHaveBeenCalledWith('/vocabulary');
+  });
+
+  it('pauses Translate example navigation, w, and Shift+Escape during overlays or modifier keys', async () => {
+    await openTranslate();
+
+    const overlays = [
+      () => {
+        const el = document.createElement('div');
+        el.setAttribute('data-lookup-layer', '');
+        return el;
+      },
+      () => {
+        const el = document.createElement('div');
+        el.setAttribute('role', 'dialog');
+        return el;
+      },
+      () => {
+        const el = document.createElement('dialog');
+        el.setAttribute('open', '');
+        return el;
+      },
+    ];
+    for (const makeOverlay of overlays) {
+      const overlay = makeOverlay();
+      document.body.append(overlay);
+      try {
+        await userEvent.keyboard('{ArrowRight}');
+        await userEvent.keyboard('w');
+        await userEvent.keyboard('{Shift>}{Escape}{/Shift}');
+        expect(screen.getByText('1 / 2')).toBeVisible();
+        expect(openSelectionTool).not.toHaveBeenCalled();
+        expect(router.replace).not.toHaveBeenCalled();
+      } finally {
+        overlay.remove();
+      }
+    }
+
+    fireEvent.keyDown(document.body, { key: 'ArrowRight', ctrlKey: true });
+    fireEvent.keyDown(document.body, { key: 'w', metaKey: true });
+    fireEvent.keyDown(document.body, { key: 'Escape', shiftKey: true, altKey: true });
+    expect(screen.getByText('1 / 2')).toBeVisible();
+    expect(openSelectionTool).not.toHaveBeenCalled();
+    expect(router.replace).not.toHaveBeenCalled();
   });
 });

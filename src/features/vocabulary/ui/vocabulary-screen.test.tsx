@@ -5,7 +5,7 @@
 // and batch delete with its confirmation, a changed selection and a failure; a swipe uncovering
 // Delete, and deleting one word that fails or was already gone; opening a card; and coming back to
 // the list or starting it over.
-import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
@@ -621,5 +621,316 @@ describe('keyboard and pointer interactions', () => {
       new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }),
     );
     expect(screen.queryByRole('dialog', { name: 'Delete word?' })).toBeNull();
+  });
+
+  it('focuses search on / and blurs it on Escape while suppressing shortcuts while typing', async () => {
+    const sent = await openScreen(listRoute(() => listAnswer(three)));
+    await screen.findByRole('button', { name: 'word01' });
+    const search = screen.getByRole('textbox', { name: 'Search words, examples, 中文' });
+    const beforeTyping = lists(sent).length;
+
+    await userEvent.keyboard('/');
+    expect(search).toHaveFocus();
+
+    // Shortcuts typed inside the search box stay literal input and do not trigger page actions.
+    await userEvent.keyboard('2rsfx');
+    expect(search).toHaveValue('2rsfx');
+    expect(useVocabularyStore.getState().query.state).toBe('all');
+    expect(useVocabularyStore.getState().selecting).toBe(false);
+    expect(screen.queryByRole('dialog', { name: 'Sort' })).toBeNull();
+    expect(lists(sent)).toHaveLength(beforeTyping);
+
+    await userEvent.keyboard('{Escape}');
+    expect(search).not.toHaveFocus();
+  });
+
+  it('switches Word state tabs directly with 1 to 4', async () => {
+    const sent = await openScreen(listRoute(() => listAnswer(three)));
+    await screen.findByRole('button', { name: 'word01' });
+    const tablist = screen.getByRole('tablist', { name: 'Word state' });
+
+    await userEvent.keyboard('2');
+    expect(within(tablist).getByRole('tab', { name: 'New' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await waitFor(() => expect(lists(sent).at(-1)?.params.get('state')).toBe('new'));
+
+    await userEvent.keyboard('3');
+    expect(within(tablist).getByRole('tab', { name: 'Ongoing' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await waitFor(() => expect(lists(sent).at(-1)?.params.get('state')).toBe('ongoing'));
+
+    await userEvent.keyboard('4');
+    expect(within(tablist).getByRole('tab', { name: 'Archived' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await waitFor(() => expect(lists(sent).at(-1)?.params.get('state')).toBe('archived'));
+
+    // Pressing the active tab number again does not refetch.
+    const countOnArchived = lists(sent).length;
+    await userEvent.keyboard('4');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(lists(sent)).toHaveLength(countOnArchived);
+
+    await userEvent.keyboard('1');
+    expect(within(tablist).getByRole('tab', { name: 'All' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await waitFor(() => expect(lists(sent).at(-1)?.params.get('state')).toBeNull());
+  });
+
+  it('focuses review mode buttons on r, navigates with ArrowLeft/ArrowRight, and opens review on Enter', async () => {
+    await openScreen(listRoute(() => listAnswer(three)));
+    const speak = await screen.findByRole('button', { name: 'Speak, 2 due, 3 new' });
+    const spell = screen.getByRole('button', { name: 'Spell, 3 due, 2 new' });
+    const translate = screen.getByRole('button', { name: 'Translate, 2 due, 2 new' });
+
+    await userEvent.keyboard('r');
+    expect(speak).toHaveFocus();
+
+    // Clamps at the start of the group.
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(speak).toHaveFocus();
+
+    await userEvent.keyboard('{ArrowRight}');
+    expect(spell).toHaveFocus();
+
+    await userEvent.keyboard('{ArrowRight}');
+    expect(translate).toHaveFocus();
+
+    // Clamps at the end of the group.
+    await userEvent.keyboard('{ArrowRight}');
+    expect(translate).toHaveFocus();
+
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(spell).toHaveFocus();
+
+    await userEvent.keyboard('{Enter}');
+    expect(router.push).toHaveBeenCalledWith('/review/spell');
+  });
+
+  it('focuses filter and sort bar on f, navigates across all four triggers, and opens Sort directly on s', async () => {
+    await openScreen(listRoute(() => listAnswer(three)));
+    await screen.findByRole('button', { name: 'word01' });
+
+    const speakFilter = screen.getByRole('button', { name: 'Filter Speak round' });
+    const spellFilter = screen.getByRole('button', { name: 'Filter Spell round' });
+    const translateFilter = screen.getByRole('button', { name: 'Filter Translate round' });
+    const sortButton = screen.getByRole('button', { name: 'Sort by Word, ascending' });
+
+    await userEvent.keyboard('f');
+    expect(speakFilter).toHaveFocus();
+
+    await userEvent.keyboard('{ArrowRight}');
+    expect(spellFilter).toHaveFocus();
+
+    await userEvent.keyboard('{ArrowRight}');
+    expect(translateFilter).toHaveFocus();
+
+    await userEvent.keyboard('{ArrowRight}');
+    expect(sortButton).toHaveFocus();
+
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(translateFilter).toHaveFocus();
+
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByRole('dialog', { name: 'Filter Translate round' })).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Filter Translate round' })).toBeNull();
+    expect(translateFilter).toHaveFocus();
+
+    await userEvent.keyboard('s');
+    expect(await screen.findByRole('dialog', { name: 'Sort' })).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Sort' })).toBeNull();
+    expect(sortButton).toHaveFocus();
+  });
+
+  it('navigates word cards with ArrowDown, ArrowUp, j and k and opens details on Enter or Space', async () => {
+    await openScreen(listRoute(() => listAnswer(three)));
+    const title1 = await screen.findByRole('button', { name: 'word01' });
+    const title2 = screen.getByRole('button', { name: 'word02' });
+    const title3 = screen.getByRole('button', { name: 'word03' });
+
+    await userEvent.keyboard('{ArrowDown}');
+    expect(title1).toHaveFocus();
+
+    await userEvent.keyboard('j');
+    expect(title2).toHaveFocus();
+
+    await userEvent.keyboard('{ArrowDown}');
+    expect(title3).toHaveFocus();
+
+    // Clamps at the bottom card.
+    await userEvent.keyboard('j');
+    expect(title3).toHaveFocus();
+
+    await userEvent.keyboard('k');
+    expect(title2).toHaveFocus();
+
+    await userEvent.keyboard('{ArrowUp}');
+    expect(title1).toHaveFocus();
+
+    await userEvent.keyboard('{Enter}');
+    expect(router.push).toHaveBeenCalledWith('/vocabulary/card-1');
+
+    router.push.mockClear();
+    await userEvent.keyboard('j');
+    expect(title2).toHaveFocus();
+    await userEvent.keyboard(' ');
+    expect(router.push).toHaveBeenCalledWith('/vocabulary/card-2');
+  });
+
+  it('handles x, Enter, Space, a, Delete/Backspace and Escape across selection mode', async () => {
+    const sent = await openScreen(
+      listRoute(() => listAnswer(three)),
+      (request) => (request.path === '/api/vocabulary/bulk-delete' ? json(204) : undefined),
+    );
+    const title2 = await screen.findByRole('button', { name: 'word02' });
+
+    // Entering select mode with x from a focused card selects it and moves focus to its checkbox.
+    title2.focus();
+    await userEvent.keyboard('x');
+    const box2 = await screen.findByRole('checkbox', { name: 'Select word02' });
+    expect(box2).toBeChecked();
+    await waitFor(() => expect(box2).toHaveFocus());
+    expect(screen.getByText('1 selected')).toBeVisible();
+
+    // Review mode shortcut `r` is ignored while review mode buttons are disabled in select mode.
+    await userEvent.keyboard('r');
+    expect(box2).toHaveFocus();
+
+    // ArrowDown / j / ArrowUp / k move across card checkboxes in select mode.
+    await userEvent.keyboard('{ArrowDown}');
+    const box3 = screen.getByRole('checkbox', { name: 'Select word03' });
+    expect(box3).toHaveFocus();
+
+    // Enter toggles the focused card checkbox; auto-repeated Enter does not toggle it again.
+    await userEvent.keyboard('{Enter}');
+    expect(box3).toBeChecked();
+    expect(screen.getByText('2 selected')).toBeVisible();
+
+    fireEvent.keyDown(box3, { key: 'Enter', repeat: true });
+    expect(box3).toBeChecked();
+    expect(screen.getByText('2 selected')).toBeVisible();
+
+    // x toggles the focused card checkbox off, and Space toggles it back on.
+    await userEvent.keyboard('x');
+    expect(box3).not.toBeChecked();
+    expect(screen.getByText('1 selected')).toBeVisible();
+
+    await userEvent.keyboard(' ');
+    expect(box3).toBeChecked();
+    expect(screen.getByText('2 selected')).toBeVisible();
+
+    // a toggles Loaded select-all and unselect-all.
+    await userEvent.keyboard('a');
+    expect(screen.getByText('3 selected')).toBeVisible();
+    await userEvent.keyboard('a');
+    expect(screen.getByText('0 selected')).toBeVisible();
+
+    // Selecting two cards and pressing Delete opens batch delete confirmation; Cancel restores focus.
+    await userEvent.keyboard('k');
+    expect(box2).toHaveFocus();
+    await userEvent.keyboard('x');
+    await userEvent.keyboard('j');
+    await userEvent.keyboard('x');
+    expect(screen.getByText('2 selected')).toBeVisible();
+
+    await userEvent.keyboard('{Delete}');
+    const cancelDialog = screen.getByRole('dialog', { name: 'Delete 2 words?' });
+    expect(cancelDialog).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Delete 2 words?' })).toBeNull();
+    // Escaping the confirmation dialog keeps selection mode active.
+    expect(screen.getByRole('region', { name: 'Selected words' })).toBeVisible();
+
+    // Backspace also opens batch delete confirmation and confirming deletes the selected words.
+    await userEvent.keyboard('{Backspace}');
+    const confirmDialog = screen.getByRole('dialog', { name: 'Delete 2 words?' });
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByText('2 words deleted.')).toBeVisible();
+    expect(sent.find((request) => request.path === '/api/vocabulary/bulk-delete')?.body).toEqual({
+      operationId: expect.any(String),
+      ids: ['card-2', 'card-3'],
+    });
+    expect(screen.queryByRole('region', { name: 'Selected words' })).toBeNull();
+  });
+
+  it('enters empty select mode on x outside cards, respects the 100-word limit on a, and exits on Escape', async () => {
+    await openScreen(listRoute(() => listAnswer(three)));
+    await screen.findByRole('button', { name: 'word01' });
+
+    await userEvent.keyboard('x');
+    expect(screen.getByRole('region', { name: 'Selected words' })).toBeVisible();
+    expect(screen.getByText('0 selected')).toBeVisible();
+
+    // Escape closes an open popover first without exiting select mode.
+    await userEvent.keyboard('s');
+    expect(await screen.findByRole('dialog', { name: 'Sort' })).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Sort' })).toBeNull();
+    expect(screen.getByRole('region', { name: 'Selected words' })).toBeVisible();
+
+    // `a` respects the 100-word selection limit.
+    act(() =>
+      useVocabularyStore.setState({
+        selecting: true,
+        selected: Array.from({ length: 99 }, (_, index) => `other-${index}`),
+      }),
+    );
+    await userEvent.keyboard('a');
+    expect(await screen.findByText('Select up to 100 words at a time.')).toBeVisible();
+    expect(screen.getByText('99 selected')).toBeVisible();
+
+    // Escape with no overlay exits select mode and returns focus to Select words.
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('region', { name: 'Selected words' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Select words' })).toHaveFocus();
+  });
+
+  it('suppresses vocabulary shortcuts when holding modifiers or while popovers or modal dialogs are open', async () => {
+    await openScreen(listRoute(() => listAnswer(three)));
+    await screen.findByRole('button', { name: 'word01' });
+
+    // Modifier keys do not trigger page shortcuts.
+    await userEvent.keyboard('{Control>}2{/Control}');
+    await userEvent.keyboard('{Control>}s{/Control}');
+    await userEvent.keyboard('{Control>}x{/Control}');
+    expect(useVocabularyStore.getState().query.state).toBe('all');
+    expect(useVocabularyStore.getState().selecting).toBe(false);
+    expect(screen.queryByRole('dialog', { name: 'Sort' })).toBeNull();
+
+    // Open popover blocks page shortcuts.
+    await userEvent.keyboard('s');
+    expect(await screen.findByRole('dialog', { name: 'Sort' })).toBeVisible();
+    await userEvent.keyboard('2');
+    await userEvent.keyboard('x');
+    await userEvent.keyboard('/');
+    expect(useVocabularyStore.getState().query.state).toBe('all');
+    expect(useVocabularyStore.getState().selecting).toBe(false);
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Sort' })).toBeNull();
+
+    // Open modal dialog blocks page shortcuts.
+    const dialog = document.createElement('dialog');
+    document.body.append(dialog);
+    try {
+      dialog.showModal();
+      await userEvent.keyboard('2');
+      await userEvent.keyboard('x');
+      await userEvent.keyboard('s');
+      expect(useVocabularyStore.getState().query.state).toBe('all');
+      expect(useVocabularyStore.getState().selecting).toBe(false);
+      expect(screen.queryByRole('dialog', { name: 'Sort' })).toBeNull();
+    } finally {
+      dialog.close();
+      dialog.remove();
+    }
   });
 });

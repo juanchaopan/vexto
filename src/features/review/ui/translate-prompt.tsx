@@ -6,16 +6,12 @@
 // a Chinese meaning with its part of speech below. A chosen option shows pressed. Once the answer
 // is sent the options are read-only; after a wrong answer the chosen option turns red with a
 // cross. Every word of the examples can be looked up in the card's example.
-import { useEffect } from 'react';
+import { useCallback, useRef } from 'react';
 import { ExampleCarousel } from '../../../lib/ui/example-carousel.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
-import {
-  blurOnPointerClick,
-  hasModifier,
-  hasOpenOverlay,
-  isTextEditableTarget,
-} from '../../../lib/ui/keyboard.ts';
+import { blurOnPointerClick, isPageShortcutIgnored, isPlainKey } from '../../../lib/ui/keyboard.ts';
 import { useLookupBridge } from '../../../lib/ui/lookup-bridge.ts';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import type { TranslateOption, TranslateQuestion } from './review-api.ts';
 import {
   chooseOption,
@@ -25,6 +21,7 @@ import {
   useSession,
   type ReviewSession,
 } from './review-session.ts';
+import { handleExampleNavigationKey } from './review-shortcuts.ts';
 import { SelectWordsButton } from './select-words-button.tsx';
 
 /** The option a wrong answer chose, or null. */
@@ -48,13 +45,7 @@ const wrongClass =
 const OPTION_KEYS = new Set(['1', '2', '3', '4']);
 
 function optionIndexForKey(event: KeyboardEvent): number | null {
-  if (
-    event.defaultPrevented ||
-    hasModifier(event) ||
-    !OPTION_KEYS.has(event.key) ||
-    hasOpenOverlay() ||
-    isTextEditableTarget(event.target)
-  ) {
+  if (isPageShortcutIgnored(event, { allowRepeat: true }) || !OPTION_KEYS.has(event.key)) {
     return null;
   }
   return Number(event.key) - 1;
@@ -64,31 +55,35 @@ function Options({ options }: { options: TranslateOption[] }) {
   const chosen = useSession('translate', (session) => session.optionId);
   const locked = useSession('translate', isLocked);
   const wrong = useSession('translate', wrongChoice);
+  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  useEffect(() => {
-    if (locked) {
-      return;
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
+  useDocumentKeyDown(
+    (event) => {
       if (isLocked(sessionOf('translate').getState())) {
         return;
       }
       const index = optionIndexForKey(event);
-      const option = index === null ? undefined : options[index];
+      if (index === null) {
+        return;
+      }
+      const option = options[index];
       if (option) {
         event.preventDefault();
         chooseOption('translate', option.id);
+        buttonRefs.current[index]?.focus({ preventScroll: true });
       }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [locked, options]);
+    },
+    { enabled: !locked },
+  );
 
   return (
     <div role="group" aria-label="Options" className="mt-2.5 grid gap-1.5">
-      {options.map((option) => (
+      {options.map((option, index) => (
         <button
           key={option.id}
+          ref={(element) => {
+            buttonRefs.current[index] = element;
+          }}
           type="button"
           data-translate-option
           aria-pressed={chosen === option.id}
@@ -112,14 +107,54 @@ function Options({ options }: { options: TranslateOption[] }) {
 
 export function TranslatePrompt({ question }: { question: TranslateQuestion }) {
   const bridge = useLookupBridge();
+  const selectWordsRef = useRef<HTMLButtonElement>(null);
   const index = useSession('translate', (session) => session.exampleIndex);
   const examples = question.examples.map((example) => ({ ...example, targetRanges: [] }));
   const shownIndex = Math.min(index, Math.max(0, examples.length - 1));
   const shown = examples[shownIndex];
-  const lookupOf = (exampleId: string) => ({
-    kind: 'vocabulary-example' as const,
-    cardId: question.cardId,
-    exampleId,
+  const shownExample = question.examples[shownIndex];
+  const lookupOf = useCallback(
+    (exampleId: string) => ({
+      kind: 'vocabulary-example' as const,
+      cardId: question.cardId,
+      exampleId,
+    }),
+    [question.cardId],
+  );
+  const openSelection = useCallback(
+    (anchor: HTMLElement) => {
+      if (!shownExample) {
+        return;
+      }
+      bridge?.openSelectionTool({
+        anchor,
+        context: {
+          kind: 'example',
+          lookup: lookupOf(shownExample.id),
+          text: shownExample.text,
+        },
+      });
+    },
+    [bridge, lookupOf, shownExample],
+  );
+
+  useDocumentKeyDown((event) => {
+    if (isPageShortcutIgnored(event)) {
+      return;
+    }
+    if (
+      handleExampleNavigationKey(event, {
+        mode: 'translate',
+        index: shownIndex,
+        count: question.examples.length,
+      })
+    ) {
+      return;
+    }
+    if (isPlainKey(event, 'w') && bridge && shownExample && selectWordsRef.current) {
+      event.preventDefault();
+      openSelection(selectWordsRef.current);
+    }
   });
 
   return (
@@ -142,13 +177,9 @@ export function TranslatePrompt({ question }: { question: TranslateQuestion }) {
         controls={
           shown ? (
             <SelectWordsButton
+              buttonRef={selectWordsRef}
               disabled={!bridge}
-              onOpen={(anchor) =>
-                bridge?.openSelectionTool({
-                  anchor,
-                  context: { kind: 'example', lookup: lookupOf(shown.id), text: shown.text },
-                })
-              }
+              onOpen={openSelection}
             />
           ) : null
         }
