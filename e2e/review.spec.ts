@@ -35,9 +35,20 @@ const CURRANT: ReviewCardSeed = {
   lemma: 'currant',
   pos: 'noun',
   meaningZh: '红醋栗；无核小葡萄干',
+  acceptedForms: ['currant', 'currants'],
   examples: ['The tart was topped with a bright red currant.'],
   wrongMeanings: ['河流；水流', '电流；潮流', '季节；时节'],
   progress: { speak: { round: 1, dueInMinutes: -30 }, spell: waiting, translate: waiting },
+};
+
+const PHISHING_RESISTANT: ReviewCardSeed = {
+  lemma: 'phishing-resistant',
+  pos: 'adjective',
+  meaningZh: '防钓鱼攻击的',
+  acceptedForms: ['phishing-resistant'],
+  examples: ['Hardware keys provide phishing-resistant authentication for every account.'],
+  wrongMeanings: ['防潮的；耐湿的', '耐高温的', '抗震的；耐冲击的'],
+  progress: { speak: { round: 1, dueInMinutes: -20 }, spell: waiting, translate: waiting },
 };
 
 const PERSPECTIVE: ReviewCardSeed = {
@@ -342,12 +353,13 @@ test('a member speaks exact, homophone, invalid, wrong and archiving words, then
   const page = await memberWithCards(signInPage, 'review-speak', testInfo, [
     { ...RESILIENT, progress: { speak: due, spell: due, translate: due } },
     CURRANT,
+    PHISHING_RESISTANT,
     PERSPECTIVE,
     { ...STICKY, savedMinutesAgo: 10, progress: { spell: waiting, translate: waiting } },
   ]);
-  await expect(topBar(page, 5, 1)).toBeVisible();
+  await expect(topBar(page, 6, 1)).toBeVisible();
 
-  await page.getByRole('button', { name: 'Speak, 3 due, 1 new' }).click();
+  await page.getByRole('button', { name: 'Speak, 4 due, 1 new' }).click();
   await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
   await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
   await expect(shown(page).getByText('adjective', { exact: true })).toBeVisible();
@@ -362,6 +374,7 @@ test('a member speaks exact, homophone, invalid, wrong and archiving words, then
     { kind: 'clip', payload: 'transcript-blank', durationSeconds: 1.2 },
     { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 1.8 },
     { kind: 'clip', payload: 'transcript:Current.', durationSeconds: 1.8 },
+    { kind: 'clip', payload: 'transcript:Fishing resistant.', durationSeconds: 1.8 },
     { kind: 'clip', payload: 'transcript:perspective', durationSeconds: 1.8 },
     { kind: 'clip', payload: 'transcript:ship', durationSeconds: 1.8 },
   ]);
@@ -369,17 +382,24 @@ test('a member speaks exact, homophone, invalid, wrong and archiving words, then
   await holdAndReleaseSpeak(shown(page));
   await expect(shown(page).getByText('Recorded · 1.2s')).toBeVisible();
   await submitAndSee(page, "Couldn't hear a word. Try again.");
-  await expect(topBar(page, 5, 1)).toBeVisible();
+  await expect(topBar(page, 6, 1)).toBeVisible();
   await expect(button(page, 'Hold to re-record')).toBeEnabled();
   await expect(button(page, 'Submit')).toBeEnabled();
 
   await holdAndReleaseSpeak(shown(page));
   await expect(shown(page).getByText('Recorded · 1.8s')).toBeVisible();
   await submitAndSee(page, 'Correct · Next review in 4 days');
-  await expect(topBar(page, 4, 1)).toBeVisible();
+  await expect(topBar(page, 5, 1)).toBeVisible();
 
   await button(page, 'Next').click();
   await expect(shown(page).getByText(CURRANT.meaningZh, { exact: true })).toBeVisible();
+  await expect(shown(page).getByText('Round 2')).toBeVisible();
+  await holdAndReleaseSpeak(shown(page));
+  await submitAndSee(page, 'Correct · Next review in 2 days');
+  await expect(topBar(page, 4, 1)).toBeVisible();
+
+  await button(page, 'Next').click();
+  await expect(shown(page).getByText(PHISHING_RESISTANT.meaningZh, { exact: true })).toBeVisible();
   await expect(shown(page).getByText('Round 2')).toBeVisible();
   await holdAndReleaseSpeak(shown(page));
   await submitAndSee(page, 'Correct · Next review in 2 days');

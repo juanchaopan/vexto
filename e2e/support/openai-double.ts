@@ -217,18 +217,19 @@ const DISTRACTORS = ['迅速消失的', '令人厌烦的', '非常昂贵的'];
 const HOMOPHONES = [
   ['c', 'see', 'sea'],
   ['current', 'currant'],
+  ['fishing resistant', 'phishing resistant'],
   ['flower', 'flour'],
   ['night', 'knight'],
   ['4', 'four', 'for'],
   ['2', 'to', 'too', 'two'],
 ];
 
-function isKnownHomophone(heard: string, acceptable: readonly string[]): boolean {
+function matchedHomophone(heard: string, acceptable: readonly string[]): string | undefined {
   const spoken = normalizeSpokenText(heard);
   if (!spoken) {
-    return false;
+    return undefined;
   }
-  return acceptable.some((form) => {
+  return acceptable.find((form) => {
     const target = normalizeSpokenText(form);
     return (
       target === spoken ||
@@ -280,9 +281,25 @@ const answers: Record<string, (data: Data) => unknown> = {
   homophone_check(data) {
     const heard = String(data.heard ?? '');
     const acceptable = (data.acceptable as string[] | undefined) ?? [];
-    return isKnownHomophone(heard, acceptable)
-      ? { match: true, reason: 'Exact homophone.' }
-      : { match: false, reason: 'Different pronunciation.' };
+    const matched = matchedHomophone(heard, acceptable);
+    const bestCandidate = matched ?? acceptable[0] ?? 'target';
+    const heardText = normalizeSpokenText(heard) || 'heard';
+    const candidateText = normalizeSpokenText(bestCandidate) || 'target';
+    return matched
+      ? {
+          heardIpa: `/${heardText}/`,
+          bestCandidate,
+          candidateIpa: `/${heardText}/`,
+          reason: 'Exact homophone.',
+          match: true,
+        }
+      : {
+          heardIpa: `/${heardText}/`,
+          bestCandidate,
+          candidateIpa: `/${candidateText}/`,
+          reason: 'Different pronunciation.',
+          match: false,
+        };
   },
   sentence_grammar(data) {
     const sentence = String(data.sentence ?? '');
