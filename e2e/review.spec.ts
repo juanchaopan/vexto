@@ -2,7 +2,17 @@ import { expect as baseExpect, test, type Page, type TestInfo } from '@playwrigh
 import { ensureClerkUser, signInAndOpen, testEmail } from './support/clerk.ts';
 import { inviteMember } from './support/members.ts';
 import { RESILIENT, seedReviewCard, STICKY, type ReviewCardSeed } from './support/review-cards.ts';
-import { holdAndReleaseSpeak, installSpeakRecorder } from './support/speak-recorder.ts';
+import {
+  beginSpeakHold,
+  beginSpeakStarting,
+  cancelSpeakHold,
+  dragSpeakHoldInside,
+  dragSpeakHoldOutside,
+  endSpeakHold,
+  holdAndReleaseSpeak,
+  installSpeakRecorder,
+  resolvePendingSpeakStart,
+} from './support/speak-recorder.ts';
 
 // Reviewing the vocabulary (.docs/design/screens.md, 复习, Speak, Spell and Translate) with cards
 // written straight to the database: from Vocabulary into each review, right, wrong, homophone,
@@ -93,6 +103,170 @@ async function nextIsEmpty(page: Page) {
 async function close(page: Page) {
   await button(page, 'Close review and return to Vocabulary').click();
   await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
+}
+
+type FakeMicStats = {
+  getUserMediaCalls: number;
+  trackStopCalls: number;
+};
+
+type FakeMicWindow = Window & {
+  __vextoFakeMicStats?: FakeMicStats;
+};
+
+/**
+ * Installs deterministic browser audio APIs (`getUserMedia`, `MediaRecorder`, `AudioContext`)
+ * so the real `speak-recorder.ts` pre-warm, stream reuse, and track release paths run end-to-end.
+ */
+async function installFakeBrowserMic(page: Page, payloads: readonly string[]): Promise<void> {
+  await page.evaluate((queue) => {
+    const scope = window as FakeMicWindow;
+    const stats: FakeMicStats = { getUserMediaCalls: 0, trackStopCalls: 0 };
+    scope.__vextoFakeMicStats = stats;
+    let payloadIndex = 0;
+
+    const getUserMedia = () => {
+      stats.getUserMediaCalls += 1;
+      let readyState: 'live' | 'ended' = 'live';
+      const endedListeners = new Set<() => void>();
+      const track = {
+        kind: 'audio',
+        get readyState() {
+          return readyState;
+        },
+        stop() {
+          if (readyState === 'ended') {
+            return;
+          }
+          readyState = 'ended';
+          stats.trackStopCalls += 1;
+          for (const listener of Array.from(endedListeners)) {
+            listener();
+          }
+        },
+        addEventListener(type: string, listener: () => void) {
+          if (type === 'ended') {
+            endedListeners.add(listener);
+          }
+        },
+        removeEventListener(type: string, listener: () => void) {
+          if (type === 'ended') {
+            endedListeners.delete(listener);
+          }
+        },
+      };
+      return Promise.resolve({ getTracks: () => [track] } as unknown as MediaStream);
+    };
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia },
+      configurable: true,
+    });
+
+    class FakeMediaRecorder {
+      static isTypeSupported(mime: string) {
+        return mime === 'audio/webm';
+      }
+      mimeType: string;
+      state: 'inactive' | 'recording' = 'inactive';
+      private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+      private activePayload = '';
+
+      constructor(_stream: MediaStream, options?: { mimeType?: string }) {
+        this.mimeType = options?.mimeType ?? 'audio/webm';
+      }
+
+      addEventListener(type: string, listener: (event: unknown) => void) {
+        let bucket = this.listeners.get(type);
+        if (!bucket) {
+          bucket = new Set();
+          this.listeners.set(type, bucket);
+        }
+        bucket.add(listener);
+      }
+
+      removeEventListener(type: string, listener: (event: unknown) => void) {
+        this.listeners.get(type)?.delete(listener);
+      }
+
+      start() {
+        this.state = 'recording';
+        this.activePayload = queue[Math.min(payloadIndex, queue.length - 1)] ?? 'transcript:word';
+        payloadIndex += 1;
+      }
+
+      stop() {
+        if (this.state === 'inactive') {
+          return;
+        }
+        this.state = 'inactive';
+        const data = new Blob([this.activePayload], { type: this.mimeType });
+        for (const listener of Array.from(this.listeners.get('dataavailable') ?? [])) {
+          listener({ data });
+        }
+        for (const listener of Array.from(this.listeners.get('stop') ?? [])) {
+          listener({});
+        }
+      }
+    }
+
+    class FakeAudioContext {
+      state: 'running' | 'closed' = 'running';
+
+      resume() {
+        return Promise.resolve();
+      }
+
+      createMediaStreamSource() {
+        return { connect() {} };
+      }
+
+      createAnalyser() {
+        return {
+          fftSize: 2048,
+          getFloatTimeDomainData(buffer: Float32Array) {
+            buffer.fill(0.25);
+          },
+        };
+      }
+
+      close() {
+        this.state = 'closed';
+        return Promise.resolve();
+      }
+    }
+
+    Object.defineProperty(window, 'MediaRecorder', {
+      value: FakeMediaRecorder,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(window, 'AudioContext', {
+      value: FakeAudioContext,
+      configurable: true,
+      writable: true,
+    });
+  }, payloads);
+}
+
+async function readFakeMicStats(page: Page): Promise<FakeMicStats> {
+  return page.evaluate(() => {
+    const stats = (window as FakeMicWindow).__vextoFakeMicStats;
+    if (!stats) {
+      throw new Error('Fake browser microphone is not installed.');
+    }
+    return { ...stats };
+  });
+}
+
+async function setPageVisibility(page: Page, state: 'hidden' | 'visible'): Promise<void> {
+  await page.evaluate((next) => {
+    Object.defineProperty(document, 'visibilityState', {
+      value: next,
+      configurable: true,
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
 }
 
 test('a member spells a word right and one wrong, and goes back to Vocabulary', async ({
@@ -234,4 +408,156 @@ test('a member speaks exact, homophone, invalid, wrong and archiving words, then
     .click();
   await expect(page.getByText('1 word', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'perspective', exact: true })).toBeVisible();
+});
+
+test('Speak pre-warms and reuses one microphone stream across recordings and questions, releasing on hide and close', async ({
+  page: signInPage,
+}, testInfo) => {
+  const page = await memberWithCards(signInPage, 'review-speak-mic-lifecycle', testInfo, [
+    { ...RESILIENT, progress: { speak: due, spell: complete, translate: complete } },
+    CURRANT,
+  ]);
+  await installFakeBrowserMic(page, [
+    'transcript:ship',
+    'transcript:Resilient.',
+    'transcript:Current.',
+  ]);
+
+  await page.getByRole('button', { name: 'Speak, 2 due, 0 new' }).click();
+  await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
+  await expect(button(page, 'Hold to speak')).toBeEnabled();
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toEqual({
+      getUserMediaCalls: 1,
+      trackStopCalls: 0,
+    });
+
+  // First recording and re-recording on the same question both reuse the warm stream.
+  const firstHold = await beginSpeakHold(shown(page));
+  await page.waitForTimeout(350);
+  await endSpeakHold(firstHold);
+  await expect(shown(page).getByText(/Recorded · \d+\.\ds/)).toBeVisible();
+  await expect(button(page, 'Hold to re-record')).toBeEnabled();
+  expect(await readFakeMicStats(page)).toEqual({ getUserMediaCalls: 1, trackStopCalls: 0 });
+
+  const rerecordHold = await beginSpeakHold(shown(page));
+  await page.waitForTimeout(350);
+  await endSpeakHold(rerecordHold);
+  await submitAndSee(page, 'Correct · Next review in 4 days');
+  expect(await readFakeMicStats(page)).toEqual({ getUserMediaCalls: 1, trackStopCalls: 0 });
+
+  // Advancing to the next question and recording via Space still reuses the same warm stream.
+  await button(page, 'Next').click();
+  await expect(shown(page).getByText(CURRANT.meaningZh, { exact: true })).toBeVisible();
+  const keyboardHold = button(page, 'Hold to speak');
+  await expect(keyboardHold).toBeEnabled();
+  await keyboardHold.focus();
+  await page.keyboard.down(' ');
+  await expect(shown(page).getByText(/Recording… 0:00/)).toBeVisible();
+  await page.waitForTimeout(350);
+  await page.keyboard.up(' ');
+  await expect(shown(page).getByText(/Recorded · \d+\.\ds/)).toBeVisible();
+  expect(await readFakeMicStats(page)).toEqual({ getUserMediaCalls: 1, trackStopCalls: 0 });
+  await submitAndSee(page, 'Correct · Next review in 2 days');
+
+  // Hiding the page immediately stops the track; returning to visible re-warms; closing stops it.
+  await setPageVisibility(page, 'hidden');
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toEqual({
+      getUserMediaCalls: 1,
+      trackStopCalls: 1,
+    });
+
+  await setPageVisibility(page, 'visible');
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toEqual({
+      getUserMediaCalls: 2,
+      trackStopCalls: 1,
+    });
+
+  await close(page);
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toEqual({
+      getUserMediaCalls: 2,
+      trackStopCalls: 2,
+    });
+});
+
+test('Speak shows Starting feedback, cancels silently on drag-out, recovers on drag-back, and supports Space hold', async ({
+  page: signInPage,
+}, testInfo) => {
+  const page = await memberWithCards(signInPage, 'review-speak-ux', testInfo, [
+    { ...RESILIENT, progress: { speak: due, spell: complete, translate: complete } },
+  ]);
+
+  await page.getByRole('button', { name: 'Speak, 1 due, 0 new' }).click();
+  await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
+  await expect(button(page, 'Hold to speak')).toBeEnabled();
+
+  await installSpeakRecorder(page, [
+    { kind: 'clip', payload: 'transcript:ship', durationSeconds: 1.2, deferStart: true },
+    { kind: 'clip', payload: 'transcript:ship', durationSeconds: 1.5 },
+    { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 1.8 },
+    { kind: 'clip', payload: 'transcript:ship', durationSeconds: 2.1, deferStart: true },
+    { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 2.4 },
+  ]);
+
+  const toastViewport = page.locator('div[role="status"][aria-live="polite"]');
+
+  // 1. Deferred start: immediate `Starting…` feedback transitions cleanly into `Recording…`.
+  const deferredHold = await beginSpeakStarting(shown(page));
+  await expect(deferredHold).toHaveAttribute('aria-busy', 'true');
+  await expect(shown(page).getByRole('button', { name: 'Play the full example' })).toBeDisabled();
+  await expect(button(page, 'Submit')).toBeDisabled();
+  await resolvePendingSpeakStart(page);
+  await expect(shown(page).getByText('Recording… 0:00')).toBeVisible();
+  await endSpeakHold(deferredHold);
+  await expect(shown(page).getByText('Recorded · 1.2s')).toBeVisible();
+  await expect(button(page, 'Hold to re-record')).toBeEnabled();
+
+  // 2. Dragging outside beyond 12px and releasing cancels silently and preserves the existing clip.
+  const cancelHold = await beginSpeakHold(shown(page));
+  await dragSpeakHoldOutside(cancelHold);
+  await expect(shown(page).getByRole('button', { name: 'Release to cancel' })).toBeVisible();
+  await expect(shown(page).getByText(/Recording…/)).toHaveCount(0);
+  await expect(shown(page).getByRole('button', { name: 'Play the full example' })).toBeDisabled();
+  await expect(button(page, 'Submit')).toBeDisabled();
+  await cancelSpeakHold(cancelHold);
+  await expect(button(page, 'Hold to re-record')).toBeEnabled();
+  await expect(shown(page).getByText('Recorded · 1.2s')).toBeVisible();
+  await expect(shown(page).getByRole('alert')).toHaveCount(0);
+  await expect(toastViewport).toBeEmpty();
+
+  // 3. Dragging outside and moving back inside resumes recording and updates the clip on release.
+  const recoverHold = await beginSpeakHold(shown(page));
+  await dragSpeakHoldOutside(recoverHold);
+  await expect(shown(page).getByRole('button', { name: 'Release to cancel' })).toBeVisible();
+  await dragSpeakHoldInside(recoverHold);
+  await expect(shown(page).getByText('Recording… 0:00')).toBeVisible();
+  await endSpeakHold(recoverHold);
+  await expect(shown(page).getByText('Recorded · 1.8s')).toBeVisible();
+
+  // 4. Dragging outside during `Starting…` cancels silently with no too-short error.
+  const earlyCancelHold = await beginSpeakStarting(shown(page));
+  await dragSpeakHoldOutside(earlyCancelHold);
+  await expect(shown(page).getByRole('button', { name: 'Release to cancel' })).toBeVisible();
+  await cancelSpeakHold(earlyCancelHold);
+  await resolvePendingSpeakStart(page);
+  await expect(button(page, 'Hold to re-record')).toBeEnabled();
+  await expect(shown(page).getByText('Recorded · 1.8s')).toBeVisible();
+  await expect(shown(page).getByRole('alert')).toHaveCount(0);
+  await expect(toastViewport).toBeEmpty();
+
+  // 5. Keyboard Space hold records and saves normally.
+  const spaceHold = button(page, 'Hold to re-record');
+  await spaceHold.focus();
+  await page.keyboard.down(' ');
+  await expect(shown(page).getByText('Recording… 0:00')).toBeVisible();
+  await page.keyboard.up(' ');
+  await expect(shown(page).getByText('Recorded · 2.4s')).toBeVisible();
+  await submitAndSee(page, 'Correct · Next review in 4 days');
 });

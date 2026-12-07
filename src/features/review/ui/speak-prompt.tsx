@@ -1,17 +1,20 @@
 'use client';
 
-// The Speak question (.docs/design/screens.md, Speak, screens 73–80): the Chinese meaning in
-// large type, the part of speech, an example audio card with `Play example` and `1 / N` arrows
-// (no example text or word lookup), a hold-to-speak button (pointer and Space/Enter) with a live
-// pulsing red dot and timer while recording, a recorded clip bar with playback, and an inline
-// alert row for microphone or local precheck errors.
+// The Speak question (.docs/design/screens.md, Speak, screens 73–80 and 91–92): the Chinese
+// meaning in large type, the part of speech, an example audio card with `Play example` and `1 / N`
+// arrows (no example text or word lookup), a hold-to-speak button (pointer and Space/Enter) with
+// neutral-gray `Starting…` feedback during microphone warm-up or capture startup, live pulsing red
+// dot and timer while recording, pointer drag-out-to-cancel beyond a 12px tolerance, a recorded
+// clip bar with playback, and an inline alert row for microphone or local precheck errors.
 import {
   useCallback,
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type PointerEvent,
+  type ReactNode,
 } from 'react';
 import {
   pauseAllAudio,
@@ -31,6 +34,7 @@ import {
   enterSpeakRecording,
   failSpeakRecording,
   isLocked,
+  isSpeakBusy,
   prepareSpeakRecording,
   sessionOf,
   showExample,
@@ -38,9 +42,12 @@ import {
   useSession,
 } from './review-session.ts';
 import {
+  isSpeakMicrophoneWarming,
   MIC_ACCESS_ERROR,
   revokeClip,
   startSpeakRecording,
+  subscribeSpeakMicrophoneWarming,
+  TOO_SHORT_ERROR,
   type ActiveRecording,
   type RecordedClip,
   type RecordingOutcome,
@@ -49,9 +56,19 @@ import {
 const SWIPE_MIN_PX = 45;
 const SWIPE_RATIO = 1.3;
 const TIMER_INTERVAL_MS = 100;
+const CANCEL_TOLERANCE_PX = 12;
 
 function formatElapsed(seconds: number): string {
   return `0:${String(seconds).padStart(2, '0')}`;
+}
+
+function isWithinCancelBoundary(rect: DOMRect, clientX: number, clientY: number): boolean {
+  return (
+    clientX >= rect.left - CANCEL_TOLERANCE_PX &&
+    clientX <= rect.right + CANCEL_TOLERANCE_PX &&
+    clientY >= rect.top - CANCEL_TOLERANCE_PX &&
+    clientY <= rect.bottom + CANCEL_TOLERANCE_PX
+  );
 }
 
 function capturePointer(target: HTMLButtonElement, pointerId: number): void {
@@ -244,11 +261,36 @@ type HoldSource = 'pointer' | 'keyboard';
 
 type HoldState = {
   source: HoldSource | null;
+  pointerId: number | null;
+  pointerDownHadCoords: boolean;
+  cancelling: boolean;
   releaseRequested: boolean;
+  finishing: boolean;
+  abort: AbortController | null;
   recording: ActiveRecording | null;
   token: number;
   timer: ReturnType<typeof setInterval> | null;
 };
+
+type HoldCallbacks = {
+  setElapsedSeconds: (seconds: number) => void;
+  setCancelling: (cancelling: boolean) => void;
+};
+
+function createHoldState(): HoldState {
+  return {
+    source: null,
+    pointerId: null,
+    pointerDownHadCoords: false,
+    cancelling: false,
+    releaseRequested: false,
+    finishing: false,
+    abort: null,
+    recording: null,
+    token: 0,
+    timer: null,
+  };
+}
 
 function clearHoldTimer(state: HoldState): void {
   if (state.timer !== null) {
@@ -260,8 +302,13 @@ function clearHoldTimer(state: HoldState): void {
 function resetHold(state: HoldState): void {
   clearHoldTimer(state);
   state.source = null;
-  state.recording = null;
+  state.pointerId = null;
+  state.pointerDownHadCoords = false;
+  state.cancelling = false;
   state.releaseRequested = false;
+  state.finishing = false;
+  state.abort = null;
+  state.recording = null;
 }
 
 function isSpeakLockedNow(): boolean {
@@ -282,7 +329,7 @@ function deliverOutcome(
   state: HoldState,
   token: number,
   outcome: RecordingOutcome,
-  setElapsedSeconds: (seconds: number) => void,
+  callbacks: HoldCallbacks,
 ): void {
   if (isSpeakLockedNow() || state.token !== token) {
     discardUnadoptedClip(outcome);
@@ -290,7 +337,8 @@ function deliverOutcome(
   }
   state.token += 1;
   resetHold(state);
-  setElapsedSeconds(0);
+  callbacks.setElapsedSeconds(0);
+  callbacks.setCancelling(false);
   if (outcome.ok) {
     acceptSpeakClip(outcome.clip);
   } else {
@@ -298,31 +346,31 @@ function deliverOutcome(
   }
 }
 
-function deliverFailure(
-  state: HoldState,
-  token: number,
-  message: string,
-  setElapsedSeconds: (seconds: number) => void,
-): void {
-  if (isSpeakLockedNow() || state.token !== token) {
-    return;
-  }
-  state.token += 1;
-  resetHold(state);
-  setElapsedSeconds(0);
-  failSpeakRecording(message);
-}
-
 function finishHold(
   state: HoldState,
   active: ActiveRecording,
   token: number,
-  setElapsedSeconds: (seconds: number) => void,
+  callbacks: HoldCallbacks,
+  releasedBeforeStart: boolean,
 ): void {
   resetHold(state);
+  state.finishing = true;
   void active.stop().then(
-    (outcome) => deliverOutcome(state, token, outcome, setElapsedSeconds),
-    () => deliverFailure(state, token, MIC_ACCESS_ERROR, setElapsedSeconds),
+    (outcome) => {
+      if (releasedBeforeStart && outcome.ok) {
+        discardUnadoptedClip(outcome);
+        deliverOutcome(state, token, { ok: false, message: TOO_SHORT_ERROR }, callbacks);
+        return;
+      }
+      deliverOutcome(state, token, outcome, callbacks);
+    },
+    () =>
+      deliverOutcome(
+        state,
+        token,
+        { ok: false, message: releasedBeforeStart ? TOO_SHORT_ERROR : MIC_ACCESS_ERROR },
+        callbacks,
+      ),
   );
 }
 
@@ -330,98 +378,255 @@ function startActiveHold(
   state: HoldState,
   active: ActiveRecording,
   token: number,
-  setElapsedSeconds: (seconds: number) => void,
+  callbacks: HoldCallbacks,
 ): void {
   if (isSpeakLockedNow() || state.token !== token) {
     active.cancel();
     return;
   }
+  state.abort = null;
   if (state.releaseRequested) {
-    finishHold(state, active, token, setElapsedSeconds);
+    finishHold(state, active, token, callbacks, true);
     return;
   }
   state.recording = active;
   const startedAt = Date.now();
-  setElapsedSeconds(0);
+  callbacks.setElapsedSeconds(0);
   enterSpeakRecording();
   state.timer = setInterval(() => {
-    setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    callbacks.setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
   }, TIMER_INTERVAL_MS);
 }
 
-function useHoldRecorder(locked: boolean, speech: Speech) {
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const holdRef = useRef<HoldState>({
-    source: null,
-    releaseRequested: false,
-    recording: null,
-    token: 0,
-    timer: null,
-  });
+function cancelHoldState(state: HoldState, callbacks: HoldCallbacks): void {
+  const active = state.recording;
+  const hasActiveHold =
+    state.source !== null ||
+    active !== null ||
+    state.abort !== null ||
+    state.releaseRequested ||
+    state.finishing ||
+    isSpeakBusy(sessionOf('speak').getState());
+  if (!hasActiveHold) {
+    return;
+  }
+  state.token += 1;
+  state.abort?.abort();
+  active?.cancel();
+  resetHold(state);
+  callbacks.setElapsedSeconds(0);
+  callbacks.setCancelling(false);
+  stopSpeakRecording();
+}
 
-  const beginHold = useCallback(
-    (source: HoldSource) => {
-      const state = holdRef.current;
-      if (locked || isSpeakLockedNow() || state.source !== null) {
-        return;
-      }
-      const token = state.token + 1;
-      state.token = token;
-      state.source = source;
-      state.releaseRequested = false;
-      state.recording = null;
-      speech.stop();
-      pauseAllAudio();
-      prepareSpeakRecording();
+function beginHoldState(
+  state: HoldState,
+  source: HoldSource,
+  pointerId: number | null,
+  pointerDownHadCoords: boolean,
+  speech: Speech,
+  callbacks: HoldCallbacks,
+  cancelHold: () => void,
+): void {
+  clearHoldTimer(state);
+  state.abort?.abort();
+  const abort = new AbortController();
+  const token = state.token + 1;
+  state.token = token;
+  state.source = source;
+  state.pointerId = pointerId;
+  state.pointerDownHadCoords = pointerDownHadCoords;
+  state.cancelling = false;
+  state.releaseRequested = false;
+  state.finishing = false;
+  state.abort = abort;
+  state.recording = null;
+  callbacks.setElapsedSeconds(0);
+  callbacks.setCancelling(false);
+  speech.stop();
+  pauseAllAudio();
+  prepareSpeakRecording();
 
-      const onAutoStop = (outcome: RecordingOutcome) => {
-        deliverOutcome(state, token, outcome, setElapsedSeconds);
-      };
-
-      void startSpeakRecording(onAutoStop).then(
-        (active) => startActiveHold(state, active, token, setElapsedSeconds),
-        (error: unknown) => {
-          const message =
-            error instanceof Error && error.message ? error.message : MIC_ACCESS_ERROR;
-          deliverFailure(state, token, message, setElapsedSeconds);
-        },
-      );
-    },
-    [locked, speech],
-  );
-
-  const endHold = useCallback((source: HoldSource) => {
-    const state = holdRef.current;
-    if (state.source !== source) {
+  const onAutoStop = (outcome: RecordingOutcome) => {
+    if (state.token === token && state.cancelling) {
+      discardUnadoptedClip(outcome);
+      cancelHold();
       return;
     }
-    state.releaseRequested = true;
-    if (state.recording) {
-      finishHold(state, state.recording, state.token, setElapsedSeconds);
-    }
-  }, []);
+    deliverOutcome(state, token, outcome, callbacks);
+  };
+
+  void startSpeakRecording(onAutoStop, abort.signal).then(
+    (active) => startActiveHold(state, active, token, callbacks),
+    (error: unknown) => {
+      const message = error instanceof Error && error.message ? error.message : MIC_ACCESS_ERROR;
+      deliverOutcome(state, token, { ok: false, message }, callbacks);
+    },
+  );
+}
+
+function endHoldState(state: HoldState, source: HoldSource, callbacks: HoldCallbacks): void {
+  if (state.source !== source) {
+    return;
+  }
+  if (state.recording) {
+    state.cancelling = false;
+    callbacks.setCancelling(false);
+    finishHold(state, state.recording, state.token, callbacks, false);
+    return;
+  }
+  state.releaseRequested = true;
+  state.source = null;
+  state.pointerId = null;
+  state.pointerDownHadCoords = false;
+  state.cancelling = false;
+  callbacks.setCancelling(false);
+  stopSpeakRecording();
+}
+
+function isPointerReleaseOutside(
+  state: HoldState,
+  event: PointerEvent<HTMLButtonElement>,
+): boolean {
+  // Synthetic pointer events without coordinates leave clientX/clientY at 0 on both down and up
+  // and rely on tracked move state; real presses re-check the release point against the boundary.
+  const hasCoordinates = event.clientX !== 0 || event.clientY !== 0 || state.pointerDownHadCoords;
+  return hasCoordinates
+    ? !isWithinCancelBoundary(
+        event.currentTarget.getBoundingClientRect(),
+        event.clientX,
+        event.clientY,
+      )
+    : state.cancelling;
+}
+
+function useHoldLifecycle(
+  holdRef: { current: HoldState },
+  locked: boolean,
+  cancelHold: () => void,
+): void {
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        cancelHold();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', cancelHold);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', cancelHold);
+    };
+  }, [cancelHold]);
 
   useEffect(() => {
-    if (!locked) {
-      return;
+    if (locked) {
+      cancelHold();
     }
-    const state = holdRef.current;
-    state.token += 1;
-    state.recording?.cancel();
-    resetHold(state);
-    stopSpeakRecording();
-  }, [locked]);
+  }, [cancelHold, locked]);
 
   useEffect(() => {
     const state = holdRef.current;
     return () => {
       state.token += 1;
+      state.abort?.abort();
       state.recording?.cancel();
       resetHold(state);
     };
+  }, [holdRef]);
+}
+
+function useHoldRecorder(locked: boolean, autoWarming: boolean, speech: Speech) {
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [cancelling, setCancelling] = useState(false);
+  const holdRef = useRef<HoldState>(createHoldState());
+
+  const cancelHold = useCallback(() => {
+    cancelHoldState(holdRef.current, { setElapsedSeconds, setCancelling });
   }, []);
 
-  return { elapsedSeconds, beginHold, endHold };
+  const beginHold = useCallback(
+    (source: HoldSource, pointerId: number | null, pointerDownHadCoords = false): boolean => {
+      const state = holdRef.current;
+      if (
+        locked ||
+        autoWarming ||
+        isSpeakLockedNow() ||
+        isSpeakMicrophoneWarming() ||
+        state.source !== null
+      ) {
+        return false;
+      }
+      beginHoldState(
+        state,
+        source,
+        pointerId,
+        pointerDownHadCoords,
+        speech,
+        { setElapsedSeconds, setCancelling },
+        cancelHold,
+      );
+      return true;
+    },
+    [autoWarming, cancelHold, locked, speech],
+  );
+
+  const endHold = useCallback((source: HoldSource) => {
+    endHoldState(holdRef.current, source, { setElapsedSeconds, setCancelling });
+  }, []);
+
+  const movePointerHold = useCallback((event: PointerEvent<HTMLButtonElement>) => {
+    const state = holdRef.current;
+    if (state.source !== 'pointer' || state.pointerId !== event.pointerId) {
+      return;
+    }
+    const outside = !isWithinCancelBoundary(
+      event.currentTarget.getBoundingClientRect(),
+      event.clientX,
+      event.clientY,
+    );
+    if (state.cancelling !== outside) {
+      state.cancelling = outside;
+      setCancelling(outside);
+    }
+  }, []);
+
+  const finishPointerHold = useCallback(
+    (event: PointerEvent<HTMLButtonElement>) => {
+      const state = holdRef.current;
+      if (state.source !== 'pointer' || state.pointerId !== event.pointerId) {
+        return;
+      }
+      if (isPointerReleaseOutside(state, event)) {
+        cancelHold();
+        return;
+      }
+      endHold('pointer');
+    },
+    [cancelHold, endHold],
+  );
+
+  const cancelPointerHold = useCallback(
+    (pointerId: number) => {
+      const state = holdRef.current;
+      if (state.source === 'pointer' && state.pointerId === pointerId) {
+        cancelHold();
+      }
+    },
+    [cancelHold],
+  );
+
+  useHoldLifecycle(holdRef, locked, cancelHold);
+
+  return {
+    elapsedSeconds,
+    cancelling,
+    beginHold,
+    endHold,
+    movePointerHold,
+    finishPointerHold,
+    cancelPointerHold,
+  };
 }
 
 type RecordedBarProps = {
@@ -449,26 +654,118 @@ function RecordedBar({ clip, playing, disabled, onToggle }: RecordedBarProps) {
   );
 }
 
+const startingButtonClass =
+  'border-line! bg-[color-mix(in_srgb,var(--color-muted)_10%,var(--color-surface))]! bg-none! text-muted';
 const recordingButtonClass =
   'border-danger! bg-[color-mix(in_srgb,var(--color-danger)_10%,var(--color-surface))]! bg-none! text-danger';
+const cancelButtonClass =
+  'border-dashed! border-muted! bg-[color-mix(in_srgb,var(--color-muted)_10%,var(--color-surface))]! bg-none! text-muted';
 
-export function SpeakPrompt({ question }: { question: SpeakQuestion }) {
-  const speech = useSpeech();
-  const index = useSession('speak', (session) => session.exampleIndex);
-  const recording = useSession('speak', (session) => session.recording);
-  const recorded = useSession('speak', (session) => session.recorded);
-  const localError = useSession('speak', (session) => session.speakError);
-  const locked = useSession('speak', isLocked);
+type HoldButtonPhase = 'idle' | 'starting' | 'recording' | 'cancel';
 
-  const shownIndex = Math.min(index, Math.max(0, question.exampleIds.length - 1));
-  const playback = useRecordingPlayback(recorded, locked);
-  const { elapsedSeconds, beginHold, endHold } = useHoldRecorder(locked, speech);
+type HoldButtonVisual = {
+  className: string;
+  busy: boolean;
+  content: ReactNode;
+};
+
+function holdButtonPhase(
+  starting: boolean,
+  recording: boolean,
+  autoWarming: boolean,
+  cancelling: boolean,
+): HoldButtonPhase {
+  if ((starting || recording) && cancelling) {
+    return 'cancel';
+  }
+  if (autoWarming || starting) {
+    return 'starting';
+  }
+  if (recording) {
+    return 'recording';
+  }
+  return 'idle';
+}
+
+function holdButtonVisual(
+  phase: HoldButtonPhase,
+  elapsedSeconds: number,
+  hasRecorded: boolean,
+): HoldButtonVisual {
+  if (phase === 'cancel') {
+    return {
+      className: cancelButtonClass,
+      busy: false,
+      content: (
+        <>
+          <Icon name="x" />
+          <span>Release to cancel</span>
+        </>
+      ),
+    };
+  }
+  if (phase === 'starting') {
+    return {
+      className: startingButtonClass,
+      busy: true,
+      content: (
+        <>
+          <Icon name="loader-circle" spin />
+          <span>Starting…</span>
+        </>
+      ),
+    };
+  }
+  if (phase === 'recording') {
+    return {
+      className: recordingButtonClass,
+      busy: false,
+      content: (
+        <>
+          <span className="record-dot" aria-hidden="true" />
+          <Icon name="mic" />
+          <span>Recording… {formatElapsed(elapsedSeconds)}</span>
+        </>
+      ),
+    };
+  }
+  return {
+    className: '',
+    busy: false,
+    content: (
+      <>
+        <Icon name="mic" />
+        <span>{hasRecorded ? 'Hold to re-record' : 'Hold to speak'}</span>
+      </>
+    ),
+  };
+}
+
+type SpeakHoldButtonProps = {
+  disabled: boolean;
+  starting: boolean;
+  recording: boolean;
+  autoWarming: boolean;
+  hasRecorded: boolean;
+  hold: ReturnType<typeof useHoldRecorder>;
+};
+
+function SpeakHoldButton({
+  disabled,
+  starting,
+  recording,
+  autoWarming,
+  hasRecorded,
+  hold,
+}: SpeakHoldButtonProps) {
+  const phase = holdButtonPhase(starting, recording, autoWarming, hold.cancelling);
+  const visual = holdButtonVisual(phase, hold.elapsedSeconds, hasRecorded);
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if ((event.key === ' ' || event.key === 'Enter') && !locked) {
+    if ((event.key === ' ' || event.key === 'Enter') && !disabled) {
       event.preventDefault();
       if (!event.repeat) {
-        beginHold('keyboard');
+        hold.beginHold('keyboard', null);
       }
     }
   };
@@ -476,9 +773,57 @@ export function SpeakPrompt({ question }: { question: SpeakQuestion }) {
   const onKeyUp = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === ' ' || event.key === 'Enter') {
       event.preventDefault();
-      endHold('keyboard');
+      hold.endHold('keyboard');
     }
   };
+
+  return (
+    <Button
+      disabled={disabled}
+      aria-busy={visual.busy || undefined}
+      className={`min-h-[52px] w-full touch-none text-sm select-none ${visual.className}`}
+      onContextMenu={(event) => event.preventDefault()}
+      onPointerDown={(event) => {
+        const hadCoords = event.clientX !== 0 || event.clientY !== 0;
+        if (
+          event.button === 0 &&
+          !disabled &&
+          hold.beginHold('pointer', event.pointerId, hadCoords)
+        ) {
+          capturePointer(event.currentTarget, event.pointerId);
+        }
+      }}
+      onPointerMove={hold.movePointerHold}
+      onPointerUp={hold.finishPointerHold}
+      onPointerCancel={(event) => hold.cancelPointerHold(event.pointerId)}
+      onKeyDown={onKeyDown}
+      onKeyUp={onKeyUp}
+      onBlur={() => hold.endHold('keyboard')}
+    >
+      {visual.content}
+    </Button>
+  );
+}
+
+export function SpeakPrompt({ question }: { question: SpeakQuestion }) {
+  const speech = useSpeech();
+  const index = useSession('speak', (session) => session.exampleIndex);
+  const starting = useSession('speak', (session) => session.starting);
+  const recording = useSession('speak', (session) => session.recording);
+  const recorded = useSession('speak', (session) => session.recorded);
+  const localError = useSession('speak', (session) => session.speakError);
+  const locked = useSession('speak', isLocked);
+  const warming = useSyncExternalStore(
+    subscribeSpeakMicrophoneWarming,
+    isSpeakMicrophoneWarming,
+    () => false,
+  );
+
+  const busy = starting || recording;
+  const autoWarming = warming && !locked && !busy;
+  const shownIndex = Math.min(index, Math.max(0, question.exampleIds.length - 1));
+  const playback = useRecordingPlayback(recorded, locked);
+  const hold = useHoldRecorder(locked, autoWarming, speech);
 
   return (
     <>
@@ -489,42 +834,21 @@ export function SpeakPrompt({ question }: { question: SpeakQuestion }) {
         cardId={question.cardId}
         exampleIds={question.exampleIds}
         index={shownIndex}
-        disabled={recording}
+        disabled={busy}
         onIndexChange={(next) => showExample('speak', next)}
         onBeforePlay={playback.stop}
       />
       <SpeechFailureRow speech={speech} />
       <div className="mt-[18px] grid gap-2.5">
-        <Button
-          disabled={locked}
-          className={`min-h-[52px] w-full touch-none text-sm select-none ${recording ? recordingButtonClass : ''}`}
-          onContextMenu={(event) => event.preventDefault()}
-          onPointerDown={(event) => {
-            if (event.button === 0 && !locked) {
-              capturePointer(event.currentTarget, event.pointerId);
-              beginHold('pointer');
-            }
-          }}
-          onPointerUp={() => endHold('pointer')}
-          onPointerCancel={() => endHold('pointer')}
-          onKeyDown={onKeyDown}
-          onKeyUp={onKeyUp}
-          onBlur={() => endHold('keyboard')}
-        >
-          {recording ? (
-            <>
-              <span className="record-dot" aria-hidden="true" />
-              <Icon name="mic" />
-              <span>Recording… {formatElapsed(elapsedSeconds)}</span>
-            </>
-          ) : (
-            <>
-              <Icon name="mic" />
-              <span>{recorded ? 'Hold to re-record' : 'Hold to speak'}</span>
-            </>
-          )}
-        </Button>
-        {!recording && recorded ? (
+        <SpeakHoldButton
+          disabled={locked || autoWarming}
+          starting={starting}
+          recording={recording}
+          autoWarming={autoWarming}
+          hasRecorded={recorded !== null}
+          hold={hold}
+        />
+        {!busy && recorded ? (
           <RecordedBar
             clip={recorded}
             playing={playback.playing}

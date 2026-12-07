@@ -24,7 +24,7 @@ import {
   type Wait,
 } from '../domain/schedule.ts';
 import type { Question } from './review-api.ts';
-import { askNext, sessionOf, useSession, type Outcome } from './review-session.ts';
+import { askNext, isSpeakBusy, sessionOf, useSession, type Outcome } from './review-session.ts';
 import { useAnswering, type Answering } from './review-submit.ts';
 import { SpeakPrompt } from './speak-prompt.tsx';
 import { SpellPrompt } from './spell-prompt.tsx';
@@ -86,7 +86,7 @@ function ResultRow({ mode }: { mode: ReviewableMode }) {
 function MainButton({ mode, retry }: { mode: ReviewableMode; retry: () => void }) {
   const outcome = useSession(mode, (session) => session.outcome);
   const sending = useSession(mode, (session) => session.sending);
-  const recording = useSession(mode, (session) => session.recording);
+  const busy = useSession(mode, isSpeakBusy);
   const wide = 'min-w-[90px]';
   if (outcome?.kind === 'offline') {
     return (
@@ -109,7 +109,7 @@ function MainButton({ mode, retry }: { mode: ReviewableMode; retry: () => void }
       type="submit"
       variant="primary"
       className={wide}
-      disabled={sending || recording}
+      disabled={sending || busy}
       aria-busy={sending || undefined}
     >
       Submit
@@ -193,8 +193,12 @@ function handleOutcomeEnter(
 }
 
 function handleAnswerEnter(event: KeyboardEvent, mode: ReviewableMode, answering: Answering): void {
-  const { sending, recording } = sessionOf(mode).getState();
-  if (sending || recording || isIndependentControlForAnswer(mode, event.target)) {
+  const session = sessionOf(mode).getState();
+  if (
+    session.sending ||
+    isSpeakBusy(session) ||
+    isIndependentControlForAnswer(mode, event.target)
+  ) {
     return;
   }
   event.preventDefault();

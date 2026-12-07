@@ -19,14 +19,18 @@ import {
 } from '../support/screens.ts';
 import {
   beginSpeakHold,
+  beginSpeakStarting,
+  cancelSpeakHold,
+  dragSpeakHoldOutside,
   endSpeakHold,
   holdAndReleaseSpeak,
   installSpeakRecorder,
+  resolvePendingSpeakStart,
 } from '../support/speak-recorder.ts';
 
 // Speak, Spell and Translate reviews in their confirmed states (.docs/design/screens, 43–50, 63,
-// 71–80), with the demo account's nine saved words: `resilient` is the first due word of all
-// three modes, at round 2, so its question is Round 3 and a right answer waits 4 days.
+// 71–80, 91–92), with the demo account's nine saved words: `resilient` is the first due word of
+// all three modes, at round 2, so its question is Round 3 and a right answer waits 4 days.
 
 test.describe.configure({ mode: 'default', timeout: 120_000 });
 const expect = baseExpect.configure({ timeout: 20_000 });
@@ -191,6 +195,7 @@ test('72 the server failing to save the answer', async () => {
 test('73, 74, 75 and 76 a Speak question: prompt, recording, recorded and answered right', async () => {
   await openQuestion('speak');
   await expect(shown().getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
+  await expect(button('Hold to speak')).toBeEnabled();
   await captureScreen(page, '73-review-speak');
 
   await installSpeakRecorder(page, [
@@ -267,4 +272,43 @@ test('80 a Speak answer sent offline', async () => {
   await expect(button('Retry')).toBeVisible();
   await expectShell(page, { due: 7, new: 7 });
   await captureScreen(page, '80-review-speak-offline');
+});
+
+test('91 starting a Speak recording while waiting for the microphone', async () => {
+  await openQuestion('speak');
+  await expect(button('Hold to speak')).toBeEnabled();
+  await installSpeakRecorder(page, [
+    { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 1.8, deferStart: true },
+  ]);
+  const hold = await beginSpeakStarting(shown());
+  await expect(hold).toHaveAttribute('aria-busy', 'true');
+  await expect(shown().getByRole('button', { name: 'Play the full example' })).toBeDisabled();
+  await expect(button('Submit')).toBeDisabled();
+  await captureScreen(page, '91-review-speak-starting');
+
+  await dragSpeakHoldOutside(hold);
+  await cancelSpeakHold(hold);
+  await resolvePendingSpeakStart(page);
+  await expect(button('Hold to speak')).toBeEnabled();
+});
+
+test('92 dragging outside the hold button to cancel a Speak recording', async () => {
+  await openQuestion('speak');
+  await expect(button('Hold to speak')).toBeEnabled();
+  await installSpeakRecorder(page, [
+    { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 1.8 },
+  ]);
+  const hold = await beginSpeakHold(shown());
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.setFixedTime(now + 2100);
+  await expect(shown().getByText('Recording… 0:02')).toBeVisible();
+  await dragSpeakHoldOutside(hold);
+  await expect(shown().getByRole('button', { name: 'Release to cancel' })).toBeVisible();
+  await expect(shown().getByText(/Recording…/)).toHaveCount(0);
+  await expect(shown().getByRole('button', { name: 'Play the full example' })).toBeDisabled();
+  await expect(button('Submit')).toBeDisabled();
+  await captureScreen(page, '92-review-speak-cancel');
+
+  await cancelSpeakHold(hold);
+  await expect(button('Hold to speak')).toBeEnabled();
 });

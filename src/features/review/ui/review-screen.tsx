@@ -11,7 +11,7 @@
 // An empty review asks again when the page gets the focus back; a question shown is never
 // swapped for another while the person answers it.
 import { useQuery } from '@tanstack/react-query';
-import { useLayoutEffect } from 'react';
+import { useEffect, useLayoutEffect } from 'react';
 import { offersRetry } from '../../../lib/api/client.ts';
 import { formatTimeUntil } from '../../../lib/format/time-text.ts';
 import { pauseAllAudio } from '../../../lib/ui/audio-focus.ts';
@@ -19,11 +19,13 @@ import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import { useCloseTo } from '../../../lib/ui/navigation-history.tsx';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
+import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
 import { returnToVocabulary } from '../../../lib/ui/vocabulary-return.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import { nextQuestionKey, requestNextQuestion } from './review-api.ts';
 import { ReviewQuestion } from './review-question.tsx';
 import { beginReview, leaveReview, useSession } from './review-session.ts';
+import { releaseSpeakMicrophone, warmSpeakMicrophone } from './speak-recorder.ts';
 
 const VOCABULARY_PATH = '/vocabulary';
 const LOAD_FAILED = "Couldn't load the next review.";
@@ -67,9 +69,40 @@ function NoReviews({ nextDueAt }: { nextDueAt: string | null }) {
   );
 }
 
+function useSpeakMicrophoneSession(mode: ReviewableMode): void {
+  useEffect(() => {
+    if (mode !== 'speak') {
+      return;
+    }
+    if (document.visibilityState !== 'hidden') {
+      void warmSpeakMicrophone();
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        releaseSpeakMicrophone();
+      } else if (document.visibilityState === 'visible') {
+        void warmSpeakMicrophone();
+      }
+    };
+    const onPageHide = () => {
+      releaseSpeakMicrophone();
+    };
+    const offSignOut = onSignOut(releaseSpeakMicrophone);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      offSignOut();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      releaseSpeakMicrophone();
+    };
+  }, [mode]);
+}
+
 export function ReviewScreen({ mode }: { mode: ReviewableMode }) {
   const close = useCloseTo(VOCABULARY_PATH);
   const next = useNextQuestion(mode);
+  useSpeakMicrophoneSession(mode);
 
   useLayoutEffect(() => {
     pauseAllAudio();

@@ -1,12 +1,15 @@
-// The Speak review (.docs/design/screens.md, 复习 and Speak, screens 73–80) against stand-ins for
-// the review endpoints and a deterministic recorder controller: the meaning, part of speech,
-// example audio switcher without leaking text or lemma, hold-to-speak (pointer and keyboard),
-// local precheck failures, recording playback, correct/incorrect/complete/invalid verdicts,
-// offline and 503 retries reusing operationId, conflict, deleted card, and closing back.
+// The Speak review (.docs/design/screens.md, 复习 and Speak, screens 73–80 and 91–92) against
+// stand-ins for the review endpoints and a deterministic recorder controller: the meaning, part of
+// speech, example audio switcher without leaking text or lemma, session microphone pre-warming and
+// lifecycle release, immediate Starting… feedback, hold-to-speak (pointer and keyboard), pointer
+// drag-out-to-cancel, local precheck failures, recording playback, correct/incorrect/complete/
+// invalid verdicts, offline and 503 retries reusing operationId, conflict, deleted card, and
+// closing back.
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { takeAudioFocus } from '../../../lib/ui/audio-focus.ts';
+import { runSignOutCleanups } from '../../../lib/ui/sign-out-cleanup.ts';
 import { setSpeechElementFactory, type SpeechElement } from '../../../lib/ui/speech-audio.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import { clearVocabularyReturn, peekVocabularyReturn } from '../../../lib/ui/vocabulary-return.ts';
@@ -20,6 +23,7 @@ import {
 import {
   MIC_ACCESS_ERROR,
   NO_SPEECH_ERROR,
+  releaseSpeakMicrophone,
   TOO_SHORT_ERROR,
   type ActiveRecording,
   type RecordedClip,
@@ -101,18 +105,48 @@ function installRecorder(
   };
 }
 
+function createDeferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function setDocumentVisibility(state: DocumentVisibilityState): void {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: state,
+  });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
+function restoreDocumentVisibility(): void {
+  if (Object.prototype.hasOwnProperty.call(document, 'visibilityState')) {
+    Reflect.deleteProperty(document, 'visibilityState');
+  }
+}
+
 beforeEach(() => {
   fetchMock.mockReset();
   router.replace.mockReset();
   router.back.mockReset();
   clearVocabularyReturn();
-  delete recorderGlobal.__vextoSpeakRecorder;
+  restoreDocumentVisibility();
+  releaseSpeakMicrophone();
+  recorderGlobal.__vextoSpeakRecorder = {
+    start: () => Promise.reject(new Error(MIC_ACCESS_ERROR)),
+  };
 });
 
 afterEach(() => {
-  delete recorderGlobal.__vextoSpeakRecorder;
-  act(() => dismissToast());
   cleanup();
+  releaseSpeakMicrophone();
+  delete recorderGlobal.__vextoSpeakRecorder;
+  restoreDocumentVisibility();
+  act(() => dismissToast());
 });
 
 const failingOnce = (failure: () => Response, then: () => Response) => {
@@ -140,7 +174,9 @@ async function openQuestion(...routes: Route[]) {
 }
 
 function holdButton() {
-  return screen.getByRole('button', { name: /Hold to speak|Hold to re-record|Recording…/ });
+  return screen.getByRole('button', {
+    name: /Hold to speak|Hold to re-record|Starting…|Recording…|Release to cancel/,
+  });
 }
 
 async function holdAndRelease() {
@@ -500,6 +536,51 @@ describe('the Speak review', () => {
     expect(formFieldsOf(second.body).operationId).not.toBe(formFieldsOf(first.body).operationId);
   });
 
+  it('ignores a stale 503 Retry toast while Speak is Starting…', async () => {
+    const deferredStart = createDeferred<ActiveRecording>();
+    let call = 0;
+    recorderGlobal.__vextoSpeakRecorder = {
+      start() {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.2) }),
+            cancel() {},
+          });
+        }
+        return deferredStart.promise;
+      },
+    };
+    const unavailable = () => json(503, errorBody('UNAVAILABLE', true));
+    const sent = await openQuestion(
+      speakSubmitRoute(failingOnce(unavailable, () => resultAnswer({ round: 3 }))),
+    );
+
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.2s');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText("Couldn't save your answer.")).toBeVisible();
+    expect(speakSubmits(sent)).toHaveLength(1);
+
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+    expect(button).toHaveTextContent('Starting…');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(speakSubmits(sent)).toHaveLength(1);
+
+    await act(async () => {
+      deferredStart.resolve({
+        stop: () => Promise.resolve({ ok: true, clip: makeClip(2.1) }),
+        cancel() {},
+      });
+      await deferredStart.promise;
+    });
+    expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+    fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
+    expect(await screen.findByText('Recorded · 2.1s')).toBeVisible();
+  });
+
   it('resets Play recording button when Submit is clicked during playback and server returns invalid', async () => {
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
     const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
@@ -690,5 +771,685 @@ describe('the Speak review', () => {
     expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
     const [first, second] = speakSubmits(sent);
     expect(formFieldsOf(second.body).operationId).toBe(formFieldsOf(first.body).operationId);
+  });
+
+  it('auto-warms on entering Speak (including empty state) while keeping example controls and Submit enabled', async () => {
+    const emptyWarm = createDeferred();
+    const warmEmpty = vi.fn(() => emptyWarm.promise);
+    const releaseEmpty = vi.fn();
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm: warmEmpty,
+      release: releaseEmpty,
+      start: () => Promise.reject(new Error(MIC_ACCESS_ERROR)),
+    };
+
+    await openSpeak(nextRoute(() => noQuestionAnswer(null)));
+    expect(await screen.findByText('No reviews due.')).toBeVisible();
+    expect(warmEmpty).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    expect(releaseEmpty).toHaveBeenCalledTimes(1);
+
+    const pendingWarm = createDeferred();
+    const warm = vi.fn(() => pendingWarm.promise);
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm,
+      release: vi.fn(),
+      start: () => Promise.reject(new Error(MIC_ACCESS_ERROR)),
+    };
+
+    await openQuestion();
+
+    expect(warm).toHaveBeenCalledTimes(1);
+    const button = screen.getByRole('button', { name: 'Starting…' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('aria-busy', 'true');
+    expect(button.querySelector('[data-icon="loader-circle"]')).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Play the full example' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Next example' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled();
+
+    await act(async () => {
+      pendingWarm.resolve();
+      await pendingWarm.promise;
+    });
+
+    const ready = await screen.findByRole('button', { name: 'Hold to speak' });
+    expect(ready).toBeEnabled();
+    expect(ready).not.toHaveAttribute('aria-busy');
+  });
+
+  it('silently ignores auto-warm failures without showing an inline alert', async () => {
+    const failedWarm = createDeferred();
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm: () => failedWarm.promise,
+      release: vi.fn(),
+      start: () => Promise.reject(new Error(MIC_ACCESS_ERROR)),
+    };
+
+    await openQuestion();
+    expect(screen.getByRole('button', { name: 'Starting…' })).toBeDisabled();
+
+    await act(async () => {
+      failedWarm.reject(new Error('Permission denied'));
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByRole('button', { name: 'Hold to speak' })).toBeEnabled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('does not flash Starting… on a locked question when foreground return re-warms the microphone', async () => {
+    const warmCalls: ReturnType<typeof createDeferred<void>>[] = [];
+    const warm = vi.fn(() => {
+      const next = createDeferred();
+      warmCalls.push(next);
+      return next.promise;
+    });
+    const release = vi.fn();
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm,
+      release,
+      start: () =>
+        Promise.resolve({
+          stop: () => Promise.resolve({ ok: true, clip: makeClip(1.8) }),
+          cancel() {},
+        }),
+    };
+
+    await openQuestion(speakSubmitRoute(() => resultAnswer({ round: 3 })));
+    await act(async () => {
+      warmCalls[0].resolve();
+      await warmCalls[0].promise;
+    });
+    await screen.findByRole('button', { name: 'Hold to speak' });
+
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.8s');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+
+    act(() => setDocumentVisibility('hidden'));
+    expect(release).toHaveBeenCalledTimes(1);
+
+    act(() => setDocumentVisibility('visible'));
+    expect(warm).toHaveBeenCalledTimes(2);
+    const lockedButton = screen.getByRole('button', { name: 'Hold to re-record' });
+    expect(lockedButton).toBeDisabled();
+    expect(lockedButton).not.toHaveAttribute('aria-busy');
+    expect(screen.queryByRole('button', { name: 'Starting…' })).toBeNull();
+  });
+
+  it('releases on leave, visibility hidden and pagehide, re-warms on visible, and reuses the session stream across Next', async () => {
+    const warm = vi.fn(() => Promise.resolve());
+    const release = vi.fn();
+    const cancelSpy = vi.fn();
+    let clipSeq = 0;
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm,
+      release,
+      start: () => {
+        clipSeq += 1;
+        const duration = clipSeq === 1 ? 1.5 : 2.1;
+        return Promise.resolve({
+          stop: () => Promise.resolve({ ok: true, clip: makeClip(duration) }),
+          cancel: cancelSpy,
+        });
+      },
+    };
+
+    const sent = standIn(
+      fetchMock,
+      nextRoute(
+        () => questionAnswer(speakQuestion({ cardId: 'card-1' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-2', meaningZh: '第二题释义' })),
+      ),
+      speakSubmitRoute(() => resultAnswer({ round: 3 })),
+    );
+    renderWithCache(leaveableReviewPage('speak'));
+    await screen.findByText(MEANING);
+    await screen.findByRole('button', { name: 'Hold to speak' });
+    expect(warm).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(0);
+
+    // Record once, then start a second hold and hide the tab: cancels silently and preserves clip.
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.5s');
+
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+    await screen.findByText('Recording… 0:00');
+    act(() => setDocumentVisibility('hidden'));
+
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Recorded · 1.5s')).toBeVisible();
+
+    // Foreground return re-warms while RecordedBar and Submit stay enabled.
+    const rewarm = createDeferred();
+    warm.mockImplementationOnce(() => rewarm.promise);
+    act(() => setDocumentVisibility('visible'));
+    expect(warm).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: 'Starting…' })).toBeDisabled();
+    expect(screen.getByText('Recorded · 1.5s')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Play your recording' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled();
+
+    await act(async () => {
+      rewarm.resolve();
+      await rewarm.promise;
+    });
+    await screen.findByRole('button', { name: 'Hold to re-record' });
+
+    // pagehide while recording also releases and silently cancels.
+    fireEvent.pointerDown(holdButton(), { button: 0, pointerId: 2 });
+    await screen.findByText('Recording… 0:00');
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(cancelSpy).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Recorded · 1.5s')).toBeVisible();
+
+    // Submit and advance Next -> must NOT release or re-warm across questions.
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('第二题释义')).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(2);
+    expect(warm).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledTimes(2);
+
+    // Leaving Speak releases the microphone immediately.
+    fireEvent.click(screen.getByRole('button', { name: 'Leave review' }));
+    await screen.findByText('Other page');
+    expect(release).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not touch the Speak microphone in Spell or Translate modes', async () => {
+    const warm = vi.fn(() => Promise.resolve());
+    const release = vi.fn();
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm,
+      release,
+      start: () => Promise.reject(new Error(MIC_ACCESS_ERROR)),
+    };
+
+    standIn(
+      fetchMock,
+      nextRoute(() => noQuestionAnswer(null)),
+    );
+    renderWithCache(reviewPage('spell'));
+    expect(await screen.findByText('No reviews due.')).toBeVisible();
+    act(() => setDocumentVisibility('hidden'));
+    act(() => setDocumentVisibility('visible'));
+    cleanup();
+
+    expect(warm).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('shows immediate Starting… feedback on active hold when start() is deferred, blocks controls and Enter, then transitions to Recording…', async () => {
+    const deferredStart = createDeferred<ActiveRecording>();
+    let call = 0;
+    recorderGlobal.__vextoSpeakRecorder = {
+      start() {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.2) }),
+            cancel() {},
+          });
+        }
+        return deferredStart.promise;
+      },
+    };
+    const sent = await openQuestion(speakSubmitRoute(() => resultAnswer({ round: 3 })));
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.2s');
+
+    const holder = { pause: vi.fn() };
+    takeAudioFocus(holder);
+
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+
+    expect(holder.pause).toHaveBeenCalledOnce();
+    expect(button).toHaveTextContent('Starting…');
+    expect(button).toBeEnabled();
+    expect(button).toHaveAttribute('aria-busy', 'true');
+    expect(button.querySelector('[data-icon="loader-circle"]')).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Play the full example' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Previous example' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Next example' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled();
+    expect(screen.queryByText('Recorded · 1.2s')).toBeNull();
+
+    // Global Enter while starting must not submit the prior clip.
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    expect(speakSubmits(sent)).toHaveLength(0);
+
+    await act(async () => {
+      deferredStart.resolve({
+        stop: () => Promise.resolve({ ok: true, clip: makeClip(2.4) }),
+        cancel() {},
+      });
+      await deferredStart.promise;
+    });
+
+    expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+    expect(button.querySelector('.record-dot')).not.toBeNull();
+    expect(button).not.toHaveAttribute('aria-busy');
+
+    fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
+    expect(await screen.findByText('Recorded · 2.4s')).toBeVisible();
+  });
+
+  it('clears Starting… immediately and reports too-short error on early inside release (pointer and Space)', async () => {
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL');
+    const pendingPointer = createDeferred<ActiveRecording>();
+    const pendingKey = createDeferred<ActiveRecording>();
+    let call = 0;
+    recorderGlobal.__vextoSpeakRecorder = {
+      start() {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.2) }),
+            cancel() {},
+          });
+        }
+        return call === 2 ? pendingPointer.promise : pendingKey.promise;
+      },
+    };
+    await openQuestion();
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.2s');
+
+    // Early pointer release inside while still Starting…
+    const button = holdButton();
+    const rect = button.getBoundingClientRect();
+    const center = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1, ...center });
+    expect(button).toHaveTextContent('Starting…');
+
+    fireEvent.pointerUp(button, { button: 0, pointerId: 1, ...center });
+    expect(button).toHaveTextContent('Hold to re-record');
+    expect(screen.getByText('Recorded · 1.2s')).toBeVisible();
+
+    const unexpectedClip = makeClip(1.9);
+    await act(async () => {
+      pendingPointer.resolve({
+        stop: () => Promise.resolve({ ok: true, clip: unexpectedClip }),
+        cancel() {},
+      });
+      await pendingPointer.promise;
+    });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(TOO_SHORT_ERROR);
+    expect(revokeSpy).toHaveBeenCalledWith(unexpectedClip.objectUrl);
+    expect(screen.getByText('Recorded · 1.2s')).toBeVisible();
+
+    // Early keyboard Space release while still Starting…
+    fireEvent.keyDown(button, { key: ' ' });
+    expect(button).toHaveTextContent('Starting…');
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    fireEvent.keyUp(button, { key: ' ' });
+    expect(button).toHaveTextContent('Hold to re-record');
+
+    await act(async () => {
+      pendingKey.resolve({
+        stop: () => Promise.resolve({ ok: false, message: TOO_SHORT_ERROR }),
+        cancel() {},
+      });
+      await pendingKey.promise;
+    });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(TOO_SHORT_ERROR);
+    expect(screen.getByText('Recorded · 1.2s')).toBeVisible();
+  });
+
+  it('handles pointer drag-out 12px tolerance, move-back recovery, silent cancel, pointercancel, auto-stop while cancelling, and secondary pointer isolation', async () => {
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL');
+    const release = vi.fn();
+    const cancelSpy = vi.fn();
+    const stopSpy = vi.fn(() => Promise.resolve({ ok: true as const, clip: makeClip(2.3) }));
+    let lastAutoStop: ((outcome: RecordingOutcome) => void) | null = null;
+    let deferredStart: ReturnType<typeof createDeferred<ActiveRecording>> | null = null;
+    let call = 0;
+
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm: () => Promise.resolve(),
+      release,
+      start(onAutoStop) {
+        lastAutoStop = onAutoStop;
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.2) }),
+            cancel() {},
+          });
+        }
+        if (deferredStart) {
+          const pending = deferredStart;
+          deferredStart = null;
+          return pending.promise;
+        }
+        return Promise.resolve({ stop: stopSpy, cancel: cancelSpy });
+      },
+    };
+
+    await openQuestion();
+    await screen.findByRole('button', { name: 'Hold to speak' });
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.2s');
+
+    const button = holdButton();
+    const rect = button.getBoundingClientRect();
+    const center = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+    const withinBoundary = { clientX: rect.left - 12, clientY: rect.top - 12 };
+    const outsideBoundary = { clientX: center.clientX, clientY: rect.top - 13 };
+
+    // 1. Recording: 12px inside stays Recording…; >12px switches to Release to cancel;
+    // secondary pointerId is ignored; moving back inside recovers and saves.
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1, ...center });
+    await screen.findByText('Recording… 0:00');
+
+    fireEvent.pointerMove(button, { pointerId: 1, ...withinBoundary });
+    expect(button).toHaveTextContent('Recording… 0:00');
+
+    // Secondary pointer events must not affect active hold.
+    fireEvent.pointerDown(button, { button: 0, pointerId: 2, ...center });
+    fireEvent.pointerMove(button, { pointerId: 2, ...outsideBoundary });
+    fireEvent.pointerUp(button, { button: 0, pointerId: 2, ...outsideBoundary });
+    fireEvent.pointerCancel(button, { pointerId: 2 });
+    expect(button).toHaveTextContent('Recording… 0:00');
+
+    fireEvent.pointerMove(button, { pointerId: 1, ...outsideBoundary });
+    expect(button).toHaveTextContent('Release to cancel');
+    expect(button.className).toContain('border-dashed!');
+    expect(button.querySelector('[data-icon="x"]')).not.toBeNull();
+    expect(button.textContent).not.toContain('0:00');
+    expect(button).not.toHaveAttribute('aria-busy');
+
+    fireEvent.pointerMove(button, { pointerId: 1, ...withinBoundary });
+    expect(button).toHaveTextContent('Recording… 0:00');
+    expect(button.querySelector('.record-dot')).not.toBeNull();
+
+    fireEvent.pointerUp(button, { button: 0, pointerId: 1, ...center });
+    expect(await screen.findByText('Recorded · 2.3s')).toBeVisible();
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Release outside during Recording… silently cancels and preserves prior clip & warm mic.
+    fireEvent.pointerDown(button, { button: 0, pointerId: 3, ...center });
+    await screen.findByText('Recording… 0:00');
+    fireEvent.pointerMove(button, { pointerId: 3, ...outsideBoundary });
+    expect(button).toHaveTextContent('Release to cancel');
+    fireEvent.pointerUp(button, { button: 0, pointerId: 3, ...outsideBoundary });
+
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(button).toHaveTextContent('Hold to re-record');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Recorded · 2.3s')).toBeVisible();
+    expect(release).not.toHaveBeenCalled();
+
+    // 3. pointercancel during Recording… silently cancels.
+    fireEvent.pointerDown(button, { button: 0, pointerId: 4, ...center });
+    await screen.findByText('Recording… 0:00');
+    fireEvent.pointerCancel(button, { pointerId: 4 });
+    expect(cancelSpy).toHaveBeenCalledTimes(2);
+    expect(button).toHaveTextContent('Hold to re-record');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Recorded · 2.3s')).toBeVisible();
+
+    // 4. 10s auto-stop while pointer is outside discards the clip silently.
+    fireEvent.pointerDown(button, { button: 0, pointerId: 5, ...center });
+    await screen.findByText('Recording… 0:00');
+    fireEvent.pointerMove(button, { pointerId: 5, ...outsideBoundary });
+    expect(button).toHaveTextContent('Release to cancel');
+
+    const discardedAutoClip = makeClip(10);
+    act(() => {
+      lastAutoStop?.({ ok: true, clip: discardedAutoClip });
+    });
+    expect(revokeSpy).toHaveBeenCalledWith(discardedAutoClip.objectUrl);
+    expect(button).toHaveTextContent('Hold to re-record');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Recorded · 2.3s')).toBeVisible();
+
+    // 5. Drag outside during Starting… -> Release to cancel -> move back -> drag outside & release.
+    const startingDeferred = createDeferred<ActiveRecording>();
+    deferredStart = startingDeferred;
+    fireEvent.pointerDown(button, { button: 0, pointerId: 6, ...center });
+    expect(button).toHaveTextContent('Starting…');
+    expect(button).toHaveAttribute('aria-busy', 'true');
+
+    fireEvent.pointerMove(button, { pointerId: 6, ...withinBoundary });
+    expect(button).toHaveTextContent('Starting…');
+
+    fireEvent.pointerMove(button, { pointerId: 6, ...outsideBoundary });
+    expect(button).toHaveTextContent('Release to cancel');
+    expect(button).not.toHaveAttribute('aria-busy');
+
+    fireEvent.pointerMove(button, { pointerId: 6, ...withinBoundary });
+    expect(button).toHaveTextContent('Starting…');
+    expect(button).toHaveAttribute('aria-busy', 'true');
+
+    fireEvent.pointerMove(button, { pointerId: 6, ...outsideBoundary });
+    fireEvent.pointerUp(button, { button: 0, pointerId: 6, ...outsideBoundary });
+    expect(button).toHaveTextContent('Hold to re-record');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Recorded · 2.3s')).toBeVisible();
+
+    const lateCancel = vi.fn();
+    await act(async () => {
+      startingDeferred.resolve({ stop: stopSpy, cancel: lateCancel });
+      await startingDeferred.promise;
+    });
+    expect(lateCancel).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // 6. pointercancel during Starting… silently cancels.
+    const cancelDuringStart = createDeferred<ActiveRecording>();
+    deferredStart = cancelDuringStart;
+    fireEvent.pointerDown(button, { button: 0, pointerId: 7, ...center });
+    expect(button).toHaveTextContent('Starting…');
+    fireEvent.pointerCancel(button, { pointerId: 7 });
+    expect(button).toHaveTextContent('Hold to re-record');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Recorded · 2.3s')).toBeVisible();
+
+    const lateCancel2 = vi.fn();
+    await act(async () => {
+      cancelDuringStart.resolve({ stop: stopSpy, cancel: lateCancel2 });
+      await cancelDuringStart.promise;
+    });
+    expect(lateCancel2).toHaveBeenCalledTimes(1);
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('ignores pointer drag-out during keyboard Space and Enter hold with a pre-warmed mic', async () => {
+    const warm = vi.fn(() => Promise.resolve());
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm,
+      release: vi.fn(),
+      start: () =>
+        Promise.resolve({
+          stop: () => Promise.resolve({ ok: true, clip: makeClip(1.7) }),
+          cancel() {},
+        }),
+    };
+    await openQuestion();
+    await screen.findByRole('button', { name: 'Hold to speak' });
+    expect(warm).toHaveBeenCalledTimes(1);
+
+    const button = holdButton();
+    const rect = button.getBoundingClientRect();
+    const outside = { clientX: rect.left + rect.width / 2, clientY: rect.top - 50 };
+
+    fireEvent.keyDown(button, { key: ' ' });
+    expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+    fireEvent.pointerMove(button, { pointerId: 1, ...outside });
+    fireEvent.pointerCancel(button, { pointerId: 1 });
+    expect(button).toHaveTextContent('Recording… 0:00');
+    fireEvent.keyUp(button, { key: ' ' });
+    expect(await screen.findByText('Recorded · 1.7s')).toBeVisible();
+
+    fireEvent.keyDown(button, { key: 'Enter' });
+    expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+    fireEvent.pointerMove(button, { pointerId: 1, ...outside });
+    expect(button).toHaveTextContent('Recording… 0:00');
+    fireEvent.keyUp(button, { key: 'Enter' });
+    expect(await screen.findByText('Recorded · 1.7s')).toBeVisible();
+  });
+
+  it('suppresses late errors when the page hides while active.stop() is settling and reports too-short when early-release stop rejects', async () => {
+    const pendingStop = createDeferred<RecordingOutcome>();
+    const pendingEarlyStart = createDeferred<ActiveRecording>();
+    const pendingEarlyHiddenStart = createDeferred<ActiveRecording>();
+    const pendingEarlyHiddenStop = createDeferred<RecordingOutcome>();
+    let call = 0;
+
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm: () => Promise.resolve(),
+      release: vi.fn(),
+      start() {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve({
+            stop: () => pendingStop.promise,
+            cancel() {},
+          });
+        }
+        return call === 2 ? pendingEarlyStart.promise : pendingEarlyHiddenStart.promise;
+      },
+    };
+
+    await openQuestion();
+    await screen.findByRole('button', { name: 'Hold to speak' });
+
+    // 1. Normal release followed by hiding the page while active.stop() is still pending.
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+    await screen.findByText('Recording… 0:00');
+    fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
+
+    act(() => setDocumentVisibility('hidden'));
+    await act(async () => {
+      pendingStop.resolve({ ok: false, message: TOO_SHORT_ERROR });
+      await pendingStop.promise;
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // Return to foreground and verify early-release active.stop() rejection reports TOO_SHORT_ERROR.
+    act(() => setDocumentVisibility('visible'));
+    await screen.findByRole('button', { name: 'Hold to speak' });
+
+    fireEvent.pointerDown(button, { button: 0, pointerId: 2 });
+    expect(button).toHaveTextContent('Starting…');
+    fireEvent.pointerUp(button, { button: 0, pointerId: 2 });
+    expect(button).toHaveTextContent('Hold to speak');
+
+    await act(async () => {
+      pendingEarlyStart.resolve({
+        stop: () => Promise.reject(new Error('stop failed')),
+        cancel() {},
+      });
+      await pendingEarlyStart.promise;
+      await Promise.resolve();
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent(TOO_SHORT_ERROR);
+
+    // 2. Early release in Starting…, then hiding while active.stop() settles suppresses late error.
+    fireEvent.pointerDown(button, { button: 0, pointerId: 3 });
+    expect(button).toHaveTextContent('Starting…');
+    fireEvent.pointerUp(button, { button: 0, pointerId: 3 });
+
+    await act(async () => {
+      pendingEarlyHiddenStart.resolve({
+        stop: () => pendingEarlyHiddenStop.promise,
+        cancel() {},
+      });
+      await pendingEarlyHiddenStart.promise;
+    });
+    act(() => setDocumentVisibility('hidden'));
+
+    await act(async () => {
+      pendingEarlyHiddenStop.resolve({ ok: false, message: TOO_SHORT_ERROR });
+      await pendingEarlyHiddenStop.promise;
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('cancels silently on pointerup at (0, 0) after pointerdown at button center without intermediate pointermove', async () => {
+    const cancelSpy = vi.fn();
+    const stopSpy = vi.fn(() => Promise.resolve({ ok: true as const, clip: makeClip(2.0) }));
+    let call = 0;
+
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm: () => Promise.resolve(),
+      release: vi.fn(),
+      start() {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.4) }),
+            cancel() {},
+          });
+        }
+        return Promise.resolve({ stop: stopSpy, cancel: cancelSpy });
+      },
+    };
+
+    await openQuestion();
+    await screen.findByRole('button', { name: 'Hold to speak' });
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.4s');
+
+    const button = holdButton();
+    const rect = button.getBoundingClientRect();
+    const center = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1, ...center });
+    await screen.findByText('Recording… 0:00');
+    fireEvent.pointerUp(button, { button: 0, pointerId: 1, clientX: 0, clientY: 0 });
+
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(stopSpy).not.toHaveBeenCalled();
+    expect(button).toHaveTextContent('Hold to re-record');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Recorded · 1.4s')).toBeVisible();
+  });
+
+  it('releases the Speak microphone immediately on sign-out and unregisters on leave', async () => {
+    const warm = vi.fn(() => Promise.resolve());
+    const release = vi.fn();
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm,
+      release,
+      start: () => Promise.reject(new Error(MIC_ACCESS_ERROR)),
+    };
+
+    standIn(
+      fetchMock,
+      nextRoute(() => questionAnswer(speakQuestion())),
+    );
+    renderWithCache(leaveableReviewPage('speak'));
+    await screen.findByText(MEANING);
+    expect(warm).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(0);
+
+    act(() => runSignOutCleanups());
+    expect(release).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Leave review' }));
+    await screen.findByText('Other page');
+    expect(release).toHaveBeenCalledTimes(2);
+
+    act(() => runSignOutCleanups());
+    expect(release).toHaveBeenCalledTimes(2);
   });
 });
