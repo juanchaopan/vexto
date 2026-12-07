@@ -6,12 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   activateSpeakMicrophoneSession,
   hasWarmSpeakMicrophone,
-  isSpeakMicrophoneWarming,
   MIC_ACCESS_ERROR,
   NO_SPEECH_ERROR,
   releaseSpeakMicrophone,
   startSpeakRecording,
-  subscribeSpeakMicrophoneWarming,
   suspendSpeakMicrophoneForPlayback,
   TOO_SHORT_ERROR,
   warmSpeakMicrophone,
@@ -339,7 +337,7 @@ describe('startSpeakRecording (browser capture)', () => {
 });
 
 describe('Speak microphone pre-warming and session reuse', () => {
-  it('acquires once on warmSpeakMicrophone, notifies warming subscribers, and reuses the stream across stop and cancel', async () => {
+  it('acquires once on warmSpeakMicrophone, deduplicates concurrent calls, and reuses the stream across stop and cancel', async () => {
     let resolveStream!: (stream: MediaStream) => void;
     const env = installBrowserEnvironment({
       audioContextState: 'running',
@@ -350,17 +348,9 @@ describe('Speak microphone pre-warming and session reuse', () => {
         }),
     });
 
-    const warmingStates: boolean[] = [];
-    const unsubscribe = subscribeSpeakMicrophoneWarming(() => {
-      warmingStates.push(isSpeakMicrophoneWarming());
-    });
-
-    expect(isSpeakMicrophoneWarming()).toBe(false);
     expect(hasWarmSpeakMicrophone()).toBe(false);
 
     const warmPromise = warmSpeakMicrophone();
-    expect(isSpeakMicrophoneWarming()).toBe(true);
-    expect(warmingStates).toEqual([true]);
     expect(env.getUserMedia).toHaveBeenCalledOnce();
 
     // Concurrent warm calls reuse the in-flight promise without duplicate getUserMedia calls.
@@ -370,14 +360,11 @@ describe('Speak microphone pre-warming and session reuse', () => {
     resolveStream(env.stream);
     await warmPromise;
 
-    expect(isSpeakMicrophoneWarming()).toBe(false);
     expect(hasWarmSpeakMicrophone()).toBe(true);
-    expect(warmingStates).toEqual([true, false]);
 
-    // Calling warmSpeakMicrophone again while already live is a no-op with no warming flash.
+    // Calling warmSpeakMicrophone again while already live is a no-op.
     await warmSpeakMicrophone();
     expect(env.getUserMedia).toHaveBeenCalledOnce();
-    expect(warmingStates).toEqual([true, false]);
 
     // First recording reuses the warmed stream and opens/closes a fresh AudioContext.
     const first = await startSpeakRecording(vi.fn());
@@ -412,7 +399,6 @@ describe('Speak microphone pre-warming and session reuse', () => {
     releaseSpeakMicrophone();
     expect(env.track.stop).toHaveBeenCalledOnce();
     expect(hasWarmSpeakMicrophone()).toBe(false);
-    unsubscribe();
   });
 
   it('swallows warm rejection silently and retries on startSpeakRecording (failing if still denied, caching if later granted)', async () => {
@@ -430,15 +416,8 @@ describe('Speak microphone pre-warming and session reuse', () => {
       },
     });
 
-    const warmingStates: boolean[] = [];
-    const unsubscribe = subscribeSpeakMicrophoneWarming(() => {
-      warmingStates.push(isSpeakMicrophoneWarming());
-    });
-
     await expect(warmSpeakMicrophone()).resolves.toBeUndefined();
-    expect(isSpeakMicrophoneWarming()).toBe(false);
     expect(hasWarmSpeakMicrophone()).toBe(false);
-    expect(warmingStates).toEqual([true, false]);
 
     // Still denied when the user actively holds the button.
     await expect(startSpeakRecording(vi.fn())).rejects.toThrow(MIC_ACCESS_ERROR);
@@ -462,7 +441,6 @@ describe('Speak microphone pre-warming and session reuse', () => {
 
     releaseSpeakMicrophone();
     expect(recovered.track.stop).toHaveBeenCalledOnce();
-    unsubscribe();
   });
 
   it('immediately stops tracks when a pending warmSpeakMicrophone resolves after releaseSpeakMicrophone', async () => {
@@ -475,10 +453,8 @@ describe('Speak microphone pre-warming and session reuse', () => {
     });
 
     const warmPromise = warmSpeakMicrophone();
-    expect(isSpeakMicrophoneWarming()).toBe(true);
 
     releaseSpeakMicrophone();
-    expect(isSpeakMicrophoneWarming()).toBe(false);
     expect(hasWarmSpeakMicrophone()).toBe(false);
 
     resolveStream(env.stream);
@@ -486,7 +462,6 @@ describe('Speak microphone pre-warming and session reuse', () => {
 
     expect(env.track.stop).toHaveBeenCalledOnce();
     expect(hasWarmSpeakMicrophone()).toBe(false);
-    expect(isSpeakMicrophoneWarming()).toBe(false);
   });
 
   it('immediately stops tracks and closes AudioContext when a pending startSpeakRecording resolves after releaseSpeakMicrophone', async () => {
@@ -622,7 +597,6 @@ describe('Speak microphone pre-warming and session reuse', () => {
 
     const active = await startPromise;
     expect(env.getUserMedia).toHaveBeenCalledTimes(2);
-    expect(isSpeakMicrophoneWarming()).toBe(false);
     expect(hasWarmSpeakMicrophone()).toBe(true);
 
     active.cancel();
@@ -769,31 +743,19 @@ describe('Speak microphone pre-warming and session reuse', () => {
     vi.stubGlobal('navigator', {});
     vi.stubGlobal('MediaRecorder', undefined);
 
-    const listener = vi.fn();
-    const unsubscribe = subscribeSpeakMicrophoneWarming(listener);
-
     await expect(warmSpeakMicrophone()).resolves.toBeUndefined();
-    expect(isSpeakMicrophoneWarming()).toBe(false);
     expect(hasWarmSpeakMicrophone()).toBe(false);
-    expect(listener).not.toHaveBeenCalled();
-
-    unsubscribe();
   });
 
   it('supports test controllers without warm/release hooks and with optional warm/release hooks', async () => {
-    const listener = vi.fn();
-    const unsubscribe = subscribeSpeakMicrophoneWarming(listener);
-
-    // Controller without warm/release resolves immediately without toggling warming state.
+    // Controller without warm/release resolves immediately.
     (globalThis as SpeakRecorderWindow).__vextoSpeakRecorder = {
       start: vi.fn(),
     };
     await expect(warmSpeakMicrophone()).resolves.toBeUndefined();
-    expect(isSpeakMicrophoneWarming()).toBe(false);
-    expect(listener).not.toHaveBeenCalled();
     releaseSpeakMicrophone();
 
-    // Controller with warm/release toggles warming state, swallows rejections, and invokes release.
+    // Controller with warm/release deduplicates in-flight warm, swallows rejections, and invokes release.
     let resolveWarm!: () => void;
     const warm = vi
       .fn<() => Promise<void>>()
@@ -812,27 +774,17 @@ describe('Speak microphone pre-warming and session reuse', () => {
       start: vi.fn(),
     };
 
-    const states: boolean[] = [];
-    const unsubscribeStates = subscribeSpeakMicrophoneWarming(() => {
-      states.push(isSpeakMicrophoneWarming());
-    });
-
     const firstWarm = warmSpeakMicrophone();
-    expect(isSpeakMicrophoneWarming()).toBe(true);
     expect(warm).toHaveBeenCalledTimes(1);
     expect(warmSpeakMicrophone()).toBe(firstWarm);
 
     resolveWarm();
     await firstWarm;
-    expect(isSpeakMicrophoneWarming()).toBe(false);
-    expect(states).toEqual([true, false]);
 
-    // Rejected controller.warm() is silently swallowed and clears warming.
+    // Rejected controller.warm() is silently swallowed.
     await expect(warmSpeakMicrophone()).resolves.toBeUndefined();
-    expect(isSpeakMicrophoneWarming()).toBe(false);
-    expect(states).toEqual([true, false, true, false]);
 
-    // Releasing during an in-flight controller.warm() clears warming immediately and calls release().
+    // Releasing during an in-flight controller.warm() invalidates the pending warm and calls release().
     let resolveLateWarm!: () => void;
     warm.mockImplementationOnce(
       () =>
@@ -841,17 +793,11 @@ describe('Speak microphone pre-warming and session reuse', () => {
         }),
     );
     const lateWarm = warmSpeakMicrophone();
-    expect(isSpeakMicrophoneWarming()).toBe(true);
     releaseSpeakMicrophone();
-    expect(isSpeakMicrophoneWarming()).toBe(false);
     expect(release).toHaveBeenCalledOnce();
 
     resolveLateWarm();
     await lateWarm;
-    expect(isSpeakMicrophoneWarming()).toBe(false);
-
-    unsubscribe();
-    unsubscribeStates();
   });
 });
 
@@ -975,11 +921,9 @@ describe('Speak navigator.audioSession management', () => {
     });
 
     const warmPromise = warmSpeakMicrophone();
-    expect(isSpeakMicrophoneWarming()).toBe(true);
     expect(env.audioSession.type).toBe('auto');
 
     suspendSpeakMicrophoneForPlayback();
-    expect(isSpeakMicrophoneWarming()).toBe(false);
     expect(env.audioSession.type).toBe('playback');
 
     resolveWarm(warmStream.stream);

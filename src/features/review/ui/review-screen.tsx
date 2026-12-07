@@ -25,7 +25,7 @@ import type { ReviewableMode } from '../domain/schedule.ts';
 import { nextQuestionKey, requestNextQuestion } from './review-api.ts';
 import { ReviewQuestion } from './review-question.tsx';
 import { beginReview, leaveReview, useSession } from './review-session.ts';
-import { releaseSpeakMicrophone, warmSpeakMicrophone } from './speak-recorder.ts';
+import { activateSpeakMicrophoneSession, releaseSpeakMicrophone } from './speak-recorder.ts';
 
 const VOCABULARY_PATH = '/vocabulary';
 const LOAD_FAILED = "Couldn't load the next review.";
@@ -75,13 +75,13 @@ function useSpeakMicrophoneSession(mode: ReviewableMode): void {
       return;
     }
     if (document.visibilityState !== 'hidden') {
-      void warmSpeakMicrophone();
+      activateSpeakMicrophoneSession();
     }
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         releaseSpeakMicrophone();
       } else if (document.visibilityState === 'visible') {
-        void warmSpeakMicrophone();
+        activateSpeakMicrophoneSession();
       }
     };
     const onPageHide = () => {

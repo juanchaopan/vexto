@@ -106,16 +106,14 @@ type InFlightAudioRequest = {
 
 // Session-scoped microphone state shared across Speak recordings until the user leaves or hides
 // the Speak screen. A monotonic generation prevents late getUserMedia resolutions from leaking
-// tracks or mutating warming state after releaseSpeakMicrophone().
+// tracks after releaseSpeakMicrophone() or suspendSpeakMicrophoneForPlayback().
 let sessionActive = false;
 let sessionGeneration = 0;
 let cachedStream: MediaStream | null = null;
 let cachedStreamCleanup: (() => void) | null = null;
-let warming = false;
 let inFlightWarmPromise: Promise<void> | null = null;
 let inFlightAudioRequest: InFlightAudioRequest | null = null;
 const activeRecorderStreams = new Map<MediaStream, number>();
-const warmingListeners = new Set<() => void>();
 
 function retainRecorderStream(stream: MediaStream): void {
   activeRecorderStreams.set(stream, (activeRecorderStreams.get(stream) ?? 0) + 1);
@@ -132,16 +130,6 @@ function unretainRecorderStream(stream: MediaStream): void {
 
 function hasActiveRecorders(stream: MediaStream): boolean {
   return (activeRecorderStreams.get(stream) ?? 0) > 0;
-}
-
-function setWarming(next: boolean): void {
-  if (warming === next) {
-    return;
-  }
-  warming = next;
-  for (const listener of warmingListeners) {
-    listener();
-  }
 }
 
 function detachCachedStreamListeners(): void {
@@ -229,19 +217,6 @@ function releaseRecordingStream(stream: MediaStream): void {
   stopTracks(stream);
 }
 
-/** Reports whether a session microphone pre-warm is currently in progress. */
-export function isSpeakMicrophoneWarming(): boolean {
-  return warming;
-}
-
-/** Subscribes to changes in `isSpeakMicrophoneWarming()` for React external store consumers. */
-export function subscribeSpeakMicrophoneWarming(listener: () => void): () => void {
-  warmingListeners.add(listener);
-  return () => {
-    warmingListeners.delete(listener);
-  };
-}
-
 /** Reports whether a live pre-warmed microphone stream is currently cached for the active session. */
 export function hasWarmSpeakMicrophone(): boolean {
   return sessionActive && cachedStream !== null && isStreamLive(cachedStream);
@@ -286,7 +261,6 @@ function trackWarm(generation: number, work: () => Promise<void>): Promise<void>
   if (inFlightWarmPromise) {
     return inFlightWarmPromise;
   }
-  setWarming(true);
   let rawWarm: Promise<void>;
   try {
     rawWarm = Promise.resolve(work());
@@ -298,9 +272,6 @@ function trackWarm(generation: number, work: () => Promise<void>): Promise<void>
     .finally(() => {
       if (inFlightWarmPromise === warmPromise) {
         inFlightWarmPromise = null;
-      }
-      if (sessionGeneration === generation) {
-        setWarming(false);
       }
     });
   if (sessionActive && sessionGeneration === generation) {
@@ -347,7 +318,6 @@ function resetMicrophoneCapture(): void {
   inFlightWarmPromise = null;
   inFlightAudioRequest = null;
   clearCachedStream();
-  setWarming(false);
   setAudioSessionType('playback');
 }
 
