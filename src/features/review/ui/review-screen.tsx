@@ -19,6 +19,7 @@ import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import { useCloseTo } from '../../../lib/ui/navigation-history.tsx';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
+import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
 import { returnToVocabulary } from '../../../lib/ui/vocabulary-return.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import { nextQuestionKey, requestNextQuestion } from './review-api.ts';
@@ -86,9 +87,11 @@ function useSpeakMicrophoneSession(mode: ReviewableMode): void {
     const onPageHide = () => {
       releaseSpeakMicrophone();
     };
+    const offSignOut = onSignOut(releaseSpeakMicrophone);
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', onPageHide);
     return () => {
+      offSignOut();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', onPageHide);
       releaseSpeakMicrophone();

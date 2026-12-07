@@ -58,7 +58,7 @@ type EnvironmentOptions = {
   audioContextState?: AudioContextState;
   getUserMedia?: () => Promise<MediaStream>;
   sampleValue?: number;
-  throwOnRecorderStart?: boolean;
+  throwOnRecorderStart?: boolean | ((attempt: number) => boolean);
 };
 
 function installBrowserEnvironment(options: EnvironmentOptions = {}) {
@@ -74,6 +74,8 @@ function installBrowserEnvironment(options: EnvironmentOptions = {}) {
     return Promise.resolve();
   });
   const close = vi.fn(() => Promise.resolve());
+  const recorderConstruct = vi.fn();
+  let recorderStartAttempts = 0;
 
   class FakeAudioContext {
     private currentState: AudioContextState = initialAudioContextState;
@@ -109,6 +111,7 @@ function installBrowserEnvironment(options: EnvironmentOptions = {}) {
     private listeners = new Map<string, Set<RecorderListener>>();
 
     constructor(_stream: MediaStream, init?: MediaRecorderOptions) {
+      recorderConstruct();
       this.mimeType = init?.mimeType ?? 'audio/webm';
     }
 
@@ -126,7 +129,12 @@ function installBrowserEnvironment(options: EnvironmentOptions = {}) {
     }
 
     start() {
-      if (options.throwOnRecorderStart) {
+      recorderStartAttempts += 1;
+      const shouldThrow =
+        typeof options.throwOnRecorderStart === 'function'
+          ? options.throwOnRecorderStart(recorderStartAttempts)
+          : Boolean(options.throwOnRecorderStart);
+      if (shouldThrow) {
         throw new Error('recorder failed');
       }
       this.state = 'recording';
@@ -159,6 +167,7 @@ function installBrowserEnvironment(options: EnvironmentOptions = {}) {
     track,
     stream,
     getUserMedia,
+    recorderConstruct,
     audioContext: { construct, resume, close },
     getFloatTimeDomainData,
   };
@@ -287,6 +296,26 @@ describe('startSpeakRecording (browser capture)', () => {
 
     expect(env.track.stop).toHaveBeenCalledOnce();
     expect(env.audioContext.close).toHaveBeenCalledOnce();
+  });
+
+  it('stops tracks and closes AudioContext without opening MediaRecorder when a standalone start is aborted', async () => {
+    let resolveStream!: (stream: MediaStream) => void;
+    const env = installBrowserEnvironment({
+      getUserMedia: () =>
+        new Promise<MediaStream>((resolve) => {
+          resolveStream = resolve;
+        }),
+    });
+
+    const controller = new AbortController();
+    const startPromise = startSpeakRecording(vi.fn(), controller.signal);
+    controller.abort();
+
+    resolveStream(env.stream);
+    await expect(startPromise).rejects.toThrow(MIC_ACCESS_ERROR);
+    expect(env.recorderConstruct).not.toHaveBeenCalled();
+    expect(env.audioContext.close).toHaveBeenCalledOnce();
+    expect(env.track.stop).toHaveBeenCalledOnce();
   });
 });
 
@@ -594,6 +623,127 @@ describe('Speak microphone pre-warming and session reuse', () => {
     expect(env.track.stop).toHaveBeenCalledOnce();
     expect(env.audioContext.close).toHaveBeenCalledOnce();
     expect(hasWarmSpeakMicrophone()).toBe(false);
+  });
+
+  it('shares in-flight getUserMedia across an aborted start and immediate retry without opening a duplicate recorder or killing live tracks', async () => {
+    let attempt = 0;
+    let resolveCapture!: (stream: MediaStream) => void;
+    const sessionStream = createFakeStream();
+    const env = installBrowserEnvironment({
+      audioContextState: 'running',
+      sampleValue: 0.25,
+      getUserMedia: () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return Promise.reject(new Error('gesture required'));
+        }
+        return new Promise<MediaStream>((resolve) => {
+          resolveCapture = resolve;
+        });
+      },
+    });
+
+    // Establish an active Speak session whose non-gesture warm failed.
+    await warmSpeakMicrophone();
+    expect(env.getUserMedia).toHaveBeenCalledTimes(1);
+    expect(hasWarmSpeakMicrophone()).toBe(false);
+
+    // Hold #1 starts getUserMedia, then aborts before it resolves.
+    const abort1 = new AbortController();
+    const start1 = startSpeakRecording(vi.fn(), abort1.signal);
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+    abort1.abort();
+
+    // Hold #2 starts before Hold #1's getUserMedia resolves: shares the single in-flight request.
+    const abort2 = new AbortController();
+    const start2 = startSpeakRecording(vi.fn(), abort2.signal);
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+
+    resolveCapture(sessionStream.stream);
+    await expect(start1).rejects.toThrow(MIC_ACCESS_ERROR);
+    const active2 = await start2;
+
+    expect(env.recorderConstruct).toHaveBeenCalledTimes(1);
+    expect(env.audioContext.close).toHaveBeenCalledTimes(1);
+    expect(sessionStream.track.stop).not.toHaveBeenCalled();
+    expect(hasWarmSpeakMicrophone()).toBe(true);
+
+    vi.advanceTimersByTime(500);
+    const outcome = await active2.stop();
+    expect(outcome.ok).toBe(true);
+    expect(sessionStream.track.stop).not.toHaveBeenCalled();
+
+    // A later hold reuses the adopted session stream without calling getUserMedia again.
+    const active3 = await startSpeakRecording(vi.fn());
+    active3.cancel();
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(sessionStream.track.stop).not.toHaveBeenCalled();
+
+    releaseSpeakMicrophone();
+    expect(sessionStream.track.stop).toHaveBeenCalledOnce();
+  });
+
+  it('adopts the resolved stream into the active Speak session when an aborted hold has no follow-up hold', async () => {
+    let attempt = 0;
+    let resolveCapture!: (stream: MediaStream) => void;
+    const sessionStream = createFakeStream();
+    const env = installBrowserEnvironment({
+      audioContextState: 'running',
+      sampleValue: 0.25,
+      getUserMedia: () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return Promise.reject(new Error('gesture required'));
+        }
+        return new Promise<MediaStream>((resolve) => {
+          resolveCapture = resolve;
+        });
+      },
+    });
+
+    await warmSpeakMicrophone();
+    const abort = new AbortController();
+    const abortedStart = startSpeakRecording(vi.fn(), abort.signal);
+    abort.abort();
+
+    resolveCapture(sessionStream.stream);
+    await expect(abortedStart).rejects.toThrow(MIC_ACCESS_ERROR);
+    expect(env.recorderConstruct).not.toHaveBeenCalled();
+    expect(env.audioContext.close).toHaveBeenCalledOnce();
+    expect(sessionStream.track.stop).not.toHaveBeenCalled();
+    expect(hasWarmSpeakMicrophone()).toBe(true);
+
+    // Next hold reuses the adopted stream directly without calling getUserMedia again.
+    const next = await startSpeakRecording(vi.fn());
+    next.cancel();
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(sessionStream.track.stop).not.toHaveBeenCalled();
+
+    releaseSpeakMicrophone();
+    expect(sessionStream.track.stop).toHaveBeenCalledOnce();
+  });
+
+  it('does not stop tracks or evict the cached stream when a concurrent MediaRecorder start fails while another recorder is active', async () => {
+    const env = installBrowserEnvironment({
+      audioContextState: 'running',
+      sampleValue: 0.25,
+      throwOnRecorderStart: (attempt) => attempt === 2,
+    });
+
+    await warmSpeakMicrophone();
+    const active = await startSpeakRecording(vi.fn());
+
+    await expect(startSpeakRecording(vi.fn())).rejects.toThrow(MIC_ACCESS_ERROR);
+    expect(env.track.stop).not.toHaveBeenCalled();
+    expect(hasWarmSpeakMicrophone()).toBe(true);
+
+    vi.advanceTimersByTime(500);
+    const outcome = await active.stop();
+    expect(outcome.ok).toBe(true);
+    expect(env.track.stop).not.toHaveBeenCalled();
+
+    releaseSpeakMicrophone();
+    expect(env.track.stop).toHaveBeenCalledOnce();
   });
 
   it('resolves warmSpeakMicrophone silently when browser media APIs are unavailable', async () => {

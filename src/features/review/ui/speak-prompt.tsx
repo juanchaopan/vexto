@@ -262,8 +262,11 @@ type HoldSource = 'pointer' | 'keyboard';
 type HoldState = {
   source: HoldSource | null;
   pointerId: number | null;
+  pointerDownHadCoords: boolean;
   cancelling: boolean;
   releaseRequested: boolean;
+  finishing: boolean;
+  abort: AbortController | null;
   recording: ActiveRecording | null;
   token: number;
   timer: ReturnType<typeof setInterval> | null;
@@ -273,6 +276,21 @@ type HoldCallbacks = {
   setElapsedSeconds: (seconds: number) => void;
   setCancelling: (cancelling: boolean) => void;
 };
+
+function createHoldState(): HoldState {
+  return {
+    source: null,
+    pointerId: null,
+    pointerDownHadCoords: false,
+    cancelling: false,
+    releaseRequested: false,
+    finishing: false,
+    abort: null,
+    recording: null,
+    token: 0,
+    timer: null,
+  };
+}
 
 function clearHoldTimer(state: HoldState): void {
   if (state.timer !== null) {
@@ -285,9 +303,12 @@ function resetHold(state: HoldState): void {
   clearHoldTimer(state);
   state.source = null;
   state.pointerId = null;
+  state.pointerDownHadCoords = false;
   state.cancelling = false;
-  state.recording = null;
   state.releaseRequested = false;
+  state.finishing = false;
+  state.abort = null;
+  state.recording = null;
 }
 
 function isSpeakLockedNow(): boolean {
@@ -333,6 +354,7 @@ function finishHold(
   releasedBeforeStart: boolean,
 ): void {
   resetHold(state);
+  state.finishing = true;
   void active.stop().then(
     (outcome) => {
       if (releasedBeforeStart && outcome.ok) {
@@ -342,7 +364,13 @@ function finishHold(
       }
       deliverOutcome(state, token, outcome, callbacks);
     },
-    () => deliverOutcome(state, token, { ok: false, message: MIC_ACCESS_ERROR }, callbacks),
+    () =>
+      deliverOutcome(
+        state,
+        token,
+        { ok: false, message: releasedBeforeStart ? TOO_SHORT_ERROR : MIC_ACCESS_ERROR },
+        callbacks,
+      ),
   );
 }
 
@@ -356,6 +384,7 @@ function startActiveHold(
     active.cancel();
     return;
   }
+  state.abort = null;
   if (state.releaseRequested) {
     finishHold(state, active, token, callbacks, true);
     return;
@@ -374,12 +403,15 @@ function cancelHoldState(state: HoldState, callbacks: HoldCallbacks): void {
   const hasActiveHold =
     state.source !== null ||
     active !== null ||
+    state.abort !== null ||
     state.releaseRequested ||
+    state.finishing ||
     isSpeakBusy(sessionOf('speak').getState());
   if (!hasActiveHold) {
     return;
   }
   state.token += 1;
+  state.abort?.abort();
   active?.cancel();
   resetHold(state);
   callbacks.setElapsedSeconds(0);
@@ -391,16 +423,23 @@ function beginHoldState(
   state: HoldState,
   source: HoldSource,
   pointerId: number | null,
+  pointerDownHadCoords: boolean,
   speech: Speech,
   callbacks: HoldCallbacks,
   cancelHold: () => void,
 ): void {
+  clearHoldTimer(state);
+  state.abort?.abort();
+  const abort = new AbortController();
   const token = state.token + 1;
   state.token = token;
   state.source = source;
   state.pointerId = pointerId;
+  state.pointerDownHadCoords = pointerDownHadCoords;
   state.cancelling = false;
   state.releaseRequested = false;
+  state.finishing = false;
+  state.abort = abort;
   state.recording = null;
   callbacks.setElapsedSeconds(0);
   callbacks.setCancelling(false);
@@ -417,7 +456,7 @@ function beginHoldState(
     deliverOutcome(state, token, outcome, callbacks);
   };
 
-  void startSpeakRecording(onAutoStop).then(
+  void startSpeakRecording(onAutoStop, abort.signal).then(
     (active) => startActiveHold(state, active, token, callbacks),
     (error: unknown) => {
       const message = error instanceof Error && error.message ? error.message : MIC_ACCESS_ERROR;
@@ -439,6 +478,7 @@ function endHoldState(state: HoldState, source: HoldSource, callbacks: HoldCallb
   state.releaseRequested = true;
   state.source = null;
   state.pointerId = null;
+  state.pointerDownHadCoords = false;
   state.cancelling = false;
   callbacks.setCancelling(false);
   stopSpeakRecording();
@@ -448,9 +488,9 @@ function isPointerReleaseOutside(
   state: HoldState,
   event: PointerEvent<HTMLButtonElement>,
 ): boolean {
-  // Synthetic pointer events without coordinates leave clientX/clientY at 0 and rely on the
-  // tracked move state; real pointer events re-check the release point against the boundary.
-  const hasCoordinates = event.clientX !== 0 || event.clientY !== 0;
+  // Synthetic pointer events without coordinates leave clientX/clientY at 0 on both down and up
+  // and rely on tracked move state; real presses re-check the release point against the boundary.
+  const hasCoordinates = event.clientX !== 0 || event.clientY !== 0 || state.pointerDownHadCoords;
   return hasCoordinates
     ? !isWithinCancelBoundary(
         event.currentTarget.getBoundingClientRect(),
@@ -480,20 +520,16 @@ function useHoldLifecycle(
   }, [cancelHold]);
 
   useEffect(() => {
-    if (!locked) {
-      return;
+    if (locked) {
+      cancelHold();
     }
-    const state = holdRef.current;
-    state.token += 1;
-    state.recording?.cancel();
-    resetHold(state);
-    stopSpeakRecording();
-  }, [holdRef, locked]);
+  }, [cancelHold, locked]);
 
   useEffect(() => {
     const state = holdRef.current;
     return () => {
       state.token += 1;
+      state.abort?.abort();
       state.recording?.cancel();
       resetHold(state);
     };
@@ -503,22 +539,14 @@ function useHoldLifecycle(
 function useHoldRecorder(locked: boolean, autoWarming: boolean, speech: Speech) {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [cancelling, setCancelling] = useState(false);
-  const holdRef = useRef<HoldState>({
-    source: null,
-    pointerId: null,
-    cancelling: false,
-    releaseRequested: false,
-    recording: null,
-    token: 0,
-    timer: null,
-  });
+  const holdRef = useRef<HoldState>(createHoldState());
 
   const cancelHold = useCallback(() => {
     cancelHoldState(holdRef.current, { setElapsedSeconds, setCancelling });
   }, []);
 
   const beginHold = useCallback(
-    (source: HoldSource, pointerId: number | null): boolean => {
+    (source: HoldSource, pointerId: number | null, pointerDownHadCoords = false): boolean => {
       const state = holdRef.current;
       if (
         locked ||
@@ -533,6 +561,7 @@ function useHoldRecorder(locked: boolean, autoWarming: boolean, speech: Speech) 
         state,
         source,
         pointerId,
+        pointerDownHadCoords,
         speech,
         { setElapsedSeconds, setCancelling },
         cancelHold,
@@ -755,7 +784,12 @@ function SpeakHoldButton({
       className={`min-h-[52px] w-full touch-none text-sm select-none ${visual.className}`}
       onContextMenu={(event) => event.preventDefault()}
       onPointerDown={(event) => {
-        if (event.button === 0 && !disabled && hold.beginHold('pointer', event.pointerId)) {
+        const hadCoords = event.clientX !== 0 || event.clientY !== 0;
+        if (
+          event.button === 0 &&
+          !disabled &&
+          hold.beginHold('pointer', event.pointerId, hadCoords)
+        ) {
           capturePointer(event.currentTarget, event.pointerId);
         }
       }}

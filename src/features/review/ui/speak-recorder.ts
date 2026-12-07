@@ -37,7 +37,10 @@ export type ActiveRecording = {
 export type SpeakRecorderController = {
   warm?(): Promise<void>;
   release?(): void;
-  start(onAutoStop: (outcome: RecordingOutcome) => void): Promise<ActiveRecording>;
+  start(
+    onAutoStop: (outcome: RecordingOutcome) => void,
+    signal?: AbortSignal,
+  ): Promise<ActiveRecording>;
 };
 
 export type SpeakRecorderWindow = typeof globalThis & {
@@ -89,6 +92,13 @@ function requestAudioStream(): Promise<MediaStream> {
   }
 }
 
+type InFlightAudioRequest = {
+  generation: number;
+  fromWarm: boolean;
+  waiters: number;
+  promise: Promise<MediaStream>;
+};
+
 // Session-scoped microphone state shared across Speak recordings until the user leaves or hides
 // the Speak screen. A monotonic generation prevents late getUserMedia resolutions from leaking
 // tracks or mutating warming state after releaseSpeakMicrophone().
@@ -98,7 +108,26 @@ let cachedStream: MediaStream | null = null;
 let cachedStreamCleanup: (() => void) | null = null;
 let warming = false;
 let inFlightWarmPromise: Promise<void> | null = null;
+let inFlightAudioRequest: InFlightAudioRequest | null = null;
+const activeRecorderStreams = new Map<MediaStream, number>();
 const warmingListeners = new Set<() => void>();
+
+function retainRecorderStream(stream: MediaStream): void {
+  activeRecorderStreams.set(stream, (activeRecorderStreams.get(stream) ?? 0) + 1);
+}
+
+function unretainRecorderStream(stream: MediaStream): void {
+  const remaining = (activeRecorderStreams.get(stream) ?? 0) - 1;
+  if (remaining > 0) {
+    activeRecorderStreams.set(stream, remaining);
+  } else {
+    activeRecorderStreams.delete(stream);
+  }
+}
+
+function hasActiveRecorders(stream: MediaStream): boolean {
+  return (activeRecorderStreams.get(stream) ?? 0) > 0;
+}
 
 function setWarming(next: boolean): void {
   if (warming === next) {
@@ -165,7 +194,9 @@ function getLiveCachedStream(): MediaStream | null {
 function cacheOrReuseStream(stream: MediaStream): MediaStream {
   const existing = getLiveCachedStream();
   if (existing) {
-    stopTracks(stream);
+    if (existing !== stream) {
+      stopTracks(stream);
+    }
     return existing;
   }
   setCachedStream(stream);
@@ -173,6 +204,9 @@ function cacheOrReuseStream(stream: MediaStream): MediaStream {
 }
 
 function discardStream(stream: MediaStream): void {
+  if (hasActiveRecorders(stream)) {
+    return;
+  }
   if (cachedStream === stream) {
     clearCachedStream();
     return;
@@ -181,6 +215,9 @@ function discardStream(stream: MediaStream): void {
 }
 
 function releaseRecordingStream(stream: MediaStream): void {
+  if (hasActiveRecorders(stream)) {
+    return;
+  }
   if (sessionActive && cachedStream === stream) {
     return;
   }
@@ -205,12 +242,39 @@ export function hasWarmSpeakMicrophone(): boolean {
   return sessionActive && cachedStream !== null && isStreamLive(cachedStream);
 }
 
-function adoptWarmStream(stream: MediaStream, generation: number): void {
-  if (!sessionActive || sessionGeneration !== generation || !isStreamLive(stream)) {
-    stopTracks(stream);
-    return;
+function adoptCapturedStream(fetched: MediaStream, captureGeneration: number): MediaStream {
+  if (sessionGeneration !== captureGeneration || !isStreamLive(fetched)) {
+    stopTracks(fetched);
+    throw new Error(MIC_ACCESS_ERROR);
   }
-  cacheOrReuseStream(stream);
+  return sessionActive ? cacheOrReuseStream(fetched) : fetched;
+}
+
+function getOrStartAudioRequest(generation: number, fromWarm: boolean): InFlightAudioRequest {
+  if (inFlightAudioRequest && inFlightAudioRequest.generation === generation) {
+    return inFlightAudioRequest;
+  }
+  const entry: InFlightAudioRequest = {
+    generation,
+    fromWarm,
+    waiters: 0,
+    promise: requestAudioStream()
+      .then(
+        (stream) => adoptCapturedStream(stream, generation),
+        () => {
+          throw new Error(MIC_ACCESS_ERROR);
+        },
+      )
+      .finally(() => {
+        if (inFlightAudioRequest === entry) {
+          inFlightAudioRequest = null;
+        }
+      }),
+  };
+  // Prevent unhandled rejections if every consumer stops observing after a generation reset.
+  entry.promise.catch(() => undefined);
+  inFlightAudioRequest = entry;
+  return entry;
 }
 
 function trackWarm(generation: number, work: () => Promise<void>): Promise<void> {
@@ -256,9 +320,7 @@ function warmBrowserMicrophone(generation: number): Promise<void> {
     return Promise.resolve();
   }
   return trackWarm(generation, () =>
-    requestAudioStream().then((stream) => {
-      adoptWarmStream(stream, generation);
-    }),
+    getOrStartAudioRequest(generation, true).promise.then(() => undefined),
   );
 }
 
@@ -283,6 +345,7 @@ export function releaseSpeakMicrophone(): void {
   sessionActive = false;
   sessionGeneration += 1;
   inFlightWarmPromise = null;
+  inFlightAudioRequest = null;
   clearCachedStream();
   setWarming(false);
   getController()?.release?.();
@@ -467,62 +530,116 @@ function openRecorder(stream: MediaStream): {
   }
 }
 
-function adoptCapturedStream(fetched: MediaStream, captureGeneration: number): MediaStream {
-  if (sessionGeneration !== captureGeneration || !isStreamLive(fetched)) {
-    stopTracks(fetched);
+type AcquiredStream = {
+  stream: MediaStream;
+  remainingWaiters: number;
+};
+
+async function awaitAudioRequest(
+  entry: InFlightAudioRequest,
+  captureGeneration: number,
+): Promise<AcquiredStream> {
+  entry.waiters += 1;
+  let stream: MediaStream;
+  try {
+    stream = await entry.promise;
+  } finally {
+    entry.waiters -= 1;
+  }
+  if (sessionGeneration !== captureGeneration || !isStreamLive(stream)) {
+    if (entry.waiters === 0) {
+      releaseRecordingStream(stream);
+    }
     throw new Error(MIC_ACCESS_ERROR);
   }
-  return sessionActive ? cacheOrReuseStream(fetched) : fetched;
+  return { stream, remainingWaiters: entry.waiters };
 }
 
-async function acquireRecordingStream(captureGeneration: number): Promise<MediaStream> {
-  if (inFlightWarmPromise && sessionActive && sessionGeneration === captureGeneration) {
-    await inFlightWarmPromise;
-    if (sessionGeneration !== captureGeneration) {
-      throw new Error(MIC_ACCESS_ERROR);
+async function awaitOrRetryExistingRequest(
+  existing: InFlightAudioRequest,
+  captureGeneration: number,
+  signal?: AbortSignal,
+): Promise<AcquiredStream> {
+  try {
+    return await awaitAudioRequest(existing, captureGeneration);
+  } catch (error) {
+    // A non-gesture warm can fail where a fresh request under the active user gesture succeeds.
+    if (!existing.fromWarm || signal?.aborted || sessionGeneration !== captureGeneration) {
+      throw error;
     }
     const warmed = getLiveCachedStream();
     if (warmed) {
-      return warmed;
+      return { stream: warmed, remainingWaiters: 0 };
     }
+    return awaitAudioRequest(getOrStartAudioRequest(captureGeneration, false), captureGeneration);
   }
-  let fetched: MediaStream;
+}
+
+function acquireRecordingStream(
+  captureGeneration: number,
+  signal?: AbortSignal,
+): Promise<AcquiredStream> {
+  const existing =
+    inFlightAudioRequest?.generation === captureGeneration ? inFlightAudioRequest : null;
+  if (existing) {
+    return awaitOrRetryExistingRequest(existing, captureGeneration, signal);
+  }
+  if (signal?.aborted || sessionGeneration !== captureGeneration) {
+    return Promise.reject(new Error(MIC_ACCESS_ERROR));
+  }
+  return awaitAudioRequest(getOrStartAudioRequest(captureGeneration, false), captureGeneration);
+}
+
+async function obtainRecordingStream(
+  captureGeneration: number,
+  audioContext: AudioContext | null,
+  signal?: AbortSignal,
+): Promise<AcquiredStream> {
+  const existing = getLiveCachedStream();
+  if (existing) {
+    return { stream: existing, remainingWaiters: 0 };
+  }
+  let acquired: AcquiredStream;
   try {
-    fetched = await requestAudioStream();
-  } catch {
+    acquired = await acquireRecordingStream(captureGeneration, signal);
+  } catch (error) {
+    closeAudioContext(audioContext);
+    throw error;
+  }
+  if (signal?.aborted) {
+    closeAudioContext(audioContext);
+    if (acquired.remainingWaiters === 0) {
+      releaseRecordingStream(acquired.stream);
+    }
     throw new Error(MIC_ACCESS_ERROR);
   }
-  return adoptCapturedStream(fetched, captureGeneration);
+  return acquired;
 }
 
 async function startBrowserRecording(
   onAutoStop: (outcome: RecordingOutcome) => void,
+  signal?: AbortSignal,
 ): Promise<ActiveRecording> {
-  if (!hasBrowserCaptureSupport()) {
+  if (signal?.aborted || !hasBrowserCaptureSupport()) {
     throw new Error(MIC_ACCESS_ERROR);
   }
   const audioContext = openAudioContext();
-  const captureGeneration = sessionGeneration;
-  const existing = getLiveCachedStream();
-  let stream: MediaStream;
-  if (existing) {
-    stream = existing;
-  } else {
-    try {
-      stream = await acquireRecordingStream(captureGeneration);
-    } catch (error) {
-      closeAudioContext(audioContext);
-      throw error;
-    }
-  }
+  const { stream, remainingWaiters } = await obtainRecordingStream(
+    sessionGeneration,
+    audioContext,
+    signal,
+  );
   let recording: ReturnType<typeof openRecorder>;
   try {
     recording = openRecorder(stream);
   } catch (error) {
     closeAudioContext(audioContext);
-    discardStream(stream);
+    if (remainingWaiters === 0) {
+      discardStream(stream);
+    }
     throw error;
   }
+  retainRecorderStream(stream);
   const { recorder, chosenMime, chunks } = recording;
   const meter = createAudioMeter(stream, audioContext);
   const startedAt = Date.now();
@@ -534,6 +651,7 @@ async function startBrowserRecording(
       return;
     }
     streamReleased = true;
+    unretainRecorderStream(stream);
     releaseRecordingStream(stream);
   };
 
@@ -592,7 +710,10 @@ async function startBrowserRecording(
 /** Starts a Speak recording, delegating to the test controller when one is installed. */
 export function startSpeakRecording(
   onAutoStop: (outcome: RecordingOutcome) => void,
+  signal?: AbortSignal,
 ): Promise<ActiveRecording> {
   const controller = getController();
-  return controller ? controller.start(onAutoStop) : startBrowserRecording(onAutoStop);
+  return controller
+    ? controller.start(onAutoStop, signal)
+    : startBrowserRecording(onAutoStop, signal);
 }

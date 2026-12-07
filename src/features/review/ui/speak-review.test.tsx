@@ -9,6 +9,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { takeAudioFocus } from '../../../lib/ui/audio-focus.ts';
+import { runSignOutCleanups } from '../../../lib/ui/sign-out-cleanup.ts';
 import { setSpeechElementFactory, type SpeechElement } from '../../../lib/ui/speech-audio.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import { clearVocabularyReturn, peekVocabularyReturn } from '../../../lib/ui/vocabulary-return.ts';
@@ -1303,5 +1304,152 @@ describe('the Speak review', () => {
     expect(button).toHaveTextContent('Recording… 0:00');
     fireEvent.keyUp(button, { key: 'Enter' });
     expect(await screen.findByText('Recorded · 1.7s')).toBeVisible();
+  });
+
+  it('suppresses late errors when the page hides while active.stop() is settling and reports too-short when early-release stop rejects', async () => {
+    const pendingStop = createDeferred<RecordingOutcome>();
+    const pendingEarlyStart = createDeferred<ActiveRecording>();
+    const pendingEarlyHiddenStart = createDeferred<ActiveRecording>();
+    const pendingEarlyHiddenStop = createDeferred<RecordingOutcome>();
+    let call = 0;
+
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm: () => Promise.resolve(),
+      release: vi.fn(),
+      start() {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve({
+            stop: () => pendingStop.promise,
+            cancel() {},
+          });
+        }
+        return call === 2 ? pendingEarlyStart.promise : pendingEarlyHiddenStart.promise;
+      },
+    };
+
+    await openQuestion();
+    await screen.findByRole('button', { name: 'Hold to speak' });
+
+    // 1. Normal release followed by hiding the page while active.stop() is still pending.
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+    await screen.findByText('Recording… 0:00');
+    fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
+
+    act(() => setDocumentVisibility('hidden'));
+    await act(async () => {
+      pendingStop.resolve({ ok: false, message: TOO_SHORT_ERROR });
+      await pendingStop.promise;
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // Return to foreground and verify early-release active.stop() rejection reports TOO_SHORT_ERROR.
+    act(() => setDocumentVisibility('visible'));
+    await screen.findByRole('button', { name: 'Hold to speak' });
+
+    fireEvent.pointerDown(button, { button: 0, pointerId: 2 });
+    expect(button).toHaveTextContent('Starting…');
+    fireEvent.pointerUp(button, { button: 0, pointerId: 2 });
+    expect(button).toHaveTextContent('Hold to speak');
+
+    await act(async () => {
+      pendingEarlyStart.resolve({
+        stop: () => Promise.reject(new Error('stop failed')),
+        cancel() {},
+      });
+      await pendingEarlyStart.promise;
+      await Promise.resolve();
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent(TOO_SHORT_ERROR);
+
+    // 2. Early release in Starting…, then hiding while active.stop() settles suppresses late error.
+    fireEvent.pointerDown(button, { button: 0, pointerId: 3 });
+    expect(button).toHaveTextContent('Starting…');
+    fireEvent.pointerUp(button, { button: 0, pointerId: 3 });
+
+    await act(async () => {
+      pendingEarlyHiddenStart.resolve({
+        stop: () => pendingEarlyHiddenStop.promise,
+        cancel() {},
+      });
+      await pendingEarlyHiddenStart.promise;
+    });
+    act(() => setDocumentVisibility('hidden'));
+
+    await act(async () => {
+      pendingEarlyHiddenStop.resolve({ ok: false, message: TOO_SHORT_ERROR });
+      await pendingEarlyHiddenStop.promise;
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('cancels silently on pointerup at (0, 0) after pointerdown at button center without intermediate pointermove', async () => {
+    const cancelSpy = vi.fn();
+    const stopSpy = vi.fn(() => Promise.resolve({ ok: true as const, clip: makeClip(2.0) }));
+    let call = 0;
+
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm: () => Promise.resolve(),
+      release: vi.fn(),
+      start() {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.4) }),
+            cancel() {},
+          });
+        }
+        return Promise.resolve({ stop: stopSpy, cancel: cancelSpy });
+      },
+    };
+
+    await openQuestion();
+    await screen.findByRole('button', { name: 'Hold to speak' });
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.4s');
+
+    const button = holdButton();
+    const rect = button.getBoundingClientRect();
+    const center = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1, ...center });
+    await screen.findByText('Recording… 0:00');
+    fireEvent.pointerUp(button, { button: 0, pointerId: 1, clientX: 0, clientY: 0 });
+
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(stopSpy).not.toHaveBeenCalled();
+    expect(button).toHaveTextContent('Hold to re-record');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Recorded · 1.4s')).toBeVisible();
+  });
+
+  it('releases the Speak microphone immediately on sign-out and unregisters on leave', async () => {
+    const warm = vi.fn(() => Promise.resolve());
+    const release = vi.fn();
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm,
+      release,
+      start: () => Promise.reject(new Error(MIC_ACCESS_ERROR)),
+    };
+
+    standIn(
+      fetchMock,
+      nextRoute(() => questionAnswer(speakQuestion())),
+    );
+    renderWithCache(leaveableReviewPage('speak'));
+    await screen.findByText(MEANING);
+    expect(warm).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(0);
+
+    act(() => runSignOutCleanups());
+    expect(release).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Leave review' }));
+    await screen.findByText('Other page');
+    expect(release).toHaveBeenCalledTimes(2);
+
+    act(() => runSignOutCleanups());
+    expect(release).toHaveBeenCalledTimes(2);
   });
 });
