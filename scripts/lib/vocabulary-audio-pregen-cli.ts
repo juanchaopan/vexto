@@ -6,8 +6,10 @@ import {
   describeSafeImportError,
   parseImportFlags,
   sanitizeReasonCode,
+  validatePathFlag,
+  validateTargetFlag,
 } from './local-import-cli.ts';
-import { neonTarget, requireTargetStorage, type NeonTargets } from './neon-targets.ts';
+import type { NeonTargets } from './neon-targets.ts';
 import type {
   VocabularyAudioPregenItemEvent,
   VocabularyAudioPregenScan,
@@ -29,48 +31,21 @@ export class VocabularyAudioPregenCommandError extends Error {}
 type ValueOptionName = '--target' | '--lame';
 
 const VALUE_OPTIONS = new Set<ValueOptionName>(['--target', '--lame']);
-
-function validateLamePath(value: string | undefined): string | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (value.includes('\0')) {
-    throw new VocabularyAudioPregenCommandError('--lame must not contain a NUL character.');
-  }
-  return value;
-}
-
-function validateTarget(targetName: string | undefined, targets: NeonTargets, dryRun: boolean) {
-  if (!targetName) {
-    throw new VocabularyAudioPregenCommandError(
-      'Name the deployment target with --target <target>.',
-    );
-  }
-  try {
-    const target = neonTarget(targets, targetName);
-    if (!dryRun) {
-      requireTargetStorage(target, targetName);
-    }
-  } catch (error) {
-    throw new VocabularyAudioPregenCommandError(
-      error instanceof Error ? error.message : 'Invalid target.',
-    );
-  }
-  return targetName;
-}
+const createPregenError = (message: string) => new VocabularyAudioPregenCommandError(message);
 
 /** Parses and validates the CLI arguments of `task pregenerate-vocabulary-audio`. */
 export function parsePregenerateVocabularyAudioArgs(
   argv: readonly string[],
   targets: NeonTargets,
 ): PregenerateVocabularyAudioCommand {
-  const { values, dryRun } = parseImportFlags(
-    argv,
-    VALUE_OPTIONS,
-    (message) => new VocabularyAudioPregenCommandError(message),
-  );
-  const target = validateTarget(values['--target'], targets, dryRun);
-  const lameBin = validateLamePath(values['--lame']);
+  const { values, dryRun } = parseImportFlags(argv, VALUE_OPTIONS, createPregenError);
+  const target = validateTargetFlag(values['--target'], targets, createPregenError, {
+    requireStorage: !dryRun,
+  });
+  const lameBin =
+    values['--lame'] !== undefined
+      ? validatePathFlag(values['--lame'], '--lame', createPregenError)
+      : undefined;
   return { target, dryRun, ...(lameBin ? { lameBin } : {}) };
 }
 

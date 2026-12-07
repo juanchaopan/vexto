@@ -11,14 +11,8 @@
 import path from 'node:path';
 import { speechConfig } from '../src/lib/config/speech-config.ts';
 import { createDatabase } from '../src/lib/db/client.ts';
-import type { ObjectStorage } from '../src/lib/storage/object-storage.ts';
-import { fetchNeonDatabaseUrl, readNeonTargetsFile } from './lib/local-import-cli.ts';
-import {
-  fetchNeonStorageClient,
-  loadVerifiedSpeechEngine,
-  verifyLocalSpeechSetup,
-  type VerifiedSpeechSetup,
-} from './lib/local-speech-setup.ts';
+import { readNeonTargetsFile } from './lib/local-import-cli.ts';
+import { prepareLocalSpeechRuntime, type LocalSpeechRuntime } from './lib/local-speech-setup.ts';
 import { neonTarget, type NeonTarget } from './lib/neon-targets.ts';
 import { repoRoot } from './lib/node-tools.ts';
 import {
@@ -35,64 +29,16 @@ import {
   createLocalSpeechItemSynthesizer,
   drizzleVocabularyAudioStore,
   pregenerateVocabularyAudio,
-  type SpeechItemSynthesizerLoader,
+  type SpeechItemSynthesizer,
 } from './lib/vocabulary-audio-pregen.ts';
 
 const targetsConfigFile = path.join(repoRoot, 'scripts', 'neon-targets.json');
 const makeError = (message: string) => new VocabularyAudioPregenCommandError(message);
 
-function createDryRunStorage(): ObjectStorage {
-  const reject = async (): Promise<never> => {
-    throw makeError('Storage must not be called in --dry-run mode.');
-  };
-  return { putObject: reject, deleteObject: reject };
-}
-
 function parseCli(): { command: PregenerateVocabularyAudioCommand; target: NeonTarget } {
   const targets = readNeonTargetsFile(targetsConfigFile, makeError);
   const command = parsePregenerateVocabularyAudioArgs(process.argv.slice(2), targets);
   return { command, target: neonTarget(targets, command.target) };
-}
-
-async function prepareRuntime(command: PregenerateVocabularyAudioCommand, target: NeonTarget) {
-  const neonCliVersion = process.env.NEON_CLI_VERSION;
-  let speechSetup: VerifiedSpeechSetup | undefined;
-  if (!command.dryRun) {
-    speechSetup = await verifyLocalSpeechSetup(
-      { lameBin: command.lameBin, config: speechConfig },
-      makeError,
-    );
-  }
-
-  const connectionString = await fetchNeonDatabaseUrl(
-    neonCliVersion,
-    target,
-    command.target,
-    makeError,
-  );
-
-  if (command.dryRun) {
-    console.log(`Resolved target ${command.target} via Neon CLI (database, dry-run).`);
-    const loadSynthesizer: SpeechItemSynthesizerLoader = async () => {
-      throw makeError('Synthesizer must not be called in --dry-run mode.');
-    };
-    return { connectionString, storage: createDryRunStorage(), loadSynthesizer };
-  }
-
-  const storage = await fetchNeonStorageClient(neonCliVersion, target, command.target, makeError);
-  const setup = speechSetup!;
-  console.log(`Resolved target ${command.target} via Neon CLI (database + storage).`);
-  console.log(`MP3 encoder: ${setup.encoder.description}.`);
-
-  const loadSynthesizer: SpeechItemSynthesizerLoader = async () => {
-    const engine = await loadVerifiedSpeechEngine(setup, makeError, speechConfig);
-    console.log(
-      `Loaded ${setup.model.name} model from ${path.relative(repoRoot, setup.modelDir)}.`,
-    );
-    return createLocalSpeechItemSynthesizer(engine, setup.encoder.encoder);
-  };
-
-  return { connectionString, storage, loadSynthesizer };
 }
 
 let parsed: { command: PregenerateVocabularyAudioCommand; target: NeonTarget };
@@ -104,9 +50,18 @@ try {
   process.exit(1);
 }
 
-let runtime: Awaited<ReturnType<typeof prepareRuntime>>;
+let runtime: LocalSpeechRuntime<SpeechItemSynthesizer>;
 try {
-  runtime = await prepareRuntime(parsed.command, parsed.target);
+  runtime = await prepareLocalSpeechRuntime({
+    target: parsed.target,
+    targetName: parsed.command.target,
+    neonCliVersion: process.env.NEON_CLI_VERSION,
+    dryRun: parsed.command.dryRun,
+    lameBin: parsed.command.lameBin,
+    config: speechConfig,
+    createError: makeError,
+    createSynthesizer: ({ engine, encoder }) => createLocalSpeechItemSynthesizer(engine, encoder),
+  });
 } catch (error) {
   console.error(describePregenError(error));
   process.exit(1);

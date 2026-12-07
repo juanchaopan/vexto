@@ -237,24 +237,13 @@ async function cleanupFailedAttempt(
   claimed: ClaimedAudioRow,
   uploaded: boolean,
 ): Promise<void> {
-  if (claimed.created) {
-    const deleted = await deletePendingQuietly(store, claimed.row.id);
-    if (!uploaded) {
-      return;
-    }
-    if (deleted !== false) {
-      await deleteObjectQuietly(storage, claimed.row.objectKey);
-      return;
-    }
-    const live = await findLiveQuietly(store, candidate.cacheKey);
-    if (live.ok && live.row?.id !== claimed.row.id) {
-      await deleteObjectQuietly(storage, claimed.row.objectKey);
-    }
+  // Never delete a pre-existing pending row that a concurrent request may still be using.
+  const deleted = claimed.created ? await deletePendingQuietly(store, claimed.row.id) : false;
+  if (!uploaded) {
     return;
   }
-
-  // Never delete a pre-existing pending row that a concurrent request may still be using.
-  if (!uploaded) {
+  if (deleted !== false) {
+    await deleteObjectQuietly(storage, claimed.row.objectKey);
     return;
   }
   const live = await findLiveQuietly(store, candidate.cacheKey);
@@ -286,26 +275,19 @@ async function synthesizePendingRow(
   candidate: SpeechCandidate,
   claimed: ClaimedAudioRow,
 ): Promise<ItemOutcome> {
-  let uploaded = false;
-  let failureReason = 'synthesis_error';
-
+  let audio: SpeechItemSynthesis;
   try {
-    let audio: SpeechItemSynthesis;
-    try {
-      audio = await synthesizer.synthesize(candidate.text);
-    } catch (error) {
-      failureReason = classifySynthesisError(error);
-      throw error;
-    }
+    audio = await synthesizer.synthesize(candidate.text);
+  } catch (error) {
+    await cleanupFailedAttempt(store, storage, candidate, claimed, false);
+    return { status: 'failed', reason: classifySynthesisError(error) };
+  }
 
-    try {
-      await storage.putObject(claimed.row.objectKey, audio.mp3, AUDIO_CONTENT_TYPE);
-      uploaded = true;
-    } catch (error) {
-      failureReason = 'upload_error';
-      throw error;
-    }
-
+  let uploaded = false;
+  let failureReason = 'upload_error';
+  try {
+    await storage.putObject(claimed.row.objectKey, audio.mp3, AUDIO_CONTENT_TYPE);
+    uploaded = true;
     failureReason = 'db_error';
     const marked = await store.markReady(claimed.row.id, {
       byteSize: audio.mp3.byteLength,
@@ -371,24 +353,12 @@ export async function pregenerateVocabularyAudio(
   const total = unique.length + skippedInvalid;
   options.onScan?.({ total, missing: toSynthesize.length, skippedReady, skippedInvalid });
 
-  if (dryRun) {
+  if (dryRun || toSynthesize.length === 0) {
     return {
-      dryRun: true,
+      dryRun,
       total,
       synthesized: 0,
       missing: toSynthesize.length,
-      skippedReady,
-      skippedInvalid,
-      failed: 0,
-    };
-  }
-
-  if (toSynthesize.length === 0) {
-    return {
-      dryRun: false,
-      total,
-      synthesized: 0,
-      missing: 0,
       skippedReady,
       skippedInvalid,
       failed: 0,
@@ -401,7 +371,6 @@ export async function pregenerateVocabularyAudio(
 
   for (let idx = 0; idx < toSynthesize.length; idx += 1) {
     const candidate = toSynthesize[idx];
-    const index = idx + 1;
     const outcome = await processCandidate(
       options.store,
       options.storage,
@@ -412,24 +381,13 @@ export async function pregenerateVocabularyAudio(
 
     if (outcome.status === 'synthesized') {
       synthesized += 1;
-      options.onProgress?.({
-        index,
-        total: toSynthesize.length,
-        status: 'synthesized',
-        durationMs: outcome.durationMs,
-      });
     } else if (outcome.status === 'skipped_ready') {
       skippedReady += 1;
-      options.onProgress?.({ index, total: toSynthesize.length, status: 'skipped_ready' });
     } else {
       failed += 1;
-      options.onProgress?.({
-        index,
-        total: toSynthesize.length,
-        status: 'failed',
-        reason: outcome.reason,
-      });
     }
+
+    options.onProgress?.({ index: idx + 1, total: toSynthesize.length, ...outcome });
   }
 
   return {

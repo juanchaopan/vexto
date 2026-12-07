@@ -6,11 +6,13 @@ import path from 'node:path';
 import {
   loadSpeechEngine,
   resolveLocalMp3Encoder,
+  type Mp3Encoder,
   type ResolvedMp3Encoder,
   type SpeechEngine,
 } from '../../src/features/speech/index.ts';
 import { speechConfig, type SpeechConfig } from '../../src/lib/config/speech-config.ts';
 import { createObjectStorage, type ObjectStorage } from '../../src/lib/storage/object-storage.ts';
+import { fetchNeonDatabaseUrl } from './local-import-cli.ts';
 import {
   parseStorageCredentials,
   parseStorageTokenId,
@@ -20,7 +22,7 @@ import {
   type NeonStorageTarget,
   type NeonTarget,
 } from './neon-targets.ts';
-import { pnpmSecretOutput } from './node-tools.ts';
+import { pnpmSecretOutput, repoRoot } from './node-tools.ts';
 import {
   localModelDir,
   matchesChecksum,
@@ -32,6 +34,29 @@ export type VerifiedSpeechSetup = {
   model: SpeechModel;
   modelDir: string;
   encoder: ResolvedMp3Encoder;
+};
+
+export type LocalSpeechRuntime<TSynthesizer> = {
+  connectionString: string;
+  storage: ObjectStorage;
+  loadSynthesizer: () => Promise<TSynthesizer>;
+};
+
+export type PrepareLocalSpeechRuntimeOptions<TSynthesizer> = {
+  target: NeonTarget;
+  targetName: string;
+  neonCliVersion: string | undefined;
+  dryRun: boolean;
+  lameBin?: string;
+  config?: SpeechConfig;
+  createError: (message: string) => Error;
+  createSynthesizer: (context: {
+    engine: SpeechEngine;
+    encoder: Mp3Encoder;
+    storage: ObjectStorage;
+    config: SpeechConfig;
+  }) => TSynthesizer;
+  log?: (line: string) => void;
 };
 
 function errorCodeOf(error: unknown): string {
@@ -159,4 +184,72 @@ export async function fetchNeonStorageClient(
         `(pnpm dlx neonctl@${neonCliVersion} auth).`,
     );
   }
+}
+
+function createDryRunStorage(createError: (message: string) => Error): ObjectStorage {
+  const reject = async (): Promise<never> => {
+    throw createError('Storage must not be called in --dry-run mode.');
+  };
+  return { putObject: reject, deleteObject: reject };
+}
+
+/**
+ * Prepares the database connection string, object storage client, and lazy speech synthesizer
+ * loader for a local offline speech CLI (`task import-articles` or
+ * `task pregenerate-vocabulary-audio`).
+ */
+export async function prepareLocalSpeechRuntime<TSynthesizer>(
+  options: PrepareLocalSpeechRuntimeOptions<TSynthesizer>,
+): Promise<LocalSpeechRuntime<TSynthesizer>> {
+  const config = options.config ?? speechConfig;
+  const log = options.log ?? console.log;
+
+  if (options.dryRun) {
+    const connectionString = await fetchNeonDatabaseUrl(
+      options.neonCliVersion,
+      options.target,
+      options.targetName,
+      options.createError,
+    );
+    log(`Resolved target ${options.targetName} via Neon CLI (database, dry-run).`);
+    return {
+      connectionString,
+      storage: createDryRunStorage(options.createError),
+      loadSynthesizer: async () => {
+        throw options.createError('Synthesizer must not be called in --dry-run mode.');
+      },
+    };
+  }
+
+  const setup = await verifyLocalSpeechSetup(
+    { lameBin: options.lameBin, config },
+    options.createError,
+  );
+  const connectionString = await fetchNeonDatabaseUrl(
+    options.neonCliVersion,
+    options.target,
+    options.targetName,
+    options.createError,
+  );
+  const storage = await fetchNeonStorageClient(
+    options.neonCliVersion,
+    options.target,
+    options.targetName,
+    options.createError,
+  );
+  log(`Resolved target ${options.targetName} via Neon CLI (database + storage).`);
+  log(`MP3 encoder: ${setup.encoder.description}.`);
+
+  const loadSynthesizer = async (): Promise<TSynthesizer> => {
+    const engine = await loadVerifiedSpeechEngine(setup, options.createError, config);
+    log(`Loaded ${setup.model.name} model from ${path.relative(repoRoot, setup.modelDir)}.`);
+    return options.createSynthesizer({
+      engine,
+      encoder: setup.encoder.encoder,
+      storage,
+      config,
+    });
+  };
+
+  return { connectionString, storage, loadSynthesizer };
 }

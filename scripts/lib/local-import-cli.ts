@@ -1,11 +1,14 @@
 // Shared command-line parsing, safe output formatting, safe error reporting, and Neon target
-// helpers for local import CLIs (`task import-articles` and `task import-vocabulary`).
+// helpers for local operator CLIs (`task import-articles`, `task import-vocabulary`, and
+// `task pregenerate-vocabulary-audio`).
 // None of these helpers ever echo secrets, connection strings, emails, or raw imported text.
 import { readFileSync } from 'node:fs';
 import {
   connectionStringArgs,
+  neonTarget,
   parseNeonTargets,
   readConnectionString,
+  requireTargetStorage,
   type NeonTarget,
   type NeonTargets,
 } from './neon-targets.ts';
@@ -85,6 +88,42 @@ export function parseImportFlags<Flag extends string>(
   }
 
   return { values, dryRun };
+}
+
+/** Rejects a filesystem path flag containing a NUL byte using `createError`. */
+export function validatePathFlag(
+  value: string,
+  optionName: string,
+  createError: (message: string) => Error,
+): string {
+  if (value.includes('\0')) {
+    throw createError(`${optionName} must not contain a NUL character.`);
+  }
+  return value;
+}
+
+/**
+ * Validates that `--target` names a configured Neon target (and, when `requireStorage` is true,
+ * that the target defines object storage configuration), wrapping errors with `createError`.
+ */
+export function validateTargetFlag(
+  targetName: string | undefined,
+  targets: NeonTargets,
+  createError: (message: string) => Error,
+  options: { requireStorage?: boolean } = {},
+): string {
+  if (!targetName) {
+    throw createError('Name the deployment target with --target <target>.');
+  }
+  try {
+    const target = neonTarget(targets, targetName);
+    if (options.requireStorage) {
+      requireTargetStorage(target, targetName);
+    }
+  } catch (error) {
+    throw createError(error instanceof Error ? error.message : 'Invalid target.');
+  }
+  return targetName;
 }
 
 const SAFE_REASON_CODE = /^[a-z0-9_]+$/;

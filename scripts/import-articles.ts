@@ -9,15 +9,10 @@
 // `neonctl` stdout into process memory only: they are never printed, written to disk, placed in
 // environment variables, or passed on any command line.
 import path from 'node:path';
-import {
-  createSpeechSynthesizer,
-  importLocalArticles,
-  type ArticleSynthesizerLoader,
-} from '../src/features/collection/index.ts';
+import { createSpeechSynthesizer, importLocalArticles } from '../src/features/collection/index.ts';
 import { sharedConfig } from '../src/lib/config/shared-config.ts';
 import { speechConfig } from '../src/lib/config/speech-config.ts';
 import { createDatabase } from '../src/lib/db/client.ts';
-import type { ObjectStorage } from '../src/lib/storage/object-storage.ts';
 import {
   describeImportError,
   formatImportItemLine,
@@ -27,31 +22,13 @@ import {
   parseImportArticlesArgs,
   type ImportArticlesCommand,
 } from './lib/import-articles-cli.ts';
-import { fetchNeonDatabaseUrl, readNeonTargetsFile } from './lib/local-import-cli.ts';
-import {
-  fetchNeonStorageClient,
-  loadVerifiedSpeechEngine,
-  verifyLocalSpeechSetup,
-  type VerifiedSpeechSetup,
-} from './lib/local-speech-setup.ts';
+import { readNeonTargetsFile } from './lib/local-import-cli.ts';
+import { prepareLocalSpeechRuntime, type LocalSpeechRuntime } from './lib/local-speech-setup.ts';
 import { neonTarget, type NeonTargets } from './lib/neon-targets.ts';
 import { repoRoot } from './lib/node-tools.ts';
 
 const targetsConfigFile = path.join(repoRoot, 'scripts', 'neon-targets.json');
 const createImportError = (message: string) => new ImportCommandError(message);
-
-const dryRunStorage: ObjectStorage = {
-  putObject: async () => {
-    throw new ImportCommandError('Storage must not be called in --dry-run mode.');
-  },
-  deleteObject: async () => {
-    throw new ImportCommandError('Storage must not be called in --dry-run mode.');
-  },
-};
-
-const dryRunSynthesizer: ArticleSynthesizerLoader = async () => {
-  throw new ImportCommandError('Synthesizer must not be called in --dry-run mode.');
-};
 
 function loadCommandAndTargets(): { command: ImportArticlesCommand; targets: NeonTargets } {
   const targets = readNeonTargetsFile(targetsConfigFile, createImportError);
@@ -69,61 +46,27 @@ try {
   process.exit(1);
 }
 
-const neonCliVersion = process.env.NEON_CLI_VERSION;
 const target = neonTarget(targets, command.target);
 
-let speechSetup: VerifiedSpeechSetup | undefined;
-let connectionString: string;
-let storage: ObjectStorage;
-
+let runtime: LocalSpeechRuntime<ReturnType<typeof createSpeechSynthesizer>>;
 try {
-  if (!command.dryRun) {
-    speechSetup = await verifyLocalSpeechSetup(
-      { lameBin: command.lameBin, config: speechConfig },
-      createImportError,
-    );
-  }
-  connectionString = await fetchNeonDatabaseUrl(
-    neonCliVersion,
+  runtime = await prepareLocalSpeechRuntime({
     target,
-    command.target,
-    createImportError,
-  );
-  if (command.dryRun) {
-    storage = dryRunStorage;
-    console.log(`Resolved target ${command.target} via Neon CLI (database, dry-run).`);
-  } else {
-    storage = await fetchNeonStorageClient(
-      neonCliVersion,
-      target,
-      command.target,
-      createImportError,
-    );
-    console.log(`Resolved target ${command.target} via Neon CLI (database + storage).`);
-    console.log(`MP3 encoder: ${speechSetup!.encoder.description}.`);
-  }
+    targetName: command.target,
+    neonCliVersion: process.env.NEON_CLI_VERSION,
+    dryRun: command.dryRun,
+    lameBin: command.lameBin,
+    config: speechConfig,
+    createError: createImportError,
+    createSynthesizer: ({ engine, encoder, storage, config }) =>
+      createSpeechSynthesizer({ engine, encoder, storage, config }),
+  });
 } catch (error) {
   console.error(describeImportError(error));
   process.exit(1);
 }
 
-const synthesizer: ArticleSynthesizerLoader = command.dryRun
-  ? dryRunSynthesizer
-  : async () => {
-      const setup = speechSetup!;
-      const engine = await loadVerifiedSpeechEngine(setup, createImportError, speechConfig);
-      console.log(
-        `Loaded ${setup.model.name} model from ${path.relative(repoRoot, setup.modelDir)}.`,
-      );
-      return createSpeechSynthesizer({
-        engine,
-        encoder: setup.encoder.encoder,
-        storage,
-        config: speechConfig,
-      });
-    };
-
-const { database, client } = createDatabase(connectionString, {
+const { database, client } = createDatabase(runtime.connectionString, {
   max: 1,
   applicationName: 'vexto-import-articles',
 });
@@ -135,8 +78,8 @@ try {
     categoryKey: command.categoryKey,
     dryRun: command.dryRun,
     database,
-    storage,
-    synthesizer,
+    storage: runtime.storage,
+    synthesizer: runtime.loadSynthesizer,
     onProgress: (event) => {
       console.log(formatImportItemLine(event, command.dryRun));
     },

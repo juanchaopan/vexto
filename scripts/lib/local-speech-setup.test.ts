@@ -34,6 +34,7 @@ vi.mock('../../src/lib/storage/object-storage.ts', () => ({
 
 vi.mock('./node-tools.ts', () => ({
   pnpmSecretOutput: pnpmSecretOutputMock,
+  repoRoot: '/repo',
 }));
 
 vi.mock('./speech-model.ts', () => ({
@@ -46,6 +47,7 @@ import {
   fetchNeonStorageClient,
   loadVerifiedSpeechEngine,
   modelFileError,
+  prepareLocalSpeechRuntime,
   verifyLocalSpeechSetup,
 } from './local-speech-setup.ts';
 
@@ -279,5 +281,107 @@ describe('fetchNeonStorageClient', () => {
     );
     expect((revealError as Error).message).not.toContain(tokenSecret);
     expect((revealError as Error).message).not.toContain(s3Secret);
+  });
+});
+
+describe('prepareLocalSpeechRuntime', () => {
+  const dbUrl = 'postgresql://user:secret-pass@db.example.test/neondb';
+  const tokenSecret = 'tok_staging_runtime_11';
+  const s3Secret = 'neon_s3_runtime_secret_99';
+
+  it('fetches only the database URL in dry-run mode and guards storage and synthesizer', async () => {
+    pnpmSecretOutputMock.mockResolvedValueOnce(`${dbUrl}\n`);
+    const logs: string[] = [];
+    const createSynthesizer = vi.fn();
+
+    const runtime = await prepareLocalSpeechRuntime({
+      target: sampleTarget,
+      targetName: 'staging',
+      neonCliVersion: '2.21.0',
+      dryRun: true,
+      createError: makeError,
+      createSynthesizer,
+      log: (line) => logs.push(line),
+    });
+
+    expect(runtime.connectionString).toBe(dbUrl);
+    expect(logs).toEqual(['Resolved target staging via Neon CLI (database, dry-run).']);
+    expect(resolveLocalMp3EncoderMock).not.toHaveBeenCalled();
+    expect(createObjectStorageMock).not.toHaveBeenCalled();
+    expect(createSynthesizer).not.toHaveBeenCalled();
+
+    await expect(
+      runtime.storage.putObject('speech/a.mp3', new Uint8Array(), 'audio/mpeg'),
+    ).rejects.toThrow(TestSetupError);
+    await expect(
+      runtime.storage.putObject('speech/a.mp3', new Uint8Array(), 'audio/mpeg'),
+    ).rejects.toThrow('Storage must not be called in --dry-run mode.');
+    await expect(runtime.storage.deleteObject('speech/a.mp3')).rejects.toThrow(
+      'Storage must not be called in --dry-run mode.',
+    );
+    await expect(runtime.loadSynthesizer()).rejects.toThrow(TestSetupError);
+    await expect(runtime.loadSynthesizer()).rejects.toThrow(
+      'Synthesizer must not be called in --dry-run mode.',
+    );
+  });
+
+  it('verifies local speech setup, fetches database and storage, and lazily loads the synthesizer', async () => {
+    const fakeStorage: ObjectStorage = { putObject: vi.fn(), deleteObject: vi.fn() };
+    const fakeEngine = { sampleRate: 24_000, synthesize: vi.fn() } as unknown as SpeechEngine;
+    const fakeSynthesizer = { synthesize: vi.fn() };
+    const modelDir = `/repo/.models/supertonic-3/${sampleModel.revision}`;
+
+    resolveLocalMp3EncoderMock.mockReturnValue(sampleEncoder);
+    readSpeechModelMock.mockReturnValue(sampleModel);
+    localModelDirMock.mockReturnValue(modelDir);
+    matchesChecksumMock.mockResolvedValue(true);
+    createObjectStorageMock.mockReturnValue(fakeStorage);
+    loadSpeechEngineMock.mockResolvedValue(fakeEngine);
+    pnpmSecretOutputMock
+      .mockResolvedValueOnce(`${dbUrl}\n`)
+      .mockResolvedValueOnce(
+        JSON.stringify([
+          { token_id: tokenSecret, name: 'vexto-staging', scopes: ['storage:write'] },
+        ]),
+      )
+      .mockResolvedValueOnce(
+        JSON.stringify({ token_id: tokenSecret, s3_secret_access_key: s3Secret }),
+      );
+
+    const logs: string[] = [];
+    const createSynthesizer = vi.fn(() => fakeSynthesizer);
+
+    const runtime = await prepareLocalSpeechRuntime({
+      target: sampleTarget,
+      targetName: 'staging',
+      neonCliVersion: '2.21.0',
+      dryRun: false,
+      lameBin: '/usr/bin/lame',
+      createError: makeError,
+      createSynthesizer,
+      log: (line) => logs.push(line),
+    });
+
+    expect(runtime.connectionString).toBe(dbUrl);
+    expect(runtime.storage).toBe(fakeStorage);
+    expect(logs).toEqual([
+      'Resolved target staging via Neon CLI (database + storage).',
+      'MP3 encoder: lame (test).',
+    ]);
+    expect(loadSpeechEngineMock).not.toHaveBeenCalled();
+    expect(createSynthesizer).not.toHaveBeenCalled();
+
+    const loaded = await runtime.loadSynthesizer();
+    expect(loaded).toBe(fakeSynthesizer);
+    expect(loadSpeechEngineMock).toHaveBeenCalledTimes(1);
+    expect(createSynthesizer).toHaveBeenCalledWith({
+      engine: fakeEngine,
+      encoder: sampleEncoder.encoder,
+      storage: fakeStorage,
+      config: expect.any(Object),
+    });
+    expect(logs[2]).toMatch(
+      /^Loaded supertonic-3 model from \.models[/\\]supertonic-3[/\\]a{40}\.$/,
+    );
   });
 });

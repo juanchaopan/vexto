@@ -10,7 +10,10 @@ import {
   readNeonTargetsFile,
   sanitizeReasonCode,
   stripControlChars,
+  validatePathFlag,
+  validateTargetFlag,
 } from './local-import-cli.ts';
+import type { NeonTargets } from './neon-targets.ts';
 import { withTempDir } from './node-tools.ts';
 
 class TestCliError extends Error {}
@@ -41,6 +44,45 @@ describe('local-import-cli', () => {
     expect(() => parseImportFlags(['positional'], allowed, makeError)).toThrow(
       /Unexpected argument "positional"/,
     );
+  });
+
+  it('validates path flags for NUL bytes and target flags with optional storage checks', () => {
+    expect(validatePathFlag('/usr/bin/lame', '--lame', makeError)).toBe('/usr/bin/lame');
+    expect(() => validatePathFlag('bad\0path', '--input', makeError)).toThrow(TestCliError);
+    expect(() => validatePathFlag('bad\0path', '--input', makeError)).toThrow(
+      '--input must not contain a NUL character.',
+    );
+
+    const targets: NeonTargets = {
+      staging: {
+        projectId: 'proj-1',
+        branchId: 'br-1',
+        storage: {
+          bucket: 'bucket-1',
+          endpoint: 'https://storage.example.test',
+          region: 'us-east-2',
+          credentialName: 'cred-1',
+        },
+      },
+      production: { projectId: 'proj-2', branchId: 'br-2' },
+    };
+
+    expect(validateTargetFlag('staging', targets, makeError, { requireStorage: true })).toBe(
+      'staging',
+    );
+    expect(validateTargetFlag('production', targets, makeError)).toBe('production');
+    expect(validateTargetFlag('production', targets, makeError, { requireStorage: false })).toBe(
+      'production',
+    );
+    expect(() => validateTargetFlag(undefined, targets, makeError)).toThrow(
+      'Name the deployment target with --target <target>.',
+    );
+    expect(() => validateTargetFlag('missing', targets, makeError)).toThrow(
+      /Unknown target "missing"/,
+    );
+    expect(() =>
+      validateTargetFlag('production', targets, makeError, { requireStorage: true }),
+    ).toThrow(/Target "production" has no storage configuration/);
   });
 
   it('strips control characters, sanitizes reason codes, and formats summary counts', () => {
