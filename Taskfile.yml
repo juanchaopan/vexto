@@ -7,8 +7,9 @@ vars:
   # The Vercel CLI runs through pnpm dlx at the version the deployment workflow uses.
   # renovate: datasource=npm depName=vercel
   VERCEL_CLI_VERSION: 66.6.0
-  # The Neon CLI runs through pnpm dlx; `task member`, `task import-articles` and
-  # `task import-vocabulary` use it to get target credentials.
+  # The Neon CLI runs through pnpm dlx; `task member`, `task import-articles`,
+  # `task import-vocabulary` and `task pregenerate-vocabulary-audio` use it to get target
+  # credentials.
   # renovate: datasource=npm depName=neonctl
   NEON_CLI_VERSION: 9.9.3
 
@@ -220,3 +221,13 @@ tasks:
       NEON_CLI_VERSION: '{{.NEON_CLI_VERSION}}'
     cmds:
       - node scripts/import-vocabulary.ts {{.CLI_ARGS}}
+
+  # Local offline pre-generation of missing vocabulary card word and example audio into a target
+  # database and object storage bucket. Both the database connection string and branch storage
+  # credentials come from the Neon CLI and stay in memory.
+  pregenerate-vocabulary-audio:
+    desc: 'Pre-generate missing vocabulary card audio offline: task pregenerate-vocabulary-audio -- --target <target> [--dry-run] [--lame <path>]'
+    env:
+      NEON_CLI_VERSION: '{{.NEON_CLI_VERSION}}'
+    cmds:
+      - node scripts/pregenerate-vocabulary-audio.ts {{.CLI_ARGS}}

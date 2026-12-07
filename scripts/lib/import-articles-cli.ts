@@ -13,8 +13,10 @@ import {
   parseImportFlags,
   sanitizeReasonCode,
   stripControlChars,
+  validatePathFlag,
+  validateTargetFlag,
 } from './local-import-cli.ts';
-import { neonTarget, requireTargetStorage, type NeonTargets } from './neon-targets.ts';
+import type { NeonTargets } from './neon-targets.ts';
 
 export { formatImportSummary };
 
@@ -44,27 +46,7 @@ const VALUE_OPTIONS = new Set<ValueOptionName>([
   '--lame',
 ]);
 
-function validateSafePath(value: string, optionName: string): string {
-  if (value.includes('\0')) {
-    throw new ImportCommandError(`${optionName} must not contain a NUL character.`);
-  }
-  return value;
-}
-
-function resolveTarget(targetName: string | undefined, targets: NeonTargets, dryRun: boolean) {
-  if (!targetName) {
-    throw new ImportCommandError('Name the deployment target with --target <target>.');
-  }
-  try {
-    const target = neonTarget(targets, targetName);
-    if (!dryRun) {
-      requireTargetStorage(target, targetName);
-    }
-  } catch (error) {
-    throw new ImportCommandError(error instanceof Error ? error.message : 'Invalid target.');
-  }
-  return targetName;
-}
+const createImportError = (message: string) => new ImportCommandError(message);
 
 function resolveSourceAndCategory(
   sourceKey: string | undefined,
@@ -97,17 +79,18 @@ export function parseImportArticlesArgs(
   shared: SharedConfig,
   targets: NeonTargets,
 ): ImportArticlesCommand {
-  const { values, dryRun } = parseImportFlags(
-    argv,
-    VALUE_OPTIONS,
-    (message) => new ImportCommandError(message),
-  );
+  const { values, dryRun } = parseImportFlags(argv, VALUE_OPTIONS, createImportError);
   if (!values['--input']) {
     throw new ImportCommandError('Name the local file or directory with --input <path>.');
   }
-  const inputPath = validateSafePath(values['--input'], '--input');
-  const lameBin = values['--lame'] ? validateSafePath(values['--lame'], '--lame') : undefined;
-  const target = resolveTarget(values['--target'], targets, dryRun);
+  const inputPath = validatePathFlag(values['--input'], '--input', createImportError);
+  const lameBin =
+    values['--lame'] !== undefined
+      ? validatePathFlag(values['--lame'], '--lame', createImportError)
+      : undefined;
+  const target = validateTargetFlag(values['--target'], targets, createImportError, {
+    requireStorage: !dryRun,
+  });
   const { feedKey, categoryKey } = resolveSourceAndCategory(
     values['--source'],
     values['--category'],

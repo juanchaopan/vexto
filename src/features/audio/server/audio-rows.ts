@@ -19,6 +19,8 @@ export type LiveAudioRow = {
   durationMs: number | null;
 };
 
+export type ClaimedAudioRow = { row: LiveAudioRow; created: boolean };
+
 /**
  * The predicate of the partial unique index on cache_key, written as a literal: ON CONFLICT
  * finds the index only when its WHERE implies the index's own.
@@ -52,31 +54,51 @@ export type AudioRowRequest = {
   version: AudioVersion;
 };
 
+const MAX_CLAIM_ATTEMPTS = 2;
+
+/**
+ * The live row of the cache key, inserting a `pending` one when there is none and reporting
+ * whether this call inserted the row (`created: true`) or found an existing one. Retries once if a
+ * conflicting `pending` row is retired or deleted between the conflict and the follow-up lookup.
+ */
+export async function claimLiveAudioRow(
+  executor: Executor,
+  request: AudioRowRequest,
+): Promise<ClaimedAudioRow> {
+  for (let attempt = 0; attempt < MAX_CLAIM_ATTEMPTS; attempt += 1) {
+    const existing = await findLiveAudio(executor, request.cacheKey);
+    if (existing) {
+      return { row: existing, created: false };
+    }
+    const id = randomUUID();
+    const [inserted] = await executor
+      .insert(audioAssets)
+      .values({
+        id,
+        cacheKey: request.cacheKey,
+        objectKey: request.objectKeyOf(id),
+        state: 'pending',
+        ...request.version,
+      })
+      .onConflictDoNothing({ target: audioAssets.cacheKey, where: uniqueAmongLive })
+      .returning(liveColumns);
+    if (inserted) {
+      return { row: inserted as LiveAudioRow, created: true };
+    }
+    const row = await findLiveAudio(executor, request.cacheKey);
+    if (row) {
+      return { row, created: false };
+    }
+  }
+  throw new Error('The audio row of the cache key was retired as it was made.');
+}
+
 /** The live row of the cache key, inserting a `pending` one when there is none. */
 export async function liveAudioRow(
   executor: Executor,
   request: AudioRowRequest,
 ): Promise<LiveAudioRow> {
-  const existing = await findLiveAudio(executor, request.cacheKey);
-  if (existing) {
-    return existing;
-  }
-  const id = randomUUID();
-  await executor
-    .insert(audioAssets)
-    .values({
-      id,
-      cacheKey: request.cacheKey,
-      objectKey: request.objectKeyOf(id),
-      state: 'pending',
-      ...request.version,
-    })
-    .onConflictDoNothing({ target: audioAssets.cacheKey, where: uniqueAmongLive });
-  const row = await findLiveAudio(executor, request.cacheKey);
-  if (!row) {
-    throw new Error('The audio row of the cache key was retired as it was made.');
-  }
-  return row;
+  return (await claimLiveAudioRow(executor, request)).row;
 }
 
 /**
@@ -94,4 +116,45 @@ export async function markAudioReady(
     .where(and(eq(audioAssets.id, audioId), eq(audioAssets.state, 'pending')))
     .returning({ id: audioAssets.id });
   return marked.length === 1;
+}
+
+/**
+ * Deletes an audio row only while it is still `pending`, so an aborted pre-upload synthesis never
+ * removes a row that transitioned to `ready` or `retiring`.
+ */
+export async function deletePendingAudio(executor: Executor, audioId: string): Promise<boolean> {
+  const deleted = await executor
+    .delete(audioAssets)
+    .where(and(eq(audioAssets.id, audioId), eq(audioAssets.state, 'pending')))
+    .returning({ id: audioAssets.id });
+  return deleted.length === 1;
+}
+
+/**
+ * Transitions a single `pending` audio row to `retiring` so an ambiguous post-upload failure never
+ * deletes an object whose row already committed as `ready`, and leaves a trackable `retiring` row
+ * if object deletion fails.
+ */
+export async function retirePendingAudioRow(executor: Executor, audioId: string): Promise<boolean> {
+  const retired = await executor
+    .update(audioAssets)
+    .set({ state: 'retiring' })
+    .where(and(eq(audioAssets.id, audioId), eq(audioAssets.state, 'pending')))
+    .returning({ id: audioAssets.id });
+  return retired.length === 1;
+}
+
+/**
+ * Deletes an audio row only while it is `retiring`, after its uploaded object has been removed
+ * from storage.
+ */
+export async function deleteRetiringAudioRow(
+  executor: Executor,
+  audioId: string,
+): Promise<boolean> {
+  const deleted = await executor
+    .delete(audioAssets)
+    .where(and(eq(audioAssets.id, audioId), eq(audioAssets.state, 'retiring')))
+    .returning({ id: audioAssets.id });
+  return deleted.length === 1;
 }

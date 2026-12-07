@@ -8,6 +8,7 @@ import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   actAsClerkUser,
+  flushAfterTasks,
   signInAsMember,
   signOutOfClerk,
 } from '../../../features/account/testing.ts';
@@ -45,7 +46,8 @@ beforeAll(() => {
   openai.server.listen();
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await flushAfterTasks();
   openai.reset();
 });
 

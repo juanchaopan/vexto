@@ -49,16 +49,46 @@ import {
   sameWordCards,
   savedCardOf,
   type CardSource,
+  type CardView,
 } from './card-store.ts';
 import { vocabularyListRequest } from './vocabulary-request.ts';
 import { meaningMatchTask, translationTask } from './vocabulary-tasks.ts';
+
+export type VocabularySpeechItem = {
+  /** The word's lemma or example sentence, as stored. */
+  text: string;
+  kind: 'word' | 'example';
+};
+
+export type VocabularySpeechHooks = {
+  /** Schedules background speech pre-synthesis after a vocabulary write commits. */
+  preSynthesize(items: readonly VocabularySpeechItem[]): void;
+};
 
 export type VocabularyDependencies = {
   /** The AI client and parameters, made only when a call is needed. */
   model?: () => ModelServices;
   /** Where the Translate options' IDs and order come from. */
   random?: TranslationRandom;
+  /** Background speech pre-synthesis hooks for committed card writes. */
+  speech?: VocabularySpeechHooks;
 };
+
+function cardSpeechItems(card: CardView): VocabularySpeechItem[] {
+  return [
+    { text: card.lemma, kind: 'word' },
+    ...card.examples.map((example) => ({ text: example.text, kind: 'example' as const })),
+  ];
+}
+
+function triggerPreSynthesis(
+  speech: VocabularySpeechHooks | undefined,
+  items: readonly VocabularySpeechItem[],
+): void {
+  if (items.length > 0) {
+    speech?.preSynthesize(items);
+  }
+}
 
 const cryptoRandom: TranslationRandom = {
   id: () => randomUUID(),
@@ -181,6 +211,7 @@ function saveWrites(
   plan: SavePlan,
   final: boolean,
   random: TranslationRandom,
+  onCreated: (items: readonly VocabularySpeechItem[]) => void,
 ) {
   return async (tx: Transaction): Promise<ApiResult> => {
     const source = await cardSourceOf(tx, ownerId, lookupId);
@@ -203,7 +234,13 @@ function saveWrites(
     }
     const options = translationSet(source, plan.distractors, random);
     const cardId = await insertCard(tx, ownerId, source, options);
-    return dataResult(await readCard(tx, ownerId, cardId), 201);
+    const card = await readCard(tx, ownerId, cardId);
+    if (!card) {
+      throw new Error('A card that was just created could not be read.');
+    }
+    const answer = dataResult(card, 201);
+    onCreated(cardSpeechItems(card));
+    return answer;
   };
 }
 
@@ -216,7 +253,7 @@ export type SaveTarget = { lookupId: string; operationId: string };
 export async function saveCardResult(
   member: RequestMember,
   target: SaveTarget,
-  { model = modelServices, random = cryptoRandom }: VocabularyDependencies = {},
+  { model = modelServices, random = cryptoRandom, speech }: VocabularyDependencies = {},
 ): Promise<ApiResult> {
   const { ownerId, requestId } = member;
   const operation: Operation = {
@@ -231,14 +268,19 @@ export async function saveCardResult(
   }
   for (let attempt = 0; ; attempt += 1) {
     const plan = await planSave(ownerId, target.lookupId, model);
+    const speechItems: VocabularySpeechItem[] = [];
     try {
-      return await inTransaction((tx) =>
+      const result = await inTransaction((tx) =>
         runOperation(
           tx,
           { ...operation, requestId },
-          saveWrites(ownerId, target.lookupId, plan, attempt > 0, random),
+          saveWrites(ownerId, target.lookupId, plan, attempt > 0, random, (items) => {
+            speechItems.push(...items);
+          }),
         ),
       );
+      triggerPreSynthesis(speech, speechItems);
+      return result;
     } catch (error) {
       if (!(error instanceof PlanOutdated) || attempt > 0) {
         throw error;
@@ -268,7 +310,7 @@ const sameTime = (a: string, b: string) => Date.parse(a) === Date.parse(b);
 export async function replaceCardResult(
   member: RequestMember,
   target: ReplaceTarget,
-  { model = modelServices, random = cryptoRandom }: VocabularyDependencies = {},
+  { model = modelServices, random = cryptoRandom, speech }: VocabularyDependencies = {},
 ): Promise<ApiResult> {
   const { ownerId, requestId } = member;
   const database = getDatabase();
@@ -306,7 +348,8 @@ export async function replaceCardResult(
       meaning: { meaningZh: source.meaningZh, examples: examplesOf(source) },
     }),
   );
-  return inTransaction((tx) =>
+  const speechItems: VocabularySpeechItem[] = [];
+  const result = await inTransaction((tx) =>
     runOperation(tx, { ...operation, requestId }, async (work) => {
       const current = await cardHeadOf(work, ownerId, target.cardId, true);
       if (!current) {
@@ -328,9 +371,17 @@ export async function replaceCardResult(
         latest,
         translationSet(latest, distractors, random),
       );
-      return dataResult(await readCard(work, ownerId, target.cardId));
+      const replaced = await readCard(work, ownerId, target.cardId);
+      if (!replaced) {
+        throw new Error('A card that was just replaced could not be read.');
+      }
+      const answer = dataResult(replaced);
+      speechItems.push(...cardSpeechItems(replaced));
+      return answer;
     }),
   );
+  triggerPreSynthesis(speech, speechItems);
+  return result;
 }
 
 export type CardExampleTarget = { cardId: string; exampleId: string; operationId: string };
@@ -339,7 +390,7 @@ export type CardExampleTarget = { cardId: string; exampleId: string; operationId
 export async function refreshCardExampleResult(
   member: RequestMember,
   target: CardExampleTarget,
-  { model = modelServices }: Pick<VocabularyDependencies, 'model'> = {},
+  { model = modelServices, speech }: Pick<VocabularyDependencies, 'model' | 'speech'> = {},
 ): Promise<ApiResult> {
   const { ownerId, requestId } = member;
   const database = getDatabase();
@@ -376,14 +427,20 @@ export async function refreshCardExampleResult(
       existingExamples: existing.map((other) => other.text),
     }),
   );
-  return inTransaction((tx) =>
+  const speechItems: VocabularySpeechItem[] = [];
+  const result = await inTransaction((tx) =>
     runOperation(tx, { ...operation, requestId }, async (work) => {
       if (!(await cardHeadOf(work, ownerId, target.cardId, true))) {
         throw cardNotFound();
       }
-      return dataResult(await replaceCardExample(work, target.cardId, target.exampleId, example));
+      const updated = await replaceCardExample(work, target.cardId, target.exampleId, example);
+      const answer = dataResult(updated);
+      speechItems.push({ text: updated.text, kind: 'example' });
+      return answer;
     }),
   );
+  triggerPreSynthesis(speech, speechItems);
+  return result;
 }
 
 export type DeleteTarget = { cardId: string; operationId: string };

@@ -256,6 +256,8 @@ Cache-Control: no-store
 | 响应 | 201，新词卡，字段和“一张词卡”相同                                |
 | 错误 | 404（查词结果不存在）、409 `DUPLICATE_WORD`、409 `CONFLICT`、503 |
 
+本次实际创建成功（201）后，服务端在返回响应后经 `after()` 后台串行预合成该词卡的词条（`word_tts`）与全部例句（`example_tts`）读音，已有 `ready` 音频时跳过；`operationId` 重放、409 `DUPLICATE_WORD` / `CONFLICT` 或校验失败不触发，预合成失败仅记脱敏警告日志，不影响本接口响应。
+
 ### 替换已存的词卡
 
 | 项   | 内容                                                                                     |
@@ -265,6 +267,8 @@ Cache-Control: no-store
 | 响应 | 200，替换后的词卡                                                                        |
 | 错误 | 404、409 `CONFLICT`（`updatedAt` 不一致）、422（词条或词性和词卡不同）、503              |
 
+本次实际替换成功（200）后，服务端在返回响应后经 `after()` 后台串行预合成替换后词卡的词条（`word_tts`）与全部新例句（`example_tts`）读音，已有 `ready` 音频时跳过；`operationId` 重放或任意失败响应不触发，预合成失败仅记脱敏警告日志，不影响本接口响应。
+
 ### 刷新词卡的一条例句
 
 | 项   | 内容                                                   |
@@ -273,6 +277,8 @@ Cache-Control: no-store
 | 请求 | `{ operationId }`                                      |
 | 响应 | 200，新的例句 `{ id, position, text, targetRanges }`   |
 | 错误 | 404、409 `CONFLICT`、503                               |
+
+本次实际刷新成功（200）后，服务端在返回响应后经 `after()` 后台预合成新例句（`example_tts`）读音，已有 `ready` 音频时跳过；`operationId` 重放或任意失败响应不触发，预合成失败仅记脱敏警告日志，不影响本接口响应。
 
 ### 删除一张词卡
 
@@ -437,4 +443,35 @@ Verified active member in target database.
 Summary: total=3 imported=2 skipped_duplicate=1 skipped_invalid=0 failed=0
 ```
 
-Last changed: #46 (2026-12-05)
+## 本机词卡读音预生成命令 task pregenerate-vocabulary-audio
+
+项目所有者在本机运行，为目标环境（`staging` 或 `production`）中全部成员的所有词卡（含已归档）离线预生成缺失的词条与例句读音并上传至对象存储。脚本入口在 `scripts/pregenerate-vocabulary-audio.ts`，不通过 GitHub Actions 或 Web 接口执行。
+
+| 项       | 内容                                                                                                                                                                                                                   |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 命令     | `task pregenerate-vocabulary-audio -- --target <环境> [--dry-run] [--lame <路径>]`                                                                                                                                     |
+| 参数     | `--target`：必填，`scripts/neon-targets.json` 中配置的目标名（如 `staging`、`production`）；`--dry-run`：可选，仅查库去重并统计待补齐与已跳过数量；`--lame`：可选，覆盖本机 `lame` 可执行文件路径（也可设 `LAME_BIN`） |
+| 前置依赖 | 本机已通过 `pnpm dlx neonctl@<版本> auth` 登录 Neon；非 `--dry-run` 时已执行 `task model-download`，且具备本机 `lame` 或已构建本机 `vexto-worker:local` Docker 镜像                                                    |
+| 凭据读取 | 经 `neonctl` 按 `scripts/neon-targets.json` 读取目标数据库连接串到进程内存（非 `--dry-run` 时同时读取目标分支对象存储 S3 凭据），不写文件、不进命令行、不打印；测试支持显式注入依赖                                    |
+| 写入     | 仅对缺失读音的唯一规范文本写入 `audio_assets`（`ready`）及目标对象存储的 `speech/<音频 ID>.mp3`；不写 `usage_records`、`job_leases`、`synthesis_cpu_months`，不触发存储淘汰                                            |
+| 退出码   | `0`：全部唯一文本均已合成或已有 `ready` 跳过（含 `--dry-run` 无错误且 `skipped_invalid = 0`）；非 `0`：参数/配置/前置条件/凭据/数据库错误，或存在 `failed > 0` 或 `skipped_invalid > 0`                                |
+
+终端输出示例（仅显示目标名、序号、状态、音频时长、错误类别码与汇总计数，绝不打印词条、例句正文、成员邮箱或凭据）：
+
+```text
+$ task pregenerate-vocabulary-audio -- --target staging --dry-run
+Resolved target staging via Neon CLI (database, dry-run).
+Scanned vocabulary audio candidates: total=120 missing=45 skipped_ready=75 skipped_invalid=0
+Summary: total=120 synthesized=0 missing=45 skipped_ready=75 skipped_invalid=0 failed=0
+
+$ task pregenerate-vocabulary-audio -- --target staging
+Resolved target staging via Neon CLI (database + storage).
+MP3 encoder: docker (vexto-worker:local).
+Loaded Supertonic 3 model from .models/supertonic-3/aafc6e32416a594460b32413efc49d7fe4ce6d46.
+[1/45] audio #1 -> synthesized (1.2s audio)
+[2/45] audio #2 -> synthesized (3.8s audio)
+...
+Summary: total=120 synthesized=45 missing=0 skipped_ready=75 skipped_invalid=0 failed=0
+```
+
+Last changed: #53 (2026-12-06)

@@ -27,6 +27,8 @@ export {
   saveCardResult,
   vocabularyListResult,
   type VocabularyDependencies,
+  type VocabularySpeechHooks,
+  type VocabularySpeechItem,
 } from './server/vocabulary-api.ts';
 export {
   bulkDeleteRequest,
