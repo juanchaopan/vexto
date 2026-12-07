@@ -1,5 +1,5 @@
-import { cleanup, render, screen, within } from '@testing-library/react';
-import { useState } from 'react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { createRef, useState, type RefObject } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { FilterControl, SortControl, type SortDirection } from './list-controls.tsx';
@@ -14,7 +14,13 @@ const options = [
   { value: 'c', name: 'Gamma' },
 ];
 
-function Filter({ onApply }: { onApply: (values: string[]) => void }) {
+function Filter({
+  onApply,
+  triggerRef,
+}: {
+  onApply: (values: string[]) => void;
+  triggerRef?: RefObject<HTMLButtonElement | null>;
+}) {
   const [selected, setSelected] = useState<string[]>([]);
   return (
     <>
@@ -24,6 +30,7 @@ function Filter({ onApply }: { onApply: (values: string[]) => void }) {
         icon="building-2"
         options={options}
         selected={selected}
+        triggerRef={triggerRef}
         onApply={(values) => {
           onApply(values);
           setSelected(values);
@@ -151,21 +158,106 @@ describe('FilterControl', () => {
       dialog.remove();
     }
   });
+
+  it('navigates options with ArrowUp/ArrowDown, toggles with Space, and applies with Enter without hijacking Clear or Close', async () => {
+    const onApply = vi.fn();
+    const triggerRef = createRef<HTMLButtonElement | null>();
+    render(<Filter onApply={onApply} triggerRef={triggerRef} />);
+    const trigger = screen.getByRole('button', { name: 'Filter Source' });
+    expect(triggerRef.current).toBe(trigger);
+
+    triggerRef.current?.click();
+    const openPanel = await waitFor(() => {
+      const dialog = panel();
+      expect(dialog).not.toBeNull();
+      return dialog!;
+    });
+    const alpha = within(openPanel).getByRole('checkbox', { name: 'Alpha' });
+    const beta = within(openPanel).getByRole('checkbox', { name: 'Beta' });
+    const gamma = within(openPanel).getByRole('checkbox', { name: 'Gamma' });
+    await waitFor(() => expect(document.activeElement).toBe(alpha));
+
+    // Clamp at top, move down through all options and clamp at bottom.
+    await userEvent.keyboard('{ArrowUp}');
+    expect(document.activeElement).toBe(alpha);
+    await userEvent.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(beta);
+    await userEvent.keyboard(' ');
+    expect(beta).toBeChecked();
+
+    await userEvent.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(gamma);
+    await userEvent.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(gamma);
+    await userEvent.keyboard(' ');
+    expect(gamma).toBeChecked();
+
+    await userEvent.keyboard('{ArrowUp}');
+    expect(document.activeElement).toBe(beta);
+
+    // Enter inside the option list applies and returns focus to the trigger.
+    await userEvent.keyboard('{Enter}');
+    expect(onApply).toHaveBeenCalledWith(['b', 'c']);
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // Reopen: Enter on Clear only clears drafts, and Enter on Close cancels without applying.
+    triggerRef.current?.click();
+    const reopened = await waitFor(() => {
+      const dialog = panel();
+      expect(dialog).not.toBeNull();
+      return dialog!;
+    });
+    within(reopened).getByRole('button', { name: 'Clear' }).focus();
+    await userEvent.keyboard('{Enter}');
+    expect(panel()).not.toBeNull();
+    expect(within(reopened).getByRole('checkbox', { name: 'Beta' })).not.toBeChecked();
+    expect(onApply).toHaveBeenCalledOnce();
+
+    within(reopened).getByRole('button', { name: 'Close filter' }).focus();
+    await userEvent.keyboard('{Enter}');
+    expect(panel()).toBeNull();
+    expect(onApply).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('discards unsaved checkbox changes on Escape and returns focus to the trigger', async () => {
+    const onApply = vi.fn();
+    render(<Filter onApply={onApply} />);
+    const trigger = screen.getByRole('button', { name: 'Filter Source' });
+    await userEvent.click(trigger);
+
+    const openPanel = panel()!;
+    const alpha = within(openPanel).getByRole('checkbox', { name: 'Alpha' });
+    await waitFor(() => expect(document.activeElement).toBe(alpha));
+    await userEvent.keyboard(' ');
+    expect(alpha).toBeChecked();
+
+    await userEvent.keyboard('{Escape}');
+    expect(panel()).toBeNull();
+    expect(onApply).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger).toHaveAttribute('aria-pressed', 'false');
+  });
 });
 
 const fields = [
   { value: 'word', label: 'Word' },
   { value: 'next', label: 'Next' },
+  { value: 'saved', label: 'Saved' },
 ] as const;
 
-function Sort() {
-  const [field, setField] = useState<'word' | 'next'>('word');
+type Field = (typeof fields)[number]['value'];
+
+function Sort({ triggerRef }: { triggerRef?: RefObject<HTMLButtonElement | null> }) {
+  const [field, setField] = useState<Field>('word');
   const [direction, setDirection] = useState<SortDirection>('asc');
   return (
     <SortControl
       fields={fields}
       field={field}
       direction={direction}
+      triggerRef={triggerRef}
       onField={setField}
       onDirection={setDirection}
     />
@@ -192,5 +284,42 @@ describe('SortControl', () => {
     );
     await userEvent.click(within(sort).getByRole('button', { name: 'Close sort' }));
     expect(screen.getByRole('button', { name: 'Sort by Next, descending' })).toBeVisible();
+  });
+
+  it('opens via triggerRef, moves across sort fields with ArrowDown/ArrowUp, and closes with Escape', async () => {
+    const triggerRef = createRef<HTMLButtonElement | null>();
+    render(<Sort triggerRef={triggerRef} />);
+    const trigger = screen.getByRole('button', { name: 'Sort by Word, ascending' });
+    expect(triggerRef.current).toBe(trigger);
+
+    triggerRef.current?.click();
+    const sort = await screen.findByRole('dialog', { name: 'Sort' });
+    const wordRadio = within(sort).getByRole('radio', { name: 'Word' });
+    const nextRadio = within(sort).getByRole('radio', { name: 'Next' });
+    const savedRadio = within(sort).getByRole('radio', { name: 'Saved' });
+    await waitFor(() => expect(document.activeElement).toBe(wordRadio));
+
+    await userEvent.keyboard('{ArrowDown}');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(nextRadio);
+      expect(nextRadio).toBeChecked();
+    });
+
+    await userEvent.keyboard('{ArrowDown}');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(savedRadio);
+      expect(savedRadio).toBeChecked();
+    });
+
+    await userEvent.keyboard('{ArrowUp}');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(nextRadio);
+      expect(nextRadio).toBeChecked();
+    });
+
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Sort' })).toBeNull();
+    const updatedTrigger = screen.getByRole('button', { name: 'Sort by Next, ascending' });
+    expect(document.activeElement).toBe(updatedTrigger);
   });
 });

@@ -2,18 +2,52 @@
 
 // The filter and sort controls above a list (.docs/design/screens.md, 筛选和排序浮层), shared by
 // Articles and Vocabulary. A filter is an icon button that opens a panel of checkboxes with Clear
-// and Apply; closing it without Apply changes nothing, and an active filter's button is
+// and Apply; ArrowUp/ArrowDown moves across options, Space toggles, Enter inside the option list
+// applies and closes, and closing without Apply changes nothing. An active filter's button is
 // highlighted and names what is chosen. The sort button shows the direction and opens a panel
 // whose fields take effect as soon as one is chosen, above the Ascending and Descending buttons.
-import { useId, useRef, useState, type ReactNode } from 'react';
+import {
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { Button } from './button.tsx';
 import { Icon, type IconName } from './icon.tsx';
+import { hasModifier, moveFocusInList } from './keyboard.ts';
 import { choiceRowClass, Popover, PopoverTitle, usePopover } from './popover.tsx';
 
 const triggerClass =
   'inline-flex min-h-11 flex-none items-center justify-center gap-1.5 rounded border border-line bg-surface px-2.5 py-1.5 text-muted [-webkit-tap-highlight-color:transparent] aria-pressed:border-accent aria-pressed:bg-soft aria-pressed:text-accent';
 
 const footerClass = 'flex justify-end gap-2 border-t border-line pt-[9px]';
+
+function handleFilterOptionsKeyDown(
+  event: ReactKeyboardEvent<HTMLDivElement>,
+  apply: () => void,
+): void {
+  if (event.defaultPrevented || hasModifier(event) || event.shiftKey) {
+    return;
+  }
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    const checkboxes = Array.from(
+      event.currentTarget.querySelectorAll<HTMLInputElement>(
+        'input[type="checkbox"]:not(:disabled)',
+      ),
+    );
+    if (checkboxes.length > 0) {
+      event.preventDefault();
+      moveFocusInList(checkboxes, event.key === 'ArrowDown' ? 1 : -1);
+    }
+    return;
+  }
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    apply();
+  }
+}
 
 export type FilterOption = {
   value: string;
@@ -31,10 +65,20 @@ export type FilterControlProps = {
   selected: readonly string[];
   /** Applies the checked values; the caller decides what choosing every option means. */
   onApply: (values: string[]) => void;
+  /** Optional ref to the trigger button so page shortcuts can open or focus the filter. */
+  triggerRef?: RefObject<HTMLButtonElement | null>;
 };
 
-export function FilterControl({ title, icon, options, selected, onApply }: FilterControlProps) {
-  const anchor = useRef<HTMLButtonElement>(null);
+export function FilterControl({
+  title,
+  icon,
+  options,
+  selected,
+  onApply,
+  triggerRef,
+}: FilterControlProps) {
+  const internalAnchor = useRef<HTMLButtonElement>(null);
+  const anchor = triggerRef ?? internalAnchor;
   const { open, toggle, close } = usePopover(anchor);
   const [draft, setDraft] = useState<string[]>([]);
   const active = selected.length > 0;
@@ -43,6 +87,10 @@ export function FilterControl({ title, icon, options, selected, onApply }: Filte
     setDraft((values) =>
       values.includes(value) ? values.filter((one) => one !== value) : [...values, value],
     );
+  const apply = () => {
+    onApply(options.map((o) => o.value).filter((value) => draft.includes(value)));
+    close();
+  };
   return (
     <>
       <button
@@ -64,7 +112,10 @@ export function FilterControl({ title, icon, options, selected, onApply }: Filte
       {open ? (
         <Popover anchor={anchor} label={`Filter ${title}`} width={280} onClose={close}>
           <PopoverTitle title={title} closeLabel="Close filter" onClose={() => close()} />
-          <div className="mt-[3px] mb-[9px] grid">
+          <div
+            className="mt-[3px] mb-[9px] grid"
+            onKeyDown={(event) => handleFilterOptionsKeyDown(event, apply)}
+          >
             {options.map((option) => (
               <label key={option.value} className={choiceRowClass}>
                 <input
@@ -78,13 +129,7 @@ export function FilterControl({ title, icon, options, selected, onApply }: Filte
           </div>
           <div className={footerClass}>
             <Button onClick={() => setDraft([])}>Clear</Button>
-            <Button
-              variant="primary"
-              onClick={() => {
-                onApply(options.map((o) => o.value).filter((value) => draft.includes(value)));
-                close();
-              }}
-            >
+            <Button variant="primary" onClick={apply}>
               Apply
             </Button>
           </div>
@@ -102,6 +147,8 @@ export type SortControlProps<F extends string> = {
   direction: SortDirection;
   onField: (field: F) => void;
   onDirection: (direction: SortDirection) => void;
+  /** Optional ref to the trigger button so page shortcuts can open or focus the sort menu. */
+  triggerRef?: RefObject<HTMLButtonElement | null>;
 };
 
 const directionClass =
@@ -113,8 +160,10 @@ export function SortControl<F extends string>({
   direction,
   onField,
   onDirection,
+  triggerRef,
 }: SortControlProps<F>) {
-  const anchor = useRef<HTMLButtonElement>(null);
+  const internalAnchor = useRef<HTMLButtonElement>(null);
+  const anchor = triggerRef ?? internalAnchor;
   const { open, toggle, close } = usePopover(anchor);
   const group = useId();
   const label = fields.find((one) => one.value === field)?.label ?? field;

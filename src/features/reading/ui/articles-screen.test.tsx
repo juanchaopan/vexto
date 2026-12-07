@@ -358,3 +358,160 @@ describe('playing from the list', () => {
     expect(usePlayerStore.getState().queue).toEqual(['article-2']);
   });
 });
+
+describe('keyboard shortcuts', () => {
+  it('focuses search with /, blurs it with Escape, and suppresses shortcuts while typing', async () => {
+    answer(() => batch({ items: items(1, 2) }), ['article-1', 'article-2']);
+    await openList();
+    await screen.findByText('2 articles');
+
+    const search = screen.getByRole('textbox', { name: 'Search article text' });
+    await userEvent.keyboard('/');
+    expect(document.activeElement).toBe(search);
+    expect(search).toHaveValue('');
+
+    // Shortcuts must not fire while focused inside the search field.
+    await userEvent.keyboard('fcspj');
+    expect(search).toHaveValue('fcspj');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(router.push).not.toHaveBeenCalled();
+
+    // Escape exits search focus so page shortcuts work again.
+    await userEvent.keyboard('{Escape}');
+    expect(document.activeElement).not.toBe(search);
+
+    await userEvent.keyboard('s');
+    expect(await screen.findByRole('dialog', { name: 'Sort' })).toBeVisible();
+  });
+
+  it('moves focus across cards with ArrowDown/ArrowUp/j/k, resolves Play button focus, and opens with Enter or Space', async () => {
+    answer(() => batch({ items: items(1, 3) }));
+    await openList();
+    const title1 = await screen.findByRole('button', { name: 'Article title 1' });
+    const title2 = screen.getByRole('button', { name: 'Article title 2' });
+    const title3 = screen.getByRole('button', { name: 'Article title 3' });
+    const play2 = screen.getByRole('button', { name: 'Play Article title 2' });
+
+    await userEvent.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(title1);
+    await userEvent.keyboard('j');
+    expect(document.activeElement).toBe(title2);
+    await userEvent.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(title3);
+    // Clamps at last card.
+    await userEvent.keyboard('j');
+    expect(document.activeElement).toBe(title3);
+
+    await userEvent.keyboard('k');
+    expect(document.activeElement).toBe(title2);
+    await userEvent.keyboard('{ArrowUp}');
+    expect(document.activeElement).toBe(title1);
+    // Clamps at first card.
+    await userEvent.keyboard('{ArrowUp}');
+    expect(document.activeElement).toBe(title1);
+
+    // From a card's Play button, moving down goes to the next card and moving up goes to the previous card.
+    play2.focus();
+    await userEvent.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(title3);
+
+    play2.focus();
+    await userEvent.keyboard('k');
+    expect(document.activeElement).toBe(title1);
+
+    await userEvent.keyboard('{Enter}');
+    expect(router.push).toHaveBeenCalledWith('/articles/article-1');
+
+    router.push.mockClear();
+    await userEvent.keyboard('j');
+    expect(document.activeElement).toBe(title2);
+    await userEvent.keyboard(' ');
+    expect(router.push).toHaveBeenCalledWith('/articles/article-2');
+  });
+
+  it('plays the focused card with p, or plays all when no card is focused', async () => {
+    answer(() => batch({ items: items(1, 3) }), ['article-1', 'article-2', 'article-3']);
+    await openList();
+    const title2 = await screen.findByRole('button', { name: 'Article title 2' });
+    const play3 = screen.getByRole('button', { name: 'Play Article title 3' });
+
+    // No card focused -> Play all from article-1.
+    await userEvent.keyboard('p');
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith('/articles/article-1'));
+    expect(usePlayerStore.getState().queue).toEqual(['article-1', 'article-2', 'article-3']);
+
+    // Card title focused -> plays from that card.
+    router.push.mockClear();
+    title2.focus();
+    await userEvent.keyboard('p');
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith('/articles/article-2'));
+    expect(usePlayerStore.getState().queue).toEqual(['article-2', 'article-3']);
+
+    // Card play button focused -> also plays from that card.
+    router.push.mockClear();
+    play3.focus();
+    await userEvent.keyboard('p');
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith('/articles/article-3'));
+    expect(usePlayerStore.getState().queue).toEqual(['article-3']);
+  });
+
+  it('does nothing on p when there are no articles', async () => {
+    answer(() => batch({ items: [] }), []);
+    await openList();
+    await screen.findByText('No articles yet.');
+
+    await userEvent.keyboard('p');
+    expect(router.push).not.toHaveBeenCalled();
+    expect(usePlayerStore.getState().queue).toBeNull();
+  });
+
+  it('opens Source (f), Category (c), and Sort (s) popovers and suppresses page shortcuts while an overlay is open', async () => {
+    answer(() => batch({ items: items(1, 2) }), ['article-1', 'article-2']);
+    await openList();
+    await screen.findByText('2 articles');
+
+    await userEvent.keyboard('f');
+    const sourcePanel = await screen.findByRole('dialog', { name: 'Filter Source' });
+    // Page shortcuts must not fire while the filter popover is open.
+    await userEvent.keyboard('p');
+    await userEvent.keyboard('c');
+    await userEvent.keyboard('/');
+    expect(screen.queryByRole('dialog', { name: 'Filter Category' })).toBeNull();
+    expect(router.push).not.toHaveBeenCalled();
+
+    // Check first option with Space and apply with Enter.
+    const firstBox = within(sourcePanel).getAllByRole('checkbox')[0];
+    await waitFor(() => expect(document.activeElement).toBe(firstBox));
+    await userEvent.keyboard(' ');
+    await userEvent.keyboard('{Enter}');
+    expect(screen.queryByRole('dialog', { name: 'Filter Source' })).toBeNull();
+    await waitFor(() => expect(listRequests.at(-1)?.getAll('feed')).toHaveLength(1));
+
+    await userEvent.keyboard('c');
+    expect(await screen.findByRole('dialog', { name: 'Filter Category' })).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Filter Category' })).toBeNull();
+
+    await userEvent.keyboard('s');
+    expect(await screen.findByRole('dialog', { name: 'Sort' })).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Sort' })).toBeNull();
+
+    // Modifiers and non-popover overlays (such as a modal dialog) also block page shortcuts.
+    await userEvent.keyboard('{Control>}f{/Control}');
+    expect(screen.queryByRole('dialog', { name: 'Filter Source' })).toBeNull();
+
+    const dialog = document.createElement('dialog');
+    document.body.append(dialog);
+    try {
+      dialog.showModal();
+      await userEvent.keyboard('f');
+      await userEvent.keyboard('p');
+      expect(screen.queryByRole('dialog', { name: 'Filter Source' })).toBeNull();
+      expect(router.push).not.toHaveBeenCalled();
+    } finally {
+      dialog.close();
+      dialog.remove();
+    }
+  });
+});

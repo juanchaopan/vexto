@@ -28,6 +28,7 @@ export function ArticleCard({ article, onOpen, onPlay }: ArticleCardProps) {
   return (
     <article
       data-article-id={article.id}
+      data-article-card=""
       className="cursor-pointer border-b border-line bg-surface px-3 py-[13px]"
       onClick={openFromCard}
     >
@@ -35,6 +36,7 @@ export function ArticleCard({ article, onOpen, onPlay }: ArticleCardProps) {
         <div className="min-w-0">
           <button
             type="button"
+            data-article-open=""
             className="block min-h-7 max-w-full truncate p-0 text-left text-sm leading-normal font-medium text-accent select-none [-webkit-touch-callout:none]"
             onClick={() => onOpen(article.id)}
           >
