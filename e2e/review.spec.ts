@@ -119,22 +119,47 @@ async function close(page: Page) {
 type FakeMicStats = {
   getUserMediaCalls: number;
   trackStopCalls: number;
+  audioSessionType: string;
+  playedAudioCount: number;
 };
 
 type FakeMicWindow = Window & {
   __vextoFakeMicStats?: FakeMicStats;
+  __vextoLastAudio?: HTMLMediaElement | null;
 };
 
 /**
- * Installs deterministic browser audio APIs (`getUserMedia`, `MediaRecorder`, `AudioContext`)
- * so the real `speak-recorder.ts` pre-warm, stream reuse, and track release paths run end-to-end.
+ * Installs deterministic browser audio APIs (`navigator.audioSession`, `getUserMedia`,
+ * `MediaRecorder`, `AudioContext`, and `HTMLAudioElement.prototype.play`) so the real
+ * `speak-recorder.ts` audio-session routing, playback suspension, background warm-up, stream
+ * reuse, and track release paths run end-to-end.
  */
 async function installFakeBrowserMic(page: Page, payloads: readonly string[]): Promise<void> {
   await page.evaluate((queue) => {
     const scope = window as FakeMicWindow;
-    const stats: FakeMicStats = { getUserMediaCalls: 0, trackStopCalls: 0 };
+    const stats: FakeMicStats = {
+      getUserMediaCalls: 0,
+      trackStopCalls: 0,
+      audioSessionType: 'auto',
+      playedAudioCount: 0,
+    };
     scope.__vextoFakeMicStats = stats;
+    scope.__vextoLastAudio = null;
     let payloadIndex = 0;
+
+    const audioSession = {
+      get type() {
+        return stats.audioSessionType;
+      },
+      set type(next: string) {
+        stats.audioSessionType = next;
+      },
+    };
+
+    Object.defineProperty(navigator, 'audioSession', {
+      value: audioSession,
+      configurable: true,
+    });
 
     const getUserMedia = () => {
       stats.getUserMediaCalls += 1;
@@ -173,6 +198,15 @@ async function installFakeBrowserMic(page: Page, payloads: readonly string[]): P
       value: { getUserMedia },
       configurable: true,
     });
+
+    HTMLMediaElement.prototype.play = function play(this: HTMLMediaElement) {
+      if (this.src) {
+        stats.playedAudioCount += 1;
+        scope.__vextoLastAudio = this;
+      }
+      return Promise.resolve();
+    };
+    HTMLMediaElement.prototype.pause = function pause() {};
 
     class FakeMediaRecorder {
       static isTypeSupported(mime: string) {
@@ -267,6 +301,16 @@ async function readFakeMicStats(page: Page): Promise<FakeMicStats> {
       throw new Error('Fake browser microphone is not installed.');
     }
     return { ...stats };
+  });
+}
+
+async function finishLastAudioPlayback(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const audio = (window as FakeMicWindow).__vextoLastAudio;
+    if (!audio) {
+      throw new Error('No fake audio playback is active.');
+    }
+    audio.dispatchEvent(new Event('ended'));
   });
 }
 
@@ -430,28 +474,65 @@ test('a member speaks exact, homophone, invalid, wrong and archiving words, then
   await expect(page.getByRole('button', { name: 'perspective', exact: true })).toBeVisible();
 });
 
-test('Speak pre-warms and reuses one microphone stream across recordings and questions, releasing on hide and close', async ({
+test('Speak keeps playback audioSession until post-playback warm-up or hold, suspends on playback and answer, and releases on hide and close', async ({
   page: signInPage,
 }, testInfo) => {
   const page = await memberWithCards(signInPage, 'review-speak-mic-lifecycle', testInfo, [
     { ...RESILIENT, progress: { speak: due, spell: complete, translate: complete } },
     CURRANT,
   ]);
+  await page.route('**/api/media/playback', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        data: {
+          url: 'https://audio.test/example.mp3',
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        },
+      }),
+    }),
+  );
   await installFakeBrowserMic(page, [
     'transcript:ship',
     'transcript:Resilient.',
     'transcript:Current.',
+    'transcript:Current.',
   ]);
 
+  // Entering Speak sets playback routing without opening the microphone.
   await page.getByRole('button', { name: 'Speak, 2 due, 0 new' }).click();
   await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
   await expect(button(page, 'Hold to speak')).toBeEnabled();
   await expect
     .poll(() => readFakeMicStats(page))
     .toEqual({
+      getUserMediaCalls: 0,
+      trackStopCalls: 0,
+      audioSessionType: 'playback',
+      playedAudioCount: 0,
+    });
+
+  // Playing the example keeps playback routing; ending it warms the mic silently while Hold stays enabled.
+  await shown(page).getByRole('button', { name: 'Play the full example' }).click();
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toEqual({
+      getUserMediaCalls: 0,
+      trackStopCalls: 0,
+      audioSessionType: 'playback',
+      playedAudioCount: 1,
+    });
+  await finishLastAudioPlayback(page);
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toEqual({
       getUserMediaCalls: 1,
       trackStopCalls: 0,
+      audioSessionType: 'auto',
+      playedAudioCount: 1,
     });
+  await expect(button(page, 'Hold to speak')).toBeEnabled();
 
   // First recording and re-recording on the same question both reuse the warm stream.
   const firstHold = await beginSpeakHold(shown(page));
@@ -459,51 +540,120 @@ test('Speak pre-warms and reuses one microphone stream across recordings and que
   await endSpeakHold(firstHold);
   await expect(shown(page).getByText(/Recorded · \d+\.\ds/)).toBeVisible();
   await expect(button(page, 'Hold to re-record')).toBeEnabled();
-  expect(await readFakeMicStats(page)).toEqual({ getUserMediaCalls: 1, trackStopCalls: 0 });
+  expect(await readFakeMicStats(page)).toEqual({
+    getUserMediaCalls: 1,
+    trackStopCalls: 0,
+    audioSessionType: 'auto',
+    playedAudioCount: 1,
+  });
 
   const rerecordHold = await beginSpeakHold(shown(page));
   await page.waitForTimeout(350);
   await endSpeakHold(rerecordHold);
-  await submitAndSee(page, 'Correct · Next review in 4 days');
-  expect(await readFakeMicStats(page)).toEqual({ getUserMediaCalls: 1, trackStopCalls: 0 });
+  expect(await readFakeMicStats(page)).toEqual({
+    getUserMediaCalls: 1,
+    trackStopCalls: 0,
+    audioSessionType: 'auto',
+    playedAudioCount: 1,
+  });
 
-  // Advancing to the next question and recording via Space still reuses the same warm stream.
+  // Playing the recorded clip suspends the mic and switches to playback; ending it silently re-warms.
+  await shown(page).getByRole('button', { name: 'Play your recording' }).click();
+  await expect(shown(page).getByRole('button', { name: 'Stop recording' })).toBeVisible();
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toEqual({
+      getUserMediaCalls: 1,
+      trackStopCalls: 1,
+      audioSessionType: 'playback',
+      playedAudioCount: 2,
+    });
+  await finishLastAudioPlayback(page);
+  await expect(shown(page).getByRole('button', { name: 'Play your recording' })).toBeVisible();
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toEqual({
+      getUserMediaCalls: 2,
+      trackStopCalls: 1,
+      audioSessionType: 'auto',
+      playedAudioCount: 2,
+    });
+
+  // Submitting a correct answer suspends the mic and restores playback routing.
+  await submitAndSee(page, 'Correct · Next review in 4 days');
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toEqual({
+      getUserMediaCalls: 2,
+      trackStopCalls: 2,
+      audioSessionType: 'playback',
+      playedAudioCount: 2,
+    });
+
+  // Advancing to Next keeps playback routing without auto-warming; Space hold acquires on demand.
   await button(page, 'Next').click();
   await expect(shown(page).getByText(CURRANT.meaningZh, { exact: true })).toBeVisible();
   const keyboardHold = button(page, 'Hold to speak');
   await expect(keyboardHold).toBeEnabled();
+  expect(await readFakeMicStats(page)).toEqual({
+    getUserMediaCalls: 2,
+    trackStopCalls: 2,
+    audioSessionType: 'playback',
+    playedAudioCount: 2,
+  });
+
   await keyboardHold.focus();
   await page.keyboard.down(' ');
   await expect(shown(page).getByText(/Recording… 0:00/)).toBeVisible();
   await page.waitForTimeout(350);
   await page.keyboard.up(' ');
   await expect(shown(page).getByText(/Recorded · \d+\.\ds/)).toBeVisible();
-  expect(await readFakeMicStats(page)).toEqual({ getUserMediaCalls: 1, trackStopCalls: 0 });
-  await submitAndSee(page, 'Correct · Next review in 2 days');
+  expect(await readFakeMicStats(page)).toEqual({
+    getUserMediaCalls: 3,
+    trackStopCalls: 2,
+    audioSessionType: 'auto',
+    playedAudioCount: 2,
+  });
 
-  // Hiding the page immediately stops the track; returning to visible re-warms; closing stops it.
+  // Hiding immediately stops the live track and restores playback; returning to visible does not auto-warm.
   await setPageVisibility(page, 'hidden');
   await expect
     .poll(() => readFakeMicStats(page))
     .toEqual({
-      getUserMediaCalls: 1,
-      trackStopCalls: 1,
+      getUserMediaCalls: 3,
+      trackStopCalls: 3,
+      audioSessionType: 'playback',
+      playedAudioCount: 2,
     });
 
   await setPageVisibility(page, 'visible');
-  await expect
-    .poll(() => readFakeMicStats(page))
-    .toEqual({
-      getUserMediaCalls: 2,
-      trackStopCalls: 1,
-    });
+  await expect(button(page, 'Hold to re-record')).toBeEnabled();
+  expect(await readFakeMicStats(page)).toEqual({
+    getUserMediaCalls: 3,
+    trackStopCalls: 3,
+    audioSessionType: 'playback',
+    playedAudioCount: 2,
+  });
+
+  // Recording again acquires a fresh stream; closing Speak stops it and restores playback.
+  const finalHold = await beginSpeakHold(shown(page));
+  await page.waitForTimeout(350);
+  await endSpeakHold(finalHold);
+  expect(await readFakeMicStats(page)).toEqual({
+    getUserMediaCalls: 4,
+    trackStopCalls: 3,
+    audioSessionType: 'auto',
+    playedAudioCount: 2,
+  });
 
   await close(page);
   await expect
     .poll(() => readFakeMicStats(page))
     .toEqual({
-      getUserMediaCalls: 2,
-      trackStopCalls: 2,
+      getUserMediaCalls: 4,
+      trackStopCalls: 4,
+      audioSessionType: 'playback',
+      playedAudioCount: 2,
     });
 });
 

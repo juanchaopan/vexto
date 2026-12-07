@@ -46,8 +46,13 @@ export function SpeechButton({
   );
 }
 
+export type SpeechFailureRowProps = {
+  speech: Speech;
+  disabled?: boolean;
+};
+
 /** The failure row of a group of play buttons, or nothing while there is no failure. */
-export function SpeechFailureRow({ speech }: { speech: Speech }) {
+export function SpeechFailureRow({ speech, disabled = false }: SpeechFailureRowProps) {
   if (!speech.failure) {
     return null;
   }
@@ -56,7 +61,15 @@ export function SpeechFailureRow({ speech }: { speech: Speech }) {
       <Icon name="circle-alert" />
       <span>Audio isn&apos;t available right now.</span>
       {speech.failure.retryable ? (
-        <Button className="ml-auto text-ink" onClick={speech.retry}>
+        <Button
+          className="ml-auto text-ink"
+          disabled={disabled}
+          onClick={() => {
+            if (!disabled) {
+              speech.retry();
+            }
+          }}
+        >
           Retry
         </Button>
       ) : null}

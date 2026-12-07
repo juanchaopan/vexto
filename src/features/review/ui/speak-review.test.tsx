@@ -11,6 +11,7 @@ import { userEvent } from 'vitest/browser';
 import { takeAudioFocus } from '../../../lib/ui/audio-focus.ts';
 import { runSignOutCleanups } from '../../../lib/ui/sign-out-cleanup.ts';
 import { setSpeechElementFactory, type SpeechElement } from '../../../lib/ui/speech-audio.ts';
+import { installFakeAudioSession } from '../../../lib/ui/testing.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import { clearVocabularyReturn, peekVocabularyReturn } from '../../../lib/ui/vocabulary-return.ts';
 import {
@@ -127,6 +128,13 @@ function restoreDocumentVisibility(): void {
   if (Object.prototype.hasOwnProperty.call(document, 'visibilityState')) {
     Reflect.deleteProperty(document, 'visibilityState');
   }
+}
+
+function playbackRoute(url = 'https://audio.test/ex1.mp3'): Route {
+  return (request) =>
+    request.path === '/api/media/playback'
+      ? json(200, { data: { url, expiresAt: '', durationMs: 1 } })
+      : undefined;
 }
 
 beforeEach(() => {
@@ -773,199 +781,484 @@ describe('the Speak review', () => {
     expect(formFieldsOf(second.body).operationId).toBe(formFieldsOf(first.body).operationId);
   });
 
-  it('auto-warms on entering Speak (including empty state) while keeping example controls and Submit enabled', async () => {
-    const emptyWarm = createDeferred();
-    const warmEmpty = vi.fn(() => emptyWarm.promise);
-    const releaseEmpty = vi.fn();
-    recorderGlobal.__vextoSpeakRecorder = {
-      warm: warmEmpty,
-      release: releaseEmpty,
-      start: () => Promise.reject(new Error(MIC_ACCESS_ERROR)),
-    };
+  it('activates Speak in playback audioSession without auto-warming on mount (empty state and question)', async () => {
+    const fakeSession = installFakeAudioSession('play-and-record');
+    try {
+      const warmEmpty = vi.fn(() => Promise.resolve());
+      const releaseEmpty = vi.fn();
+      recorderGlobal.__vextoSpeakRecorder = {
+        warm: warmEmpty,
+        release: releaseEmpty,
+        start: () => Promise.reject(new Error(MIC_ACCESS_ERROR)),
+      };
 
-    await openSpeak(nextRoute(() => noQuestionAnswer(null)));
-    expect(await screen.findByText('No reviews due.')).toBeVisible();
-    expect(warmEmpty).toHaveBeenCalledTimes(1);
+      await openSpeak(nextRoute(() => noQuestionAnswer(null)));
+      expect(await screen.findByText('No reviews due.')).toBeVisible();
+      expect(warmEmpty).not.toHaveBeenCalled();
+      expect(fakeSession.session.type).toBe('playback');
 
-    cleanup();
-    expect(releaseEmpty).toHaveBeenCalledTimes(1);
+      cleanup();
+      expect(releaseEmpty).toHaveBeenCalledTimes(1);
+      expect(fakeSession.session.type).toBe('playback');
 
-    const pendingWarm = createDeferred();
-    const warm = vi.fn(() => pendingWarm.promise);
-    recorderGlobal.__vextoSpeakRecorder = {
-      warm,
-      release: vi.fn(),
-      start: () => Promise.reject(new Error(MIC_ACCESS_ERROR)),
-    };
+      fakeSession.session.type = 'play-and-record';
+      const warm = vi.fn(() => Promise.resolve());
+      recorderGlobal.__vextoSpeakRecorder = {
+        warm,
+        release: vi.fn(),
+        start: () => Promise.reject(new Error(MIC_ACCESS_ERROR)),
+      };
 
-    await openQuestion();
+      await openQuestion();
 
-    expect(warm).toHaveBeenCalledTimes(1);
-    const button = screen.getByRole('button', { name: 'Starting…' });
-    expect(button).toBeDisabled();
-    expect(button).toHaveAttribute('aria-busy', 'true');
-    expect(button.querySelector('[data-icon="loader-circle"]')).not.toBeNull();
-    expect(screen.getByRole('button', { name: 'Play the full example' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Next example' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled();
-
-    await act(async () => {
-      pendingWarm.resolve();
-      await pendingWarm.promise;
-    });
-
-    const ready = await screen.findByRole('button', { name: 'Hold to speak' });
-    expect(ready).toBeEnabled();
-    expect(ready).not.toHaveAttribute('aria-busy');
+      expect(warm).not.toHaveBeenCalled();
+      expect(fakeSession.session.type).toBe('playback');
+      const ready = screen.getByRole('button', { name: 'Hold to speak' });
+      expect(ready).toBeEnabled();
+      expect(ready).not.toHaveAttribute('aria-busy');
+      expect(screen.queryByRole('button', { name: 'Starting…' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Play the full example' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Next example' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled();
+    } finally {
+      fakeSession.restore();
+    }
   });
 
-  it('silently ignores auto-warm failures without showing an inline alert', async () => {
+  it('suspends mic before Play example, silently warms in background after ended without disabling Hold to speak, and joins in-flight warm smoothly', async () => {
+    const fakeSession = installFakeAudioSession('auto');
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    try {
+      const pendingWarm = createDeferred();
+      const pendingStart = createDeferred<ActiveRecording>();
+      const suspend = vi.fn();
+      const warm = vi.fn(() => pendingWarm.promise);
+      const start = vi.fn(() => pendingStart.promise);
+      recorderGlobal.__vextoSpeakRecorder = {
+        warm,
+        suspend,
+        release: vi.fn(),
+        start,
+      };
+
+      await openQuestion(playbackRoute('https://audio.test/ex1.mp3'));
+      fakeSession.session.type = 'auto';
+
+      await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/ex1.mp3'));
+      expect(suspend).toHaveBeenCalledTimes(1);
+      expect(fakeSession.session.type).toBe('playback');
+      expect(warm).not.toHaveBeenCalled();
+
+      act(() => {
+        speech.dispatchEvent(new Event('ended'));
+      });
+
+      expect(warm).toHaveBeenCalledTimes(1);
+      // Silent background warm-up keeps Hold to speak immediately enabled (never disabled Starting…).
+      const button = screen.getByRole('button', { name: 'Hold to speak' });
+      expect(button).toBeEnabled();
+      expect(button).not.toHaveAttribute('aria-busy');
+
+      // Pressing Hold to speak while background warm-up is still in flight shows Starting… and proceeds.
+      fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(button).toHaveTextContent('Starting…');
+      expect(button).toBeEnabled();
+      expect(button).toHaveAttribute('aria-busy', 'true');
+
+      await act(async () => {
+        pendingWarm.resolve();
+        pendingStart.resolve({
+          stop: () => Promise.resolve({ ok: true, clip: makeClip(1.8) }),
+          cancel() {},
+        });
+        await pendingStart.promise;
+      });
+
+      expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+      fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
+      expect(await screen.findByText('Recorded · 1.8s')).toBeVisible();
+    } finally {
+      fakeSession.restore();
+    }
+  });
+
+  it('silently ignores post-playback background warm-up failures without showing an inline alert', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
     const failedWarm = createDeferred();
+    const warm = vi.fn(() => failedWarm.promise);
     recorderGlobal.__vextoSpeakRecorder = {
-      warm: () => failedWarm.promise,
+      warm,
+      suspend: vi.fn(),
       release: vi.fn(),
       start: () => Promise.reject(new Error(MIC_ACCESS_ERROR)),
     };
 
-    await openQuestion();
-    expect(screen.getByRole('button', { name: 'Starting…' })).toBeDisabled();
+    await openQuestion(playbackRoute('https://audio.test/ex1.mp3'));
+    await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex1.mp3'));
+
+    act(() => {
+      speech.dispatchEvent(new Event('ended'));
+    });
+    expect(warm).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Hold to speak' })).toBeEnabled();
 
     await act(async () => {
       failedWarm.reject(new Error('Permission denied'));
       await Promise.resolve();
     });
 
-    expect(await screen.findByRole('button', { name: 'Hold to speak' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Hold to speak' })).toBeEnabled();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('does not flash Starting… on a locked question when foreground return re-warms the microphone', async () => {
-    const warmCalls: ReturnType<typeof createDeferred<void>>[] = [];
-    const warm = vi.fn(() => {
-      const next = createDeferred();
-      warmCalls.push(next);
-      return next.promise;
-    });
-    const release = vi.fn();
+  it('does not warm in background when Play example fails, is interrupted, or ends on a locked question', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const warm = vi.fn(() => Promise.resolve());
+    const suspend = vi.fn();
+    let playbackAttempt = 0;
     recorderGlobal.__vextoSpeakRecorder = {
       warm,
-      release,
+      suspend,
+      release: vi.fn(),
       start: () =>
         Promise.resolve({
-          stop: () => Promise.resolve({ ok: true, clip: makeClip(1.8) }),
+          stop: () => Promise.resolve({ ok: true, clip: makeClip(1.6) }),
           cancel() {},
         }),
     };
 
-    await openQuestion(speakSubmitRoute(() => resultAnswer({ round: 3 })));
-    await act(async () => {
-      warmCalls[0].resolve();
-      await warmCalls[0].promise;
-    });
-    await screen.findByRole('button', { name: 'Hold to speak' });
-
-    await holdAndRelease();
-    await screen.findByText('Recorded · 1.8s');
-    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
-
-    act(() => setDocumentVisibility('hidden'));
-    expect(release).toHaveBeenCalledTimes(1);
-
-    act(() => setDocumentVisibility('visible'));
-    expect(warm).toHaveBeenCalledTimes(2);
-    const lockedButton = screen.getByRole('button', { name: 'Hold to re-record' });
-    expect(lockedButton).toBeDisabled();
-    expect(lockedButton).not.toHaveAttribute('aria-busy');
-    expect(screen.queryByRole('button', { name: 'Starting…' })).toBeNull();
-  });
-
-  it('releases on leave, visibility hidden and pagehide, re-warms on visible, and reuses the session stream across Next', async () => {
-    const warm = vi.fn(() => Promise.resolve());
-    const release = vi.fn();
-    const cancelSpy = vi.fn();
-    let clipSeq = 0;
-    recorderGlobal.__vextoSpeakRecorder = {
-      warm,
-      release,
-      start: () => {
-        clipSeq += 1;
-        const duration = clipSeq === 1 ? 1.5 : 2.1;
-        return Promise.resolve({
-          stop: () => Promise.resolve({ ok: true, clip: makeClip(duration) }),
-          cancel: cancelSpy,
+    await openQuestion(
+      (request) => {
+        if (request.path !== '/api/media/playback') {
+          return undefined;
+        }
+        playbackAttempt += 1;
+        if (playbackAttempt === 1) {
+          return json(503, errorBody('UNAVAILABLE', true));
+        }
+        return json(200, {
+          data: {
+            url: `https://audio.test/ex-${playbackAttempt}.mp3`,
+            expiresAt: '',
+            durationMs: 1,
+          },
         });
       },
-    };
-
-    const sent = standIn(
-      fetchMock,
-      nextRoute(
-        () => questionAnswer(speakQuestion({ cardId: 'card-1' })),
-        () => questionAnswer(speakQuestion({ cardId: 'card-2', meaningZh: '第二题释义' })),
-      ),
       speakSubmitRoute(() => resultAnswer({ round: 3 })),
     );
-    renderWithCache(leaveableReviewPage('speak'));
-    await screen.findByText(MEANING);
-    await screen.findByRole('button', { name: 'Hold to speak' });
-    expect(warm).toHaveBeenCalledTimes(1);
-    expect(release).toHaveBeenCalledTimes(0);
 
-    // Record once, then start a second hold and hide the tab: cancels silently and preserves clip.
-    await holdAndRelease();
-    await screen.findByText('Recorded · 1.5s');
+    // 1. Fetch failure -> shows Retry, does not warm.
+    await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+    expect(await screen.findByText("Audio isn't available right now.")).toBeVisible();
+    expect(warm).not.toHaveBeenCalled();
 
-    const button = holdButton();
-    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
-    await screen.findByText('Recording… 0:00');
-    act(() => setDocumentVisibility('hidden'));
-
-    expect(release).toHaveBeenCalledTimes(1);
-    expect(cancelSpy).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByText('Recorded · 1.5s')).toBeVisible();
-
-    // Foreground return re-warms while RecordedBar and Submit stay enabled.
-    const rewarm = createDeferred();
-    warm.mockImplementationOnce(() => rewarm.promise);
-    act(() => setDocumentVisibility('visible'));
-    expect(warm).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole('button', { name: 'Starting…' })).toBeDisabled();
-    expect(screen.getByText('Recorded · 1.5s')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Play your recording' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled();
-
-    await act(async () => {
-      rewarm.resolve();
-      await rewarm.promise;
-    });
-    await screen.findByRole('button', { name: 'Hold to re-record' });
-
-    // pagehide while recording also releases and silently cancels.
-    fireEvent.pointerDown(holdButton(), { button: 0, pointerId: 2 });
-    await screen.findByText('Recording… 0:00');
+    // 2. Retry suspends mic before playing; media error -> does not warm.
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-2.mp3'));
+    expect(suspend).toHaveBeenCalledTimes(2);
     act(() => {
-      window.dispatchEvent(new Event('pagehide'));
+      speech.dispatchEvent(new Event('error'));
     });
-    expect(release).toHaveBeenCalledTimes(2);
-    expect(cancelSpy).toHaveBeenCalledTimes(2);
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByText('Recorded · 1.5s')).toBeVisible();
+    expect(warm).not.toHaveBeenCalled();
 
-    // Submit and advance Next -> must NOT release or re-warm across questions.
+    // 3. Interrupted by pressing Hold to speak -> does not warm even if ended fires later.
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-3.mp3'));
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.6s');
+    act(() => {
+      speech.dispatchEvent(new Event('ended'));
+    });
+    expect(warm).not.toHaveBeenCalled();
+
+    // 4. Question locked (answered) -> Play example ends without re-warming.
     await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
     expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
-    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
-    expect(await screen.findByText('第二题释义')).toBeVisible();
-    expect(nextRequests(sent)).toHaveLength(2);
-    expect(warm).toHaveBeenCalledTimes(2);
-    expect(release).toHaveBeenCalledTimes(2);
+    await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-4.mp3'));
+    act(() => {
+      speech.dispatchEvent(new Event('ended'));
+    });
+    expect(warm).not.toHaveBeenCalled();
+  });
 
-    // Leaving Speak releases the microphone immediately.
-    fireEvent.click(screen.getByRole('button', { name: 'Leave review' }));
-    await screen.findByText('Other page');
-    expect(release).toHaveBeenCalledTimes(3);
+  it('suspends mic before Play recording, warms after ended or manual stop, and skips warm when interrupted', async () => {
+    const fakeSession = installFakeAudioSession('auto');
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const playedElements: HTMLMediaElement[] = [];
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (
+      this: HTMLMediaElement,
+    ) {
+      playedElements.push(this);
+      return Promise.resolve();
+    });
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    try {
+      const warm = vi.fn(() => Promise.resolve());
+      const suspend = vi.fn();
+      recorderGlobal.__vextoSpeakRecorder = {
+        warm,
+        suspend,
+        release: vi.fn(),
+        start: () =>
+          Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.8) }),
+            cancel() {},
+          }),
+      };
+
+      await openQuestion(playbackRoute('https://audio.test/ex1.mp3'));
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.8s');
+
+      // 1. Play recording suspends mic and sets playback; natural ended warms in background.
+      fakeSession.session.type = 'auto';
+      await userEvent.click(screen.getByRole('button', { name: 'Play your recording' }));
+      expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeVisible();
+      expect(suspend).toHaveBeenCalledTimes(1);
+      expect(fakeSession.session.type).toBe('playback');
+      expect(warm).not.toHaveBeenCalled();
+
+      act(() => {
+        playedElements[playedElements.length - 1].dispatchEvent(new Event('ended'));
+      });
+      expect(await screen.findByRole('button', { name: 'Play your recording' })).toBeVisible();
+      expect(warm).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Hold to re-record' })).toBeEnabled();
+
+      // 2. Manual click on Stop recording warms in background.
+      fakeSession.session.type = 'auto';
+      await userEvent.click(screen.getByRole('button', { name: 'Play your recording' }));
+      expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeVisible();
+      expect(suspend).toHaveBeenCalledTimes(2);
+      expect(fakeSession.session.type).toBe('playback');
+
+      await userEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+      expect(await screen.findByRole('button', { name: 'Play your recording' })).toBeVisible();
+      expect(warm).toHaveBeenCalledTimes(2);
+
+      // 3. Interrupted by Play example -> stops recording without warming, then Play example suspends.
+      await userEvent.click(screen.getByRole('button', { name: 'Play your recording' }));
+      expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeVisible();
+      await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/ex1.mp3'));
+      expect(screen.getByRole('button', { name: 'Play your recording' })).toBeVisible();
+      expect(warm).toHaveBeenCalledTimes(2);
+
+      // 4. Interrupted by Hold to speak -> does not trigger warm.
+      await userEvent.click(screen.getByRole('button', { name: 'Play your recording' }));
+      expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeVisible();
+      const button = holdButton();
+      fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+      await screen.findByText('Recording… 0:00');
+      fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
+      await screen.findByText('Recorded · 1.8s');
+      expect(warm).toHaveBeenCalledTimes(2);
+    } finally {
+      playSpy.mockRestore();
+      pauseSpy.mockRestore();
+      fakeSession.restore();
+    }
+  });
+
+  it('keeps the warmed mic on invalid verdict and suspends with playback audioSession on answered, changed and offline verdicts', async () => {
+    const fakeSession = installFakeAudioSession('auto');
+    try {
+      const suspend = vi.fn();
+      const release = vi.fn();
+      const responses = [
+        () => speakInvalidAnswer(),
+        () => resultAnswer({ round: 3 }),
+        () => resultAnswer({ result: 'incorrect', answer: 'resilient', round: 1 }),
+        () => json(409, errorBody('CONFLICT')),
+        () => noResponse(),
+      ];
+      let index = 0;
+      recorderGlobal.__vextoSpeakRecorder = {
+        warm: vi.fn(() => Promise.resolve()),
+        suspend,
+        release,
+        start: () =>
+          Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.5) }),
+            cancel() {},
+          }),
+      };
+
+      await openSpeak(
+        nextRoute(
+          () => questionAnswer(speakQuestion({ cardId: 'card-1', meaningZh: '第一题' })),
+          () => questionAnswer(speakQuestion({ cardId: 'card-2', meaningZh: '第二题' })),
+          () => questionAnswer(speakQuestion({ cardId: 'card-3', meaningZh: '第三题' })),
+          () => questionAnswer(speakQuestion({ cardId: 'card-4', meaningZh: '第四题' })),
+        ),
+        speakSubmitRoute(() => responses[index++]()),
+      );
+      await screen.findByText('第一题');
+
+      // 1. Invalid verdict keeps the mic warm without calling suspend or release.
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+      fakeSession.session.type = 'auto';
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText("Couldn't hear a word. Try again.")).toBeVisible();
+      expect(suspend).not.toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+      expect(fakeSession.session.type).toBe('auto');
+
+      // 2. Correct verdict suspends mic and restores playback.
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+      fakeSession.session.type = 'auto';
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      expect(suspend).toHaveBeenCalledTimes(1);
+      expect(release).not.toHaveBeenCalled();
+      expect(fakeSession.session.type).toBe('playback');
+
+      // 3. Incorrect verdict on next question suspends mic and restores playback.
+      await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+      await screen.findByText('第二题');
+      const suspendsBeforeSecond = suspend.mock.calls.length;
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+      fakeSession.session.type = 'auto';
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText('resilient · Try again in 10 mins')).toBeVisible();
+      expect(suspend).toHaveBeenCalledTimes(suspendsBeforeSecond + 1);
+      expect(fakeSession.session.type).toBe('playback');
+
+      // 4. 409 CONFLICT (changed) verdict suspends mic and restores playback.
+      await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+      await screen.findByText('第三题');
+      const suspendsBeforeThird = suspend.mock.calls.length;
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+      fakeSession.session.type = 'auto';
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText('This word changed on another device.')).toBeVisible();
+      expect(suspend).toHaveBeenCalledTimes(suspendsBeforeThird + 1);
+      expect(fakeSession.session.type).toBe('playback');
+
+      // 5. Offline verdict suspends mic and restores playback.
+      await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+      await screen.findByText('第四题');
+      const suspendsBeforeFourth = suspend.mock.calls.length;
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+      fakeSession.session.type = 'auto';
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText('Not saved. Reconnect to check the result.')).toBeVisible();
+      expect(suspend).toHaveBeenCalledTimes(suspendsBeforeFourth + 1);
+      expect(release).not.toHaveBeenCalled();
+      expect(fakeSession.session.type).toBe('playback');
+    } finally {
+      fakeSession.restore();
+    }
+  });
+
+  it('releases on leave, visibility hidden and pagehide, restores playback without auto-warming on visible or Next', async () => {
+    const fakeSession = installFakeAudioSession('play-and-record');
+    try {
+      const warm = vi.fn(() => Promise.resolve());
+      const suspend = vi.fn();
+      const release = vi.fn();
+      const cancelSpy = vi.fn();
+      let clipSeq = 0;
+      recorderGlobal.__vextoSpeakRecorder = {
+        warm,
+        suspend,
+        release,
+        start: () => {
+          clipSeq += 1;
+          const duration = clipSeq === 1 ? 1.5 : 2.1;
+          return Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(duration) }),
+            cancel: cancelSpy,
+          });
+        },
+      };
+
+      const sent = standIn(
+        fetchMock,
+        nextRoute(
+          () => questionAnswer(speakQuestion({ cardId: 'card-1' })),
+          () => questionAnswer(speakQuestion({ cardId: 'card-2', meaningZh: '第二题释义' })),
+        ),
+        speakSubmitRoute(() => resultAnswer({ round: 3 })),
+      );
+      renderWithCache(leaveableReviewPage('speak'));
+      await screen.findByText(MEANING);
+      expect(screen.getByRole('button', { name: 'Hold to speak' })).toBeEnabled();
+      expect(warm).not.toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+      expect(fakeSession.session.type).toBe('playback');
+
+      // Record once, then start a second hold and hide the tab: cancels silently, releases and sets playback.
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+
+      const button = holdButton();
+      fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+      await screen.findByText('Recording… 0:00');
+      fakeSession.session.type = 'auto';
+      act(() => setDocumentVisibility('hidden'));
+
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+      expect(fakeSession.session.type).toBe('playback');
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByText('Recorded · 1.5s')).toBeVisible();
+
+      // Foreground return stays in playback without auto-warming; Hold to re-record is immediately enabled.
+      fakeSession.session.type = 'auto';
+      act(() => setDocumentVisibility('visible'));
+      expect(warm).not.toHaveBeenCalled();
+      expect(fakeSession.session.type).toBe('playback');
+      expect(screen.getByRole('button', { name: 'Hold to re-record' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Play your recording' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled();
+
+      // pagehide while recording also releases, restores playback, and silently cancels.
+      fireEvent.pointerDown(holdButton(), { button: 0, pointerId: 2 });
+      await screen.findByText('Recording… 0:00');
+      fakeSession.session.type = 'auto';
+      act(() => {
+        window.dispatchEvent(new Event('pagehide'));
+      });
+      expect(release).toHaveBeenCalledTimes(2);
+      expect(cancelSpy).toHaveBeenCalledTimes(2);
+      expect(fakeSession.session.type).toBe('playback');
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByText('Recorded · 1.5s')).toBeVisible();
+
+      // Submit and advance Next -> suspends on answer/transition without auto-warming or ending session.
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+      expect(await screen.findByText('第二题释义')).toBeVisible();
+      expect(nextRequests(sent)).toHaveLength(2);
+      expect(warm).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledTimes(2);
+      expect(suspend).toHaveBeenCalled();
+      expect(fakeSession.session.type).toBe('playback');
+
+      // Leaving Speak releases the microphone immediately and restores playback.
+      fakeSession.session.type = 'auto';
+      fireEvent.click(screen.getByRole('button', { name: 'Leave review' }));
+      await screen.findByText('Other page');
+      expect(release).toHaveBeenCalledTimes(3);
+      expect(fakeSession.session.type).toBe('playback');
+    } finally {
+      fakeSession.restore();
+    }
   });
 
   it('does not touch the Speak microphone in Spell or Translate modes', async () => {
@@ -1271,7 +1564,7 @@ describe('the Speak review', () => {
     expect(release).not.toHaveBeenCalled();
   });
 
-  it('ignores pointer drag-out during keyboard Space and Enter hold with a pre-warmed mic', async () => {
+  it('ignores pointer drag-out during keyboard Space and Enter hold', async () => {
     const warm = vi.fn(() => Promise.resolve());
     recorderGlobal.__vextoSpeakRecorder = {
       warm,
@@ -1284,7 +1577,7 @@ describe('the Speak review', () => {
     };
     await openQuestion();
     await screen.findByRole('button', { name: 'Hold to speak' });
-    expect(warm).toHaveBeenCalledTimes(1);
+    expect(warm).not.toHaveBeenCalled();
 
     const button = holdButton();
     const rect = button.getBoundingClientRect();
@@ -1425,31 +1718,320 @@ describe('the Speak review', () => {
   });
 
   it('releases the Speak microphone immediately on sign-out and unregisters on leave', async () => {
-    const warm = vi.fn(() => Promise.resolve());
-    const release = vi.fn();
+    const fakeSession = installFakeAudioSession('play-and-record');
+    try {
+      const warm = vi.fn(() => Promise.resolve());
+      const release = vi.fn();
+      recorderGlobal.__vextoSpeakRecorder = {
+        warm,
+        release,
+        start: () => Promise.reject(new Error(MIC_ACCESS_ERROR)),
+      };
+
+      standIn(
+        fetchMock,
+        nextRoute(() => questionAnswer(speakQuestion())),
+      );
+      renderWithCache(leaveableReviewPage('speak'));
+      await screen.findByText(MEANING);
+      expect(warm).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledTimes(0);
+      expect(fakeSession.session.type).toBe('playback');
+
+      fakeSession.session.type = 'auto';
+      act(() => runSignOutCleanups());
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(fakeSession.session.type).toBe('playback');
+
+      fakeSession.session.type = 'auto';
+      fireEvent.click(screen.getByRole('button', { name: 'Leave review' }));
+      await screen.findByText('Other page');
+      expect(release).toHaveBeenCalledTimes(2);
+      expect(fakeSession.session.type).toBe('playback');
+
+      act(() => runSignOutCleanups());
+      expect(release).toHaveBeenCalledTimes(2);
+    } finally {
+      fakeSession.restore();
+    }
+  });
+
+  it('stops Play recording on sign-out and never re-warms even if ended fires afterward', async () => {
+    const playedElements: HTMLMediaElement[] = [];
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (
+      this: HTMLMediaElement,
+    ) {
+      playedElements.push(this);
+      return Promise.resolve();
+    });
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    try {
+      const warm = vi.fn(() => Promise.resolve());
+      const release = vi.fn();
+      recorderGlobal.__vextoSpeakRecorder = {
+        warm,
+        suspend: vi.fn(),
+        release,
+        start: () =>
+          Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.8) }),
+            cancel() {},
+          }),
+      };
+
+      await openQuestion();
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.8s');
+
+      await userEvent.click(screen.getByRole('button', { name: 'Play your recording' }));
+      expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeVisible();
+
+      act(() => runSignOutCleanups());
+
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Play your recording' })).toBeVisible();
+      expect(pauseSpy).toHaveBeenCalled();
+
+      act(() => {
+        playedElements[playedElements.length - 1].dispatchEvent(new Event('ended'));
+      });
+      expect(warm).not.toHaveBeenCalled();
+    } finally {
+      playSpy.mockRestore();
+      pauseSpy.mockRestore();
+    }
+  });
+
+  it('stops Play example and Play recording on pagehide, releases mic, and never re-warms on late ended', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const speechPauseSpy = vi.spyOn(speech, 'pause');
+    const playedElements: HTMLMediaElement[] = [];
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (
+      this: HTMLMediaElement,
+    ) {
+      playedElements.push(this);
+      return Promise.resolve();
+    });
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    try {
+      const warm = vi.fn(() => Promise.resolve());
+      const release = vi.fn();
+      recorderGlobal.__vextoSpeakRecorder = {
+        warm,
+        suspend: vi.fn(),
+        release,
+        start: () =>
+          Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.8) }),
+            cancel() {},
+          }),
+      };
+
+      await openQuestion(playbackRoute('https://audio.test/ex1.mp3'));
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.8s');
+
+      // 1. pagehide while Play example is playing stops speech, releases mic, and ignores late ended.
+      await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/ex1.mp3'));
+      const speechPausesBefore = speechPauseSpy.mock.calls.length;
+
+      act(() => {
+        window.dispatchEvent(new Event('pagehide'));
+      });
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(speechPauseSpy.mock.calls.length).toBeGreaterThan(speechPausesBefore);
+
+      act(() => {
+        speech.dispatchEvent(new Event('ended'));
+      });
+      expect(warm).not.toHaveBeenCalled();
+
+      // Re-activate via visible so Play recording can be exercised cleanly.
+      act(() => setDocumentVisibility('visible'));
+
+      // 2. pagehide while Play recording is playing stops clip, releases mic, and ignores late ended.
+      await userEvent.click(screen.getByRole('button', { name: 'Play your recording' }));
+      expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeVisible();
+
+      act(() => {
+        window.dispatchEvent(new Event('pagehide'));
+      });
+      expect(release).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('button', { name: 'Play your recording' })).toBeVisible();
+
+      act(() => {
+        playedElements[playedElements.length - 1].dispatchEvent(new Event('ended'));
+      });
+      expect(warm).not.toHaveBeenCalled();
+    } finally {
+      speechPauseSpy.mockRestore();
+      playSpy.mockRestore();
+      pauseSpy.mockRestore();
+    }
+  });
+
+  it('cancels an early-released pending getUserMedia before Play example or Play recording without showing MIC_ACCESS_ERROR or leaking tracks', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    const originalMediaDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+    const hadMediaRecorder = typeof globalThis.MediaRecorder !== 'undefined';
+    try {
+      installRecorder(() => ({ ok: true, clip: makeClip(1.5) }));
+      await openQuestion(playbackRoute('https://audio.test/ex1.mp3'));
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+
+      // Switch to real browser capture path with deferred getUserMedia resolutions.
+      delete recorderGlobal.__vextoSpeakRecorder;
+      if (!hadMediaRecorder) {
+        Object.defineProperty(globalThis, 'MediaRecorder', {
+          value: class FakeMediaRecorder {},
+          configurable: true,
+          writable: true,
+        });
+      }
+      const pendingStreams = [createDeferred<MediaStream>(), createDeferred<MediaStream>()];
+      let captureCall = 0;
+      const getUserMedia = vi.fn(() => pendingStreams[captureCall++].promise);
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: { getUserMedia },
+        configurable: true,
+      });
+
+      const makeFakeStream = () => {
+        const track = {
+          readyState: 'live' as MediaStreamTrackState,
+          stop: vi.fn(() => {
+            track.readyState = 'ended';
+          }),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        };
+        return {
+          track,
+          stream: { getTracks: () => [track] } as unknown as MediaStream,
+        };
+      };
+
+      // 1. Early release inside Starting…, then Play example before getUserMedia resolves.
+      const button = holdButton();
+      const rect = button.getBoundingClientRect();
+      const center = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+      fireEvent.pointerDown(button, { button: 0, pointerId: 1, ...center });
+      expect(button).toHaveTextContent('Starting…');
+      fireEvent.pointerUp(button, { button: 0, pointerId: 1, ...center });
+      expect(button).toHaveTextContent('Hold to re-record');
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+      await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/ex1.mp3'));
+
+      const lateStream1 = makeFakeStream();
+      await act(async () => {
+        pendingStreams[0].resolve(lateStream1.stream);
+        await pendingStreams[0].promise;
+        await Promise.resolve();
+      });
+      expect(lateStream1.track.stop).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('alert')).toBeNull();
+
+      // 2. Early release inside Starting…, then Play recording before getUserMedia resolves.
+      fireEvent.pointerDown(button, { button: 0, pointerId: 2, ...center });
+      expect(button).toHaveTextContent('Starting…');
+      fireEvent.pointerUp(button, { button: 0, pointerId: 2, ...center });
+      expect(button).toHaveTextContent('Hold to re-record');
+      expect(getUserMedia).toHaveBeenCalledTimes(2);
+
+      await userEvent.click(screen.getByRole('button', { name: 'Play your recording' }));
+      expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeVisible();
+
+      const lateStream2 = makeFakeStream();
+      await act(async () => {
+        pendingStreams[1].resolve(lateStream2.stream);
+        await pendingStreams[1].promise;
+        await Promise.resolve();
+      });
+      expect(lateStream2.track.stop).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally {
+      if (originalMediaDevices) {
+        Object.defineProperty(navigator, 'mediaDevices', originalMediaDevices);
+      } else {
+        Reflect.deleteProperty(navigator, 'mediaDevices');
+      }
+      if (!hadMediaRecorder) {
+        Reflect.deleteProperty(globalThis, 'MediaRecorder');
+      }
+      playSpy.mockRestore();
+      pauseSpy.mockRestore();
+    }
+  });
+
+  it('disables SpeechFailureRow Retry while Starting… and Recording… so it cannot interrupt capture', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const deferredStart = createDeferred<ActiveRecording>();
+    const suspend = vi.fn();
+    let playbackAttempt = 0;
     recorderGlobal.__vextoSpeakRecorder = {
-      warm,
-      release,
-      start: () => Promise.reject(new Error(MIC_ACCESS_ERROR)),
+      suspend,
+      release: vi.fn(),
+      start: () => deferredStart.promise,
     };
 
-    standIn(
-      fetchMock,
-      nextRoute(() => questionAnswer(speakQuestion())),
-    );
-    renderWithCache(leaveableReviewPage('speak'));
-    await screen.findByText(MEANING);
-    expect(warm).toHaveBeenCalledTimes(1);
-    expect(release).toHaveBeenCalledTimes(0);
+    const sent = await openQuestion((request) => {
+      if (request.path !== '/api/media/playback') {
+        return undefined;
+      }
+      playbackAttempt += 1;
+      if (playbackAttempt === 1) {
+        return json(503, errorBody('UNAVAILABLE', true));
+      }
+      return json(200, {
+        data: { url: 'https://audio.test/ex-retry.mp3', expiresAt: '', durationMs: 1 },
+      });
+    });
 
-    act(() => runSignOutCleanups());
-    expect(release).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+    expect(await screen.findByText("Audio isn't available right now.")).toBeVisible();
+    const retryButton = screen.getByRole('button', { name: 'Retry' });
+    expect(retryButton).toBeEnabled();
+    expect(suspend).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Leave review' }));
-    await screen.findByText('Other page');
-    expect(release).toHaveBeenCalledTimes(2);
+    // While Starting…, Retry is disabled and clicking it does not trigger playback or suspend.
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+    expect(button).toHaveTextContent('Starting…');
+    expect(retryButton).toBeDisabled();
+    fireEvent.click(retryButton);
+    expect(suspend).toHaveBeenCalledTimes(1);
+    expect(sent.filter((request) => request.path === '/api/media/playback')).toHaveLength(1);
 
-    act(() => runSignOutCleanups());
-    expect(release).toHaveBeenCalledTimes(2);
+    // While Recording…, Retry stays disabled and cannot interrupt the active recording.
+    await act(async () => {
+      deferredStart.resolve({
+        stop: () => Promise.resolve({ ok: true, clip: makeClip(1.6) }),
+        cancel() {},
+      });
+      await deferredStart.promise;
+    });
+    expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+    expect(retryButton).toBeDisabled();
+    fireEvent.click(retryButton);
+    expect(suspend).toHaveBeenCalledTimes(1);
+    expect(sent.filter((request) => request.path === '/api/media/playback')).toHaveLength(1);
+
+    // After releasing the hold, Retry is re-enabled and works normally.
+    fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
+    expect(await screen.findByText('Recorded · 1.6s')).toBeVisible();
+    expect(retryButton).toBeEnabled();
+
+    await userEvent.click(retryButton);
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-retry.mp3'));
+    expect(suspend).toHaveBeenCalledTimes(2);
   });
 });

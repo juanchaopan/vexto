@@ -22,6 +22,7 @@ import {
   type ClientErrorCode,
 } from '../api/client.ts';
 import { releaseAudioFocus, takeAudioFocus, type AudioHolder } from './audio-focus.ts';
+import { setAudioSessionType } from './audio-session.ts';
 import { onSignOut } from './sign-out-cleanup.ts';
 
 /** What a word or example audio request names, as `POST /api/media/playback` takes it. */
@@ -60,6 +61,7 @@ type ActivePlayback = {
   queryClient: QueryClient;
   locator: SpeechLocator;
   onError: () => void;
+  onEnded?: () => void;
 };
 
 /** Query key for a cached word or example presigned URL. */
@@ -113,11 +115,13 @@ const holder: AudioHolder = {
 };
 
 function handleElementEnded(): void {
-  if (!activePlayback) {
+  const current = activePlayback;
+  if (!current) {
     return;
   }
   activePlayback = null;
   releaseAudioFocus(holder);
+  current.onEnded?.();
 }
 
 function handleElementError(): void {
@@ -145,6 +149,7 @@ function speechElement(): SpeechElement {
  * the tap's own handler, so the element is started and paused there once, before anything waits.
  */
 function unlock(): void {
+  setAudioSessionType('playback');
   const target = speechElement();
   if (!unlocked) {
     unlocked = true;
@@ -180,7 +185,7 @@ async function fetchSpeechUrl(queryClient: QueryClient, locator: SpeechLocator):
 async function fetchAndPlay(
   queryClient: QueryClient,
   locator: SpeechLocator,
-  callbacks: { onCancelled: () => void; onPlaybackError: () => void },
+  callbacks: { onCancelled: () => void; onPlaybackError: () => void; onEnded?: () => void },
 ): Promise<void> {
   const token = cancelSpeech();
   const cached = cachedSpeechUrl(queryClient, locator);
@@ -203,7 +208,13 @@ async function fetchAndPlay(
       return;
     }
     const target = speechElement();
-    activePlayback = { queryClient, locator, onError: callbacks.onPlaybackError };
+    activePlayback = {
+      queryClient,
+      locator,
+      onError: callbacks.onPlaybackError,
+      onEnded: callbacks.onEnded,
+    };
+    setAudioSessionType('playback');
     target.src = url;
     await target.play();
   } catch (error) {
@@ -276,12 +287,29 @@ function playbackFailure(key: string, locator: SpeechLocator, error?: unknown): 
   };
 }
 
+export type UseSpeechOptions = {
+  /**
+   * Called synchronously at the start of `play()` and `retry()`, before unlocking audio.
+   * Returning `false` prevents playback from starting.
+   */
+  onBeforePlay?: () => boolean | void;
+  /** Called when active playback initiated by this hook finishes naturally via `ended`. */
+  onEnded?: () => void;
+};
+
 /** The audio state of a group of play buttons that share one failure row, such as a lookup's. */
-export function useSpeech(): Speech {
+export function useSpeech(options?: UseSpeechOptions): Speech {
   const queryClient = useQueryClient();
   const [pending, setPending] = useState<string | null>(null);
   const [failure, setFailure] = useState<SpeechFailure | null>(null);
   const seqRef = useRef(0);
+  const onBeforePlayRef = useRef(options?.onBeforePlay);
+  const onEndedRef = useRef(options?.onEnded);
+
+  useEffect(() => {
+    onBeforePlayRef.current = options?.onBeforePlay;
+    onEndedRef.current = options?.onEnded;
+  }, [options?.onBeforePlay, options?.onEnded]);
 
   useEffect(() => {
     const removeSignOut = onSignOut(() => {
@@ -299,6 +327,9 @@ export function useSpeech(): Speech {
 
   const play = useCallback(
     (key: string, locator: SpeechLocator) => {
+      if (onBeforePlayRef.current?.() === false) {
+        return;
+      }
       const seq = seqRef.current + 1;
       seqRef.current = seq;
       const fail = (error?: unknown) => {
@@ -322,6 +353,11 @@ export function useSpeech(): Speech {
       fetchAndPlay(queryClient, locator, {
         onCancelled: clearPending,
         onPlaybackError: () => fail(),
+        onEnded: () => {
+          if (seqRef.current === seq) {
+            onEndedRef.current?.();
+          }
+        },
       }).then(clearPending, fail);
     },
     [queryClient],

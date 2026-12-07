@@ -1,12 +1,15 @@
 'use client';
 
-// Browser audio capture, session-scoped microphone pre-warming, and local prechecks for Speak
-// review (.docs/design/rules.md, Speak, and .docs/design/screens.md, Speak): records natively with
-// MediaRecorder without transcoding, reuses a warmed MediaStream across recordings within an active
-// Speak session, monitors peak and RMS levels with AudioContext + AnalyserNode, enforces the
-// 10-second maximum and 250-millisecond minimum, rejects silent clips locally, and keeps audio
-// only in memory. Automated tests can supply a deterministic controller via
-// `globalThis.__vextoSpeakRecorder`.
+// Browser audio capture, audio session routing, session-scoped microphone pre-warming, playback
+// suspension, and local prechecks for Speak review (.docs/design/rules.md, Speak, and
+// .docs/design/screens.md, Speak): records natively with MediaRecorder without transcoding, sets
+// `navigator.audioSession.type` to `'auto'` before `getUserMedia` or reusing a cached stream and
+// restores `'playback'` when entering a session, suspending for playback, or releasing the
+// microphone, reuses a warmed MediaStream across recordings within an active Speak session, monitors peak and RMS levels with
+// AudioContext + AnalyserNode, enforces the 10-second maximum and 250-millisecond minimum, rejects
+// silent clips locally, and keeps audio only in memory. Automated tests can supply a deterministic
+// controller via `globalThis.__vextoSpeakRecorder`.
+import { setAudioSessionType } from '../../../lib/ui/audio-session.ts';
 
 export const MAX_RECORD_MS = 10_000;
 export const MIN_RECORD_MS = 250;
@@ -36,6 +39,7 @@ export type ActiveRecording = {
 
 export type SpeakRecorderController = {
   warm?(): Promise<void>;
+  suspend?(): void;
   release?(): void;
   start(
     onAutoStop: (outcome: RecordingOutcome) => void,
@@ -85,6 +89,7 @@ function isStreamLive(stream: MediaStream): boolean {
 }
 
 function requestAudioStream(): Promise<MediaStream> {
+  setAudioSessionType('auto');
   try {
     return navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (error) {
@@ -101,16 +106,14 @@ type InFlightAudioRequest = {
 
 // Session-scoped microphone state shared across Speak recordings until the user leaves or hides
 // the Speak screen. A monotonic generation prevents late getUserMedia resolutions from leaking
-// tracks or mutating warming state after releaseSpeakMicrophone().
+// tracks after releaseSpeakMicrophone() or suspendSpeakMicrophoneForPlayback().
 let sessionActive = false;
 let sessionGeneration = 0;
 let cachedStream: MediaStream | null = null;
 let cachedStreamCleanup: (() => void) | null = null;
-let warming = false;
 let inFlightWarmPromise: Promise<void> | null = null;
 let inFlightAudioRequest: InFlightAudioRequest | null = null;
 const activeRecorderStreams = new Map<MediaStream, number>();
-const warmingListeners = new Set<() => void>();
 
 function retainRecorderStream(stream: MediaStream): void {
   activeRecorderStreams.set(stream, (activeRecorderStreams.get(stream) ?? 0) + 1);
@@ -127,16 +130,6 @@ function unretainRecorderStream(stream: MediaStream): void {
 
 function hasActiveRecorders(stream: MediaStream): boolean {
   return (activeRecorderStreams.get(stream) ?? 0) > 0;
-}
-
-function setWarming(next: boolean): void {
-  if (warming === next) {
-    return;
-  }
-  warming = next;
-  for (const listener of warmingListeners) {
-    listener();
-  }
 }
 
 function detachCachedStreamListeners(): void {
@@ -224,17 +217,9 @@ function releaseRecordingStream(stream: MediaStream): void {
   stopTracks(stream);
 }
 
-/** Reports whether a session microphone pre-warm is currently in progress. */
-export function isSpeakMicrophoneWarming(): boolean {
-  return warming;
-}
-
-/** Subscribes to changes in `isSpeakMicrophoneWarming()` for React external store consumers. */
-export function subscribeSpeakMicrophoneWarming(listener: () => void): () => void {
-  warmingListeners.add(listener);
-  return () => {
-    warmingListeners.delete(listener);
-  };
+/** Reports whether a Speak review microphone session is currently active. */
+export function isSpeakMicrophoneSessionActive(): boolean {
+  return sessionActive;
 }
 
 /** Reports whether a live pre-warmed microphone stream is currently cached for the active session. */
@@ -281,7 +266,6 @@ function trackWarm(generation: number, work: () => Promise<void>): Promise<void>
   if (inFlightWarmPromise) {
     return inFlightWarmPromise;
   }
-  setWarming(true);
   let rawWarm: Promise<void>;
   try {
     rawWarm = Promise.resolve(work());
@@ -293,9 +277,6 @@ function trackWarm(generation: number, work: () => Promise<void>): Promise<void>
     .finally(() => {
       if (inFlightWarmPromise === warmPromise) {
         inFlightWarmPromise = null;
-      }
-      if (sessionGeneration === generation) {
-        setWarming(false);
       }
     });
   if (sessionActive && sessionGeneration === generation) {
@@ -337,17 +318,46 @@ export function warmSpeakMicrophone(): Promise<void> {
     : warmBrowserMicrophone(generation);
 }
 
-/**
- * Ends the active Speak microphone session, immediately stopping any cached tracks and invalidating
- * any in-flight warm or capture requests so late resolutions never leak tracks.
- */
-export function releaseSpeakMicrophone(): void {
-  sessionActive = false;
+function resetMicrophoneCapture(): void {
   sessionGeneration += 1;
   inFlightWarmPromise = null;
   inFlightAudioRequest = null;
   clearCachedStream();
-  setWarming(false);
+  setAudioSessionType('playback');
+}
+
+/**
+ * Marks a Speak review session active and requests `'playback'` audio routing without opening the
+ * microphone, so a direct hold can still cache its acquired stream for same-question re-recording.
+ */
+export function activateSpeakMicrophoneSession(): void {
+  sessionActive = true;
+  setAudioSessionType('playback');
+}
+
+/**
+ * Suspends any cached or in-flight Speak microphone capture before audio playback and restores
+ * `'playback'` audio routing while keeping the Speak session active for subsequent warm-up or
+ * direct recording.
+ */
+export function suspendSpeakMicrophoneForPlayback(): void {
+  resetMicrophoneCapture();
+  const controller = getController();
+  if (controller?.suspend) {
+    controller.suspend();
+  } else {
+    controller?.release?.();
+  }
+}
+
+/**
+ * Ends the active Speak microphone session, immediately stopping any cached tracks, invalidating
+ * any in-flight warm or capture requests so late resolutions never leak tracks, and restoring
+ * `'playback'` audio routing.
+ */
+export function releaseSpeakMicrophone(): void {
+  sessionActive = false;
+  resetMicrophoneCapture();
   getController()?.release?.();
 }
 
@@ -569,6 +579,7 @@ async function awaitOrRetryExistingRequest(
     }
     const warmed = getLiveCachedStream();
     if (warmed) {
+      setAudioSessionType('auto');
       return { stream: warmed, remainingWaiters: 0 };
     }
     return awaitAudioRequest(getOrStartAudioRequest(captureGeneration, false), captureGeneration);
@@ -597,6 +608,7 @@ async function obtainRecordingStream(
 ): Promise<AcquiredStream> {
   const existing = getLiveCachedStream();
   if (existing) {
+    setAudioSessionType('auto');
     return { stream: existing, remainingWaiters: 0 };
   }
   let acquired: AcquiredStream;

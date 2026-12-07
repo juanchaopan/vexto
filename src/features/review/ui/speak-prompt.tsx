@@ -3,15 +3,15 @@
 // The Speak question (.docs/design/screens.md, Speak, screens 73–80 and 91–92): the Chinese
 // meaning in large type, the part of speech, an example audio card with `Play example` and `1 / N`
 // arrows (no example text or word lookup), a hold-to-speak button (pointer and Space/Enter) with
-// neutral-gray `Starting…` feedback during microphone warm-up or capture startup, live pulsing red
-// dot and timer while recording, pointer drag-out-to-cancel beyond a 12px tolerance, a recorded
-// clip bar with playback, and an inline alert row for microphone or local precheck errors.
+// neutral-gray `Starting…` feedback during capture startup, live pulsing red dot and timer while
+// recording, pointer drag-out-to-cancel beyond a 12px tolerance, a recorded clip bar with playback,
+// playback-first microphone suspension with silent post-playback warm-up, and an inline alert row
+// for microphone or local precheck errors.
 import {
   useCallback,
   useEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -24,6 +24,7 @@ import {
 } from '../../../lib/ui/audio-focus.ts';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
 import { useSpeech, type Speech } from '../../../lib/ui/speech-audio.ts';
 import { SpeechFailureRow } from '../../../lib/ui/speech-controls.tsx';
 import { showToast } from '../../../lib/ui/toast.tsx';
@@ -42,12 +43,13 @@ import {
   useSession,
 } from './review-session.ts';
 import {
-  isSpeakMicrophoneWarming,
+  isSpeakMicrophoneSessionActive,
   MIC_ACCESS_ERROR,
   revokeClip,
   startSpeakRecording,
-  subscribeSpeakMicrophoneWarming,
+  suspendSpeakMicrophoneForPlayback,
   TOO_SHORT_ERROR,
+  warmSpeakMicrophone,
   type ActiveRecording,
   type RecordedClip,
   type RecordingOutcome,
@@ -86,7 +88,6 @@ type ExampleAudioCardProps = {
   index: number;
   disabled: boolean;
   onIndexChange: (index: number) => void;
-  onBeforePlay: () => void;
 };
 
 function ExampleAudioCard({
@@ -96,7 +97,6 @@ function ExampleAudioCard({
   index,
   disabled,
   onIndexChange,
-  onBeforePlay,
 }: ExampleAudioCardProps) {
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
   const exampleId = exampleIds[index];
@@ -141,7 +141,6 @@ function ExampleAudioCard({
         cardId={cardId}
         exampleId={exampleId}
         disabled={disabled}
-        onBeforePlay={onBeforePlay}
       />
       <div className="mt-3 grid grid-cols-[44px_minmax(0,1fr)_44px] items-center">
         <Button
@@ -184,40 +183,93 @@ function pauseElement(audio: HTMLAudioElement | null, holder: AudioHolder | null
   }
 }
 
-function useRecordingPlayback(recorded: RecordedClip | null, locked: boolean) {
+type RecordingPlaybackOptions = {
+  onBeforePlay: () => boolean | void;
+  onPlaybackFinished: () => void;
+};
+
+function attachRecordingAudio(handlers: {
+  onPause: () => void;
+  onEnded: (holder: AudioHolder) => void;
+}) {
+  const audio = new Audio();
+  const holder: AudioHolder = {
+    pause() {
+      audio.pause();
+      audio.currentTime = 0;
+      handlers.onPause();
+    },
+  };
+  const onEnded = () => handlers.onEnded(holder);
+  audio.addEventListener('ended', onEnded);
+  return {
+    audio,
+    holder,
+    dispose() {
+      audio.removeEventListener('ended', onEnded);
+      pauseElement(audio, holder);
+    },
+  };
+}
+
+function useSignOutAndPageHide(onStop: () => void): void {
+  useEffect(() => {
+    const offSignOut = onSignOut(onStop);
+    window.addEventListener('pagehide', onStop);
+    return () => {
+      offSignOut();
+      window.removeEventListener('pagehide', onStop);
+    };
+  }, [onStop]);
+}
+
+function useRecordingPlayback(
+  recorded: RecordedClip | null,
+  locked: boolean,
+  { onBeforePlay, onPlaybackFinished }: RecordingPlaybackOptions,
+) {
   const [playingUrl, setPlayingUrl] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const holderRef = useRef<AudioHolder | null>(null);
   const playSeqRef = useRef(0);
+  const activeRef = useRef(false);
+  const onPlaybackFinishedRef = useRef(onPlaybackFinished);
   const playing = playingUrl !== null && playingUrl === recorded?.objectUrl && !locked;
+
+  useEffect(() => {
+    onPlaybackFinishedRef.current = onPlaybackFinished;
+  }, [onPlaybackFinished]);
 
   const stop = useCallback(() => {
     playSeqRef.current += 1;
+    activeRef.current = false;
     pauseElement(audioRef.current, holderRef.current);
     setPlayingUrl(null);
   }, []);
 
   useEffect(() => {
-    const audio = new Audio();
-    const holder: AudioHolder = {
-      pause() {
+    const attached = attachRecordingAudio({
+      onPause() {
         playSeqRef.current += 1;
-        audio.pause();
-        audio.currentTime = 0;
+        activeRef.current = false;
         setPlayingUrl(null);
       },
-    };
-    const onEnded = () => {
-      playSeqRef.current += 1;
-      releaseAudioFocus(holder);
-      setPlayingUrl(null);
-    };
-    audio.addEventListener('ended', onEnded);
-    audioRef.current = audio;
-    holderRef.current = holder;
+      onEnded(holder) {
+        if (!activeRef.current) {
+          return;
+        }
+        playSeqRef.current += 1;
+        activeRef.current = false;
+        releaseAudioFocus(holder);
+        setPlayingUrl(null);
+        onPlaybackFinishedRef.current();
+      },
+    });
+    audioRef.current = attached.audio;
+    holderRef.current = attached.holder;
     return () => {
-      audio.removeEventListener('ended', onEnded);
-      pauseElement(audio, holder);
+      activeRef.current = false;
+      attached.dispose();
       audioRef.current = null;
       holderRef.current = null;
     };
@@ -226,9 +278,12 @@ function useRecordingPlayback(recorded: RecordedClip | null, locked: boolean) {
   useEffect(() => {
     if (!recorded || locked) {
       playSeqRef.current += 1;
+      activeRef.current = false;
       pauseElement(audioRef.current, holderRef.current);
     }
   }, [recorded, locked]);
+
+  useSignOutAndPageHide(stop);
 
   const toggle = useCallback(() => {
     const audio = audioRef.current;
@@ -238,21 +293,27 @@ function useRecordingPlayback(recorded: RecordedClip | null, locked: boolean) {
     }
     if (playing) {
       stop();
+      onPlaybackFinishedRef.current();
+      return;
+    }
+    if (onBeforePlay() === false) {
       return;
     }
     const seq = playSeqRef.current + 1;
     playSeqRef.current = seq;
+    activeRef.current = true;
     takeAudioFocus(holder);
     audio.src = recorded.objectUrl;
     audio.currentTime = 0;
     setPlayingUrl(recorded.objectUrl);
     void audio.play().catch(() => {
       if (playSeqRef.current === seq) {
+        activeRef.current = false;
         releaseAudioFocus(holder);
         setPlayingUrl(null);
       }
     });
-  }, [locked, playing, recorded, stop]);
+  }, [locked, onBeforePlay, playing, recorded, stop]);
 
   return { playing, stop, toggle };
 }
@@ -536,7 +597,7 @@ function useHoldLifecycle(
   }, [holdRef]);
 }
 
-function useHoldRecorder(locked: boolean, autoWarming: boolean, speech: Speech) {
+function useHoldRecorder(locked: boolean, speech: Speech) {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [cancelling, setCancelling] = useState(false);
   const holdRef = useRef<HoldState>(createHoldState());
@@ -548,13 +609,7 @@ function useHoldRecorder(locked: boolean, autoWarming: boolean, speech: Speech) 
   const beginHold = useCallback(
     (source: HoldSource, pointerId: number | null, pointerDownHadCoords = false): boolean => {
       const state = holdRef.current;
-      if (
-        locked ||
-        autoWarming ||
-        isSpeakLockedNow() ||
-        isSpeakMicrophoneWarming() ||
-        state.source !== null
-      ) {
+      if (locked || isSpeakLockedNow() || state.source !== null) {
         return false;
       }
       beginHoldState(
@@ -568,7 +623,7 @@ function useHoldRecorder(locked: boolean, autoWarming: boolean, speech: Speech) 
       );
       return true;
     },
-    [autoWarming, cancelHold, locked, speech],
+    [cancelHold, locked, speech],
   );
 
   const endHold = useCallback((source: HoldSource) => {
@@ -623,6 +678,7 @@ function useHoldRecorder(locked: boolean, autoWarming: boolean, speech: Speech) 
     cancelling,
     beginHold,
     endHold,
+    cancelHold,
     movePointerHold,
     finishPointerHold,
     cancelPointerHold,
@@ -672,13 +728,12 @@ type HoldButtonVisual = {
 function holdButtonPhase(
   starting: boolean,
   recording: boolean,
-  autoWarming: boolean,
   cancelling: boolean,
 ): HoldButtonPhase {
   if ((starting || recording) && cancelling) {
     return 'cancel';
   }
-  if (autoWarming || starting) {
+  if (starting) {
     return 'starting';
   }
   if (recording) {
@@ -745,7 +800,6 @@ type SpeakHoldButtonProps = {
   disabled: boolean;
   starting: boolean;
   recording: boolean;
-  autoWarming: boolean;
   hasRecorded: boolean;
   hold: ReturnType<typeof useHoldRecorder>;
 };
@@ -754,11 +808,10 @@ function SpeakHoldButton({
   disabled,
   starting,
   recording,
-  autoWarming,
   hasRecorded,
   hold,
 }: SpeakHoldButtonProps) {
-  const phase = holdButtonPhase(starting, recording, autoWarming, hold.cancelling);
+  const phase = holdButtonPhase(starting, recording, hold.cancelling);
   const visual = holdButtonVisual(phase, hold.elapsedSeconds, hasRecorded);
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -805,25 +858,87 @@ function SpeakHoldButton({
   );
 }
 
+function useSpeakPromptMicrophone() {
+  const mountedRef = useRef(true);
+  const outcome = useSession('speak', (session) => session.outcome);
+
+  const warmInBackgroundIfReady = useCallback(() => {
+    if (
+      !mountedRef.current ||
+      !isSpeakMicrophoneSessionActive() ||
+      document.visibilityState === 'hidden' ||
+      isSpeakLockedNow() ||
+      isSpeakBusy(sessionOf('speak').getState())
+    ) {
+      return;
+    }
+    void warmSpeakMicrophone();
+  }, []);
+
+  useEffect(() => {
+    if (outcome !== null && outcome.kind !== 'invalid') {
+      suspendSpeakMicrophoneForPlayback();
+    }
+  }, [outcome]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (sessionOf('speak').getState().active) {
+        suspendSpeakMicrophoneForPlayback();
+      }
+    };
+  }, []);
+
+  return warmInBackgroundIfReady;
+}
+
 export function SpeakPrompt({ question }: { question: SpeakQuestion }) {
-  const speech = useSpeech();
+  const warmInBackgroundIfReady = useSpeakPromptMicrophone();
   const index = useSession('speak', (session) => session.exampleIndex);
   const starting = useSession('speak', (session) => session.starting);
   const recording = useSession('speak', (session) => session.recording);
   const recorded = useSession('speak', (session) => session.recorded);
   const localError = useSession('speak', (session) => session.speakError);
   const locked = useSession('speak', isLocked);
-  const warming = useSyncExternalStore(
-    subscribeSpeakMicrophoneWarming,
-    isSpeakMicrophoneWarming,
-    () => false,
-  );
 
   const busy = starting || recording;
-  const autoWarming = warming && !locked && !busy;
   const shownIndex = Math.min(index, Math.max(0, question.exampleIds.length - 1));
-  const playback = useRecordingPlayback(recorded, locked);
-  const hold = useHoldRecorder(locked, autoWarming, speech);
+  const cancelHoldRef = useRef<() => void>(() => {});
+  const prepareForPlayback = useCallback((): boolean => {
+    if (isSpeakBusy(sessionOf('speak').getState())) {
+      return false;
+    }
+    cancelHoldRef.current();
+    suspendSpeakMicrophoneForPlayback();
+    return true;
+  }, []);
+  const playback = useRecordingPlayback(recorded, locked, {
+    onBeforePlay: prepareForPlayback,
+    onPlaybackFinished: warmInBackgroundIfReady,
+  });
+  const { stop: stopRecordingPlayback } = playback;
+  const prepareForExamplePlay = useCallback((): boolean => {
+    if (!prepareForPlayback()) {
+      return false;
+    }
+    stopRecordingPlayback();
+    return true;
+  }, [prepareForPlayback, stopRecordingPlayback]);
+  const speech = useSpeech({
+    onBeforePlay: prepareForExamplePlay,
+    onEnded: warmInBackgroundIfReady,
+  });
+  const { stop: stopSpeechPlayback } = speech;
+  useEffect(() => {
+    window.addEventListener('pagehide', stopSpeechPlayback);
+    return () => window.removeEventListener('pagehide', stopSpeechPlayback);
+  }, [stopSpeechPlayback]);
+  const hold = useHoldRecorder(locked, speech);
+  useEffect(() => {
+    cancelHoldRef.current = hold.cancelHold;
+  }, [hold.cancelHold]);
 
   return (
     <>
@@ -836,15 +951,13 @@ export function SpeakPrompt({ question }: { question: SpeakQuestion }) {
         index={shownIndex}
         disabled={busy}
         onIndexChange={(next) => showExample('speak', next)}
-        onBeforePlay={playback.stop}
       />
-      <SpeechFailureRow speech={speech} />
+      <SpeechFailureRow speech={speech} disabled={busy} />
       <div className="mt-[18px] grid gap-2.5">
         <SpeakHoldButton
-          disabled={locked || autoWarming}
+          disabled={locked}
           starting={starting}
           recording={recording}
-          autoWarming={autoWarming}
           hasRecorded={recorded !== null}
           hold={hold}
         />

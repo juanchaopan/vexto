@@ -32,6 +32,7 @@ import {
   takeAudioFocus,
   type AudioHolder,
 } from '../../../lib/ui/audio-focus.ts';
+import { setAudioSessionType } from '../../../lib/ui/audio-session.ts';
 import { showToast } from '../../../lib/ui/toast.tsx';
 import { queueFrom, sentenceAt } from '../domain/reading.ts';
 import {
@@ -168,6 +169,7 @@ function later(work: () => void) {
  * once a tap has started it.
  */
 export function preparePlayback(): void {
+  setAudioSessionType('playback');
   const target = element();
   if (prepared) {
     return;
@@ -220,6 +222,7 @@ async function startAudio(
   retry: () => void,
   unplayed: boolean,
 ) {
+  setAudioSessionType('playback');
   try {
     await target.play();
   } catch (error) {
