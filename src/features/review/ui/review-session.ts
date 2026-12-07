@@ -31,6 +31,7 @@ export type ReviewSession = {
   exampleIndex: number;
   text: string;
   optionId: string | null;
+  starting: boolean;
   recording: boolean;
   recorded: RecordedClip | null;
   speakError: string | null;
@@ -44,6 +45,7 @@ const unanswered = {
   exampleIndex: 0,
   text: '',
   optionId: null,
+  starting: false,
   recording: false,
   recorded: null,
   speakError: null,
@@ -104,18 +106,20 @@ export function chooseOption(mode: ReviewableMode, optionId: string): void {
   sessions[mode].setState({ optionId });
 }
 
-/** Clears a prior Speak error or invalid banner when the person presses Hold to record. */
+/** Marks Speak starting and clears any prior error or invalid banner when the person presses Hold. */
 export function prepareSpeakRecording(): void {
   const { outcome } = sessions.speak.getState();
   sessions.speak.setState({
+    starting: true,
+    recording: false,
     speakError: null,
     ...(outcome?.kind === 'invalid' ? { outcome: null } : {}),
   });
 }
 
-/** Marks Speak recording active. */
+/** Marks Speak recording active once audio capture starts. */
 export function enterSpeakRecording(): void {
-  sessions.speak.setState({ recording: true, speakError: null });
+  sessions.speak.setState({ starting: false, recording: true, speakError: null });
 }
 
 /** Stores a new validated Speak recording, revoking any previous clip and clearing prior submit state. */
@@ -126,6 +130,7 @@ export function acceptSpeakClip(clip: RecordedClip): void {
   }
   dismissToast();
   sessions.speak.setState({
+    starting: false,
     recording: false,
     recorded: clip,
     sent: null,
@@ -133,14 +138,19 @@ export function acceptSpeakClip(clip: RecordedClip): void {
   });
 }
 
-/** Ends Speak recording with an inline error, keeping any prior clip. */
+/** Ends Speak starting or recording with an inline error, keeping any prior clip. */
 export function failSpeakRecording(message: string): void {
-  sessions.speak.setState({ recording: false, speakError: message });
+  sessions.speak.setState({ starting: false, recording: false, speakError: message });
 }
 
-/** Ends Speak recording and clears any inline error without replacing any prior clip. */
+/** Ends Speak starting or recording and clears any inline error without replacing any prior clip. */
 export function stopSpeakRecording(): void {
-  sessions.speak.setState({ recording: false, speakError: null });
+  sessions.speak.setState({ starting: false, recording: false, speakError: null });
+}
+
+/** Whether Speak is actively starting capture or recording audio. */
+export function isSpeakBusy(session: Pick<ReviewSession, 'starting' | 'recording'>): boolean {
+  return session.starting || session.recording;
 }
 
 /** Whether the answer can no longer be changed: on its way, or its final/offline outcome is set. */
