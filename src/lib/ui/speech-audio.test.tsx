@@ -991,4 +991,24 @@ describe('speech audioSession and onEnded lifecycle', () => {
     });
     expect(onEnded).not.toHaveBeenCalled();
   });
+
+  it('aborts play before unlocking audio or fetching when onBeforePlay returns false', async () => {
+    const fakeSession = installFakeAudioSession('auto');
+    try {
+      mockWordPlayback();
+      const onBeforePlay = vi.fn(() => false);
+      renderHarness(queryClient, { onBeforePlay });
+
+      await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+
+      expect(onBeforePlay).toHaveBeenCalledOnce();
+      expect(sentLocators).toHaveLength(0);
+      expect(speech.plays).toHaveLength(0);
+      expect(speech.pauses).toBe(0);
+      expect(fakeSession.session.type).toBe('auto');
+      expect(screen.getByTestId('pending')).toHaveTextContent('none');
+    } finally {
+      fakeSession.restore();
+    }
+  });
 });

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   activateSpeakMicrophoneSession,
   hasWarmSpeakMicrophone,
+  isSpeakMicrophoneSessionActive,
   MIC_ACCESS_ERROR,
   NO_SPEECH_ERROR,
   releaseSpeakMicrophone,
@@ -958,6 +959,49 @@ describe('Speak navigator.audioSession management', () => {
     };
     suspendSpeakMicrophoneForPlayback();
     expect(release).toHaveBeenCalledOnce();
+    expect(env.audioSession.type).toBe('playback');
+  });
+
+  it('tracks session activation across activate, suspend, warm, and release', async () => {
+    installBrowserEnvironment({ audioSessionType: 'playback' });
+
+    expect(isSpeakMicrophoneSessionActive()).toBe(false);
+
+    activateSpeakMicrophoneSession();
+    expect(isSpeakMicrophoneSessionActive()).toBe(true);
+
+    suspendSpeakMicrophoneForPlayback();
+    expect(isSpeakMicrophoneSessionActive()).toBe(true);
+
+    await warmSpeakMicrophone();
+    expect(isSpeakMicrophoneSessionActive()).toBe(true);
+    expect(hasWarmSpeakMicrophone()).toBe(true);
+
+    releaseSpeakMicrophone();
+    expect(isSpeakMicrophoneSessionActive()).toBe(false);
+    expect(hasWarmSpeakMicrophone()).toBe(false);
+  });
+
+  it('restores navigator.audioSession.type from playback back to auto when reusing a cached stream', async () => {
+    const env = installBrowserEnvironment({
+      audioContextState: 'running',
+      audioSessionType: 'playback',
+      sampleValue: 0.25,
+    });
+
+    await warmSpeakMicrophone();
+    expect(hasWarmSpeakMicrophone()).toBe(true);
+    expect(env.audioSession.type).toBe('auto');
+
+    // Simulate another audio source switching audioSession back to playback while the stream is cached.
+    env.audioSession.type = 'playback';
+
+    const active = await startSpeakRecording(vi.fn());
+    expect(env.getUserMedia).toHaveBeenCalledOnce();
+    expect(env.audioSession.type).toBe('auto');
+
+    active.cancel();
+    releaseSpeakMicrophone();
     expect(env.audioSession.type).toBe('playback');
   });
 });

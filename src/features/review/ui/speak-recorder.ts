@@ -3,9 +3,9 @@
 // Browser audio capture, audio session routing, session-scoped microphone pre-warming, playback
 // suspension, and local prechecks for Speak review (.docs/design/rules.md, Speak, and
 // .docs/design/screens.md, Speak): records natively with MediaRecorder without transcoding, sets
-// `navigator.audioSession.type` to `'auto'` before `getUserMedia` and restores `'playback'` when
-// entering a session, suspending for playback, or releasing the microphone, reuses a warmed
-// MediaStream across recordings within an active Speak session, monitors peak and RMS levels with
+// `navigator.audioSession.type` to `'auto'` before `getUserMedia` or reusing a cached stream and
+// restores `'playback'` when entering a session, suspending for playback, or releasing the
+// microphone, reuses a warmed MediaStream across recordings within an active Speak session, monitors peak and RMS levels with
 // AudioContext + AnalyserNode, enforces the 10-second maximum and 250-millisecond minimum, rejects
 // silent clips locally, and keeps audio only in memory. Automated tests can supply a deterministic
 // controller via `globalThis.__vextoSpeakRecorder`.
@@ -215,6 +215,11 @@ function releaseRecordingStream(stream: MediaStream): void {
     return;
   }
   stopTracks(stream);
+}
+
+/** Reports whether a Speak review microphone session is currently active. */
+export function isSpeakMicrophoneSessionActive(): boolean {
+  return sessionActive;
 }
 
 /** Reports whether a live pre-warmed microphone stream is currently cached for the active session. */
@@ -574,6 +579,7 @@ async function awaitOrRetryExistingRequest(
     }
     const warmed = getLiveCachedStream();
     if (warmed) {
+      setAudioSessionType('auto');
       return { stream: warmed, remainingWaiters: 0 };
     }
     return awaitAudioRequest(getOrStartAudioRequest(captureGeneration, false), captureGeneration);
@@ -602,6 +608,7 @@ async function obtainRecordingStream(
 ): Promise<AcquiredStream> {
   const existing = getLiveCachedStream();
   if (existing) {
+    setAudioSessionType('auto');
     return { stream: existing, remainingWaiters: 0 };
   }
   let acquired: AcquiredStream;

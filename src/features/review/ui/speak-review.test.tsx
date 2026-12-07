@@ -1755,4 +1755,283 @@ describe('the Speak review', () => {
       fakeSession.restore();
     }
   });
+
+  it('stops Play recording on sign-out and never re-warms even if ended fires afterward', async () => {
+    const playedElements: HTMLMediaElement[] = [];
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (
+      this: HTMLMediaElement,
+    ) {
+      playedElements.push(this);
+      return Promise.resolve();
+    });
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    try {
+      const warm = vi.fn(() => Promise.resolve());
+      const release = vi.fn();
+      recorderGlobal.__vextoSpeakRecorder = {
+        warm,
+        suspend: vi.fn(),
+        release,
+        start: () =>
+          Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.8) }),
+            cancel() {},
+          }),
+      };
+
+      await openQuestion();
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.8s');
+
+      await userEvent.click(screen.getByRole('button', { name: 'Play your recording' }));
+      expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeVisible();
+
+      act(() => runSignOutCleanups());
+
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Play your recording' })).toBeVisible();
+      expect(pauseSpy).toHaveBeenCalled();
+
+      act(() => {
+        playedElements[playedElements.length - 1].dispatchEvent(new Event('ended'));
+      });
+      expect(warm).not.toHaveBeenCalled();
+    } finally {
+      playSpy.mockRestore();
+      pauseSpy.mockRestore();
+    }
+  });
+
+  it('stops Play example and Play recording on pagehide, releases mic, and never re-warms on late ended', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const speechPauseSpy = vi.spyOn(speech, 'pause');
+    const playedElements: HTMLMediaElement[] = [];
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (
+      this: HTMLMediaElement,
+    ) {
+      playedElements.push(this);
+      return Promise.resolve();
+    });
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    try {
+      const warm = vi.fn(() => Promise.resolve());
+      const release = vi.fn();
+      recorderGlobal.__vextoSpeakRecorder = {
+        warm,
+        suspend: vi.fn(),
+        release,
+        start: () =>
+          Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.8) }),
+            cancel() {},
+          }),
+      };
+
+      await openQuestion(playbackRoute('https://audio.test/ex1.mp3'));
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.8s');
+
+      // 1. pagehide while Play example is playing stops speech, releases mic, and ignores late ended.
+      await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/ex1.mp3'));
+      const speechPausesBefore = speechPauseSpy.mock.calls.length;
+
+      act(() => {
+        window.dispatchEvent(new Event('pagehide'));
+      });
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(speechPauseSpy.mock.calls.length).toBeGreaterThan(speechPausesBefore);
+
+      act(() => {
+        speech.dispatchEvent(new Event('ended'));
+      });
+      expect(warm).not.toHaveBeenCalled();
+
+      // Re-activate via visible so Play recording can be exercised cleanly.
+      act(() => setDocumentVisibility('visible'));
+
+      // 2. pagehide while Play recording is playing stops clip, releases mic, and ignores late ended.
+      await userEvent.click(screen.getByRole('button', { name: 'Play your recording' }));
+      expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeVisible();
+
+      act(() => {
+        window.dispatchEvent(new Event('pagehide'));
+      });
+      expect(release).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('button', { name: 'Play your recording' })).toBeVisible();
+
+      act(() => {
+        playedElements[playedElements.length - 1].dispatchEvent(new Event('ended'));
+      });
+      expect(warm).not.toHaveBeenCalled();
+    } finally {
+      speechPauseSpy.mockRestore();
+      playSpy.mockRestore();
+      pauseSpy.mockRestore();
+    }
+  });
+
+  it('cancels an early-released pending getUserMedia before Play example or Play recording without showing MIC_ACCESS_ERROR or leaking tracks', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    const originalMediaDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+    const hadMediaRecorder = typeof globalThis.MediaRecorder !== 'undefined';
+    try {
+      installRecorder(() => ({ ok: true, clip: makeClip(1.5) }));
+      await openQuestion(playbackRoute('https://audio.test/ex1.mp3'));
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+
+      // Switch to real browser capture path with deferred getUserMedia resolutions.
+      delete recorderGlobal.__vextoSpeakRecorder;
+      if (!hadMediaRecorder) {
+        Object.defineProperty(globalThis, 'MediaRecorder', {
+          value: class FakeMediaRecorder {},
+          configurable: true,
+          writable: true,
+        });
+      }
+      const pendingStreams = [createDeferred<MediaStream>(), createDeferred<MediaStream>()];
+      let captureCall = 0;
+      const getUserMedia = vi.fn(() => pendingStreams[captureCall++].promise);
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: { getUserMedia },
+        configurable: true,
+      });
+
+      const makeFakeStream = () => {
+        const track = {
+          readyState: 'live' as MediaStreamTrackState,
+          stop: vi.fn(() => {
+            track.readyState = 'ended';
+          }),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        };
+        return {
+          track,
+          stream: { getTracks: () => [track] } as unknown as MediaStream,
+        };
+      };
+
+      // 1. Early release inside Starting…, then Play example before getUserMedia resolves.
+      const button = holdButton();
+      const rect = button.getBoundingClientRect();
+      const center = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+      fireEvent.pointerDown(button, { button: 0, pointerId: 1, ...center });
+      expect(button).toHaveTextContent('Starting…');
+      fireEvent.pointerUp(button, { button: 0, pointerId: 1, ...center });
+      expect(button).toHaveTextContent('Hold to re-record');
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+      await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/ex1.mp3'));
+
+      const lateStream1 = makeFakeStream();
+      await act(async () => {
+        pendingStreams[0].resolve(lateStream1.stream);
+        await pendingStreams[0].promise;
+        await Promise.resolve();
+      });
+      expect(lateStream1.track.stop).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('alert')).toBeNull();
+
+      // 2. Early release inside Starting…, then Play recording before getUserMedia resolves.
+      fireEvent.pointerDown(button, { button: 0, pointerId: 2, ...center });
+      expect(button).toHaveTextContent('Starting…');
+      fireEvent.pointerUp(button, { button: 0, pointerId: 2, ...center });
+      expect(button).toHaveTextContent('Hold to re-record');
+      expect(getUserMedia).toHaveBeenCalledTimes(2);
+
+      await userEvent.click(screen.getByRole('button', { name: 'Play your recording' }));
+      expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeVisible();
+
+      const lateStream2 = makeFakeStream();
+      await act(async () => {
+        pendingStreams[1].resolve(lateStream2.stream);
+        await pendingStreams[1].promise;
+        await Promise.resolve();
+      });
+      expect(lateStream2.track.stop).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally {
+      if (originalMediaDevices) {
+        Object.defineProperty(navigator, 'mediaDevices', originalMediaDevices);
+      } else {
+        Reflect.deleteProperty(navigator, 'mediaDevices');
+      }
+      if (!hadMediaRecorder) {
+        Reflect.deleteProperty(globalThis, 'MediaRecorder');
+      }
+      playSpy.mockRestore();
+      pauseSpy.mockRestore();
+    }
+  });
+
+  it('disables SpeechFailureRow Retry while Starting… and Recording… so it cannot interrupt capture', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const deferredStart = createDeferred<ActiveRecording>();
+    const suspend = vi.fn();
+    let playbackAttempt = 0;
+    recorderGlobal.__vextoSpeakRecorder = {
+      suspend,
+      release: vi.fn(),
+      start: () => deferredStart.promise,
+    };
+
+    const sent = await openQuestion((request) => {
+      if (request.path !== '/api/media/playback') {
+        return undefined;
+      }
+      playbackAttempt += 1;
+      if (playbackAttempt === 1) {
+        return json(503, errorBody('UNAVAILABLE', true));
+      }
+      return json(200, {
+        data: { url: 'https://audio.test/ex-retry.mp3', expiresAt: '', durationMs: 1 },
+      });
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+    expect(await screen.findByText("Audio isn't available right now.")).toBeVisible();
+    const retryButton = screen.getByRole('button', { name: 'Retry' });
+    expect(retryButton).toBeEnabled();
+    expect(suspend).toHaveBeenCalledTimes(1);
+
+    // While Starting…, Retry is disabled and clicking it does not trigger playback or suspend.
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+    expect(button).toHaveTextContent('Starting…');
+    expect(retryButton).toBeDisabled();
+    fireEvent.click(retryButton);
+    expect(suspend).toHaveBeenCalledTimes(1);
+    expect(sent.filter((request) => request.path === '/api/media/playback')).toHaveLength(1);
+
+    // While Recording…, Retry stays disabled and cannot interrupt the active recording.
+    await act(async () => {
+      deferredStart.resolve({
+        stop: () => Promise.resolve({ ok: true, clip: makeClip(1.6) }),
+        cancel() {},
+      });
+      await deferredStart.promise;
+    });
+    expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+    expect(retryButton).toBeDisabled();
+    fireEvent.click(retryButton);
+    expect(suspend).toHaveBeenCalledTimes(1);
+    expect(sent.filter((request) => request.path === '/api/media/playback')).toHaveLength(1);
+
+    // After releasing the hold, Retry is re-enabled and works normally.
+    fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
+    expect(await screen.findByText('Recorded · 1.6s')).toBeVisible();
+    expect(retryButton).toBeEnabled();
+
+    await userEvent.click(retryButton);
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-retry.mp3'));
+    expect(suspend).toHaveBeenCalledTimes(2);
+  });
 });
