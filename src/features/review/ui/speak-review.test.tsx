@@ -535,6 +535,51 @@ describe('the Speak review', () => {
     expect(formFieldsOf(second.body).operationId).not.toBe(formFieldsOf(first.body).operationId);
   });
 
+  it('ignores a stale 503 Retry toast while Speak is Starting…', async () => {
+    const deferredStart = createDeferred<ActiveRecording>();
+    let call = 0;
+    recorderGlobal.__vextoSpeakRecorder = {
+      start() {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.2) }),
+            cancel() {},
+          });
+        }
+        return deferredStart.promise;
+      },
+    };
+    const unavailable = () => json(503, errorBody('UNAVAILABLE', true));
+    const sent = await openQuestion(
+      speakSubmitRoute(failingOnce(unavailable, () => resultAnswer({ round: 3 }))),
+    );
+
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.2s');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText("Couldn't save your answer.")).toBeVisible();
+    expect(speakSubmits(sent)).toHaveLength(1);
+
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+    expect(button).toHaveTextContent('Starting…');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(speakSubmits(sent)).toHaveLength(1);
+
+    await act(async () => {
+      deferredStart.resolve({
+        stop: () => Promise.resolve({ ok: true, clip: makeClip(2.1) }),
+        cancel() {},
+      });
+      await deferredStart.promise;
+    });
+    expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+    fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
+    expect(await screen.findByText('Recorded · 2.1s')).toBeVisible();
+  });
+
   it('resets Play recording button when Submit is clicked during playback and server returns invalid', async () => {
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
     const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});

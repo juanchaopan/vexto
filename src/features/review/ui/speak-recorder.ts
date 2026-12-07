@@ -98,7 +98,6 @@ let cachedStream: MediaStream | null = null;
 let cachedStreamCleanup: (() => void) | null = null;
 let warming = false;
 let inFlightWarmPromise: Promise<void> | null = null;
-let inFlightWarmStreamPromise: Promise<MediaStream | null> | null = null;
 const warmingListeners = new Set<() => void>();
 
 function setWarming(next: boolean): void {
@@ -116,11 +115,11 @@ function detachCachedStreamListeners(): void {
   cachedStreamCleanup = null;
 }
 
-function clearCachedStream(shouldStopTracks: boolean): void {
+function clearCachedStream(): void {
   const stream = cachedStream;
   cachedStream = null;
   detachCachedStreamListeners();
-  if (stream && shouldStopTracks) {
+  if (stream) {
     stopTracks(stream);
   }
 }
@@ -129,11 +128,11 @@ function setCachedStream(stream: MediaStream): void {
   if (cachedStream === stream) {
     return;
   }
-  clearCachedStream(true);
+  clearCachedStream();
   cachedStream = stream;
   const onEnded = () => {
     if (cachedStream === stream) {
-      clearCachedStream(true);
+      clearCachedStream();
     }
   };
   const unsubscribers: Array<() => void> = [];
@@ -157,15 +156,25 @@ function getLiveCachedStream(): MediaStream | null {
     return null;
   }
   if (!isStreamLive(cachedStream)) {
-    clearCachedStream(true);
+    clearCachedStream();
     return null;
   }
   return cachedStream;
 }
 
+function cacheOrReuseStream(stream: MediaStream): MediaStream {
+  const existing = getLiveCachedStream();
+  if (existing) {
+    stopTracks(stream);
+    return existing;
+  }
+  setCachedStream(stream);
+  return stream;
+}
+
 function discardStream(stream: MediaStream): void {
   if (cachedStream === stream) {
-    clearCachedStream(true);
+    clearCachedStream();
     return;
   }
   stopTracks(stream);
@@ -176,10 +185,6 @@ function releaseRecordingStream(stream: MediaStream): void {
     return;
   }
   stopTracks(stream);
-}
-
-function isCaptureInvalidated(captureGeneration: number, wasSessionActive: boolean): boolean {
-  return sessionGeneration !== captureGeneration || (wasSessionActive && !sessionActive);
 }
 
 /** Reports whether a session microphone pre-warm is currently in progress. */
@@ -200,34 +205,22 @@ export function hasWarmSpeakMicrophone(): boolean {
   return sessionActive && cachedStream !== null && isStreamLive(cachedStream);
 }
 
-function adoptWarmStream(stream: MediaStream, generation: number): MediaStream | null {
+function adoptWarmStream(stream: MediaStream, generation: number): void {
   if (!sessionActive || sessionGeneration !== generation || !isStreamLive(stream)) {
     stopTracks(stream);
-    return null;
+    return;
   }
-  const existing = getLiveCachedStream();
-  if (existing) {
-    stopTracks(stream);
-    return existing;
-  }
-  setCachedStream(stream);
-  return stream;
+  cacheOrReuseStream(stream);
 }
 
-function warmWithController(
-  controller: SpeakRecorderController,
-  generation: number,
-): Promise<void> {
-  if (!controller.warm) {
-    return Promise.resolve();
-  }
+function trackWarm(generation: number, work: () => Promise<void>): Promise<void> {
   if (inFlightWarmPromise) {
     return inFlightWarmPromise;
   }
   setWarming(true);
   let rawWarm: Promise<void>;
   try {
-    rawWarm = Promise.resolve(controller.warm());
+    rawWarm = Promise.resolve(work());
   } catch (error) {
     rawWarm = Promise.reject(error);
   }
@@ -247,41 +240,26 @@ function warmWithController(
   return warmPromise;
 }
 
+function warmWithController(
+  controller: SpeakRecorderController,
+  generation: number,
+): Promise<void> {
+  const warm = controller.warm;
+  if (!warm) {
+    return Promise.resolve();
+  }
+  return trackWarm(generation, () => warm.call(controller));
+}
+
 function warmBrowserMicrophone(generation: number): Promise<void> {
-  if (getLiveCachedStream()) {
+  if (getLiveCachedStream() || !hasBrowserCaptureSupport()) {
     return Promise.resolve();
   }
-  if (inFlightWarmPromise) {
-    return inFlightWarmPromise;
-  }
-  if (!hasBrowserCaptureSupport()) {
-    return Promise.resolve();
-  }
-
-  setWarming(true);
-  const streamPromise: Promise<MediaStream | null> = requestAudioStream()
-    .then((stream) => adoptWarmStream(stream, generation))
-    .catch(() => null);
-
-  const warmPromise = streamPromise
-    .then(() => undefined)
-    .finally(() => {
-      if (inFlightWarmStreamPromise === streamPromise) {
-        inFlightWarmStreamPromise = null;
-      }
-      if (inFlightWarmPromise === warmPromise) {
-        inFlightWarmPromise = null;
-      }
-      if (sessionGeneration === generation) {
-        setWarming(false);
-      }
-    });
-
-  if (sessionActive && sessionGeneration === generation) {
-    inFlightWarmStreamPromise = streamPromise;
-    inFlightWarmPromise = warmPromise;
-  }
-  return warmPromise;
+  return trackWarm(generation, () =>
+    requestAudioStream().then((stream) => {
+      adoptWarmStream(stream, generation);
+    }),
+  );
 }
 
 /**
@@ -305,8 +283,7 @@ export function releaseSpeakMicrophone(): void {
   sessionActive = false;
   sessionGeneration += 1;
   inFlightWarmPromise = null;
-  inFlightWarmStreamPromise = null;
-  clearCachedStream(true);
+  clearCachedStream();
   setWarming(false);
   getController()?.release?.();
 }
@@ -490,52 +467,21 @@ function openRecorder(stream: MediaStream): {
   }
 }
 
-function getInFlightWarmPromise(captureGeneration: number): Promise<MediaStream | null> | null {
-  if (!inFlightWarmStreamPromise || !sessionActive || sessionGeneration !== captureGeneration) {
-    return null;
-  }
-  return inFlightWarmStreamPromise;
-}
-
-async function resolveWarmStream(
-  pendingWarm: Promise<MediaStream | null>,
-  captureGeneration: number,
-  wasSessionActive: boolean,
-): Promise<MediaStream | null> {
-  const warmed = await pendingWarm;
-  if (isCaptureInvalidated(captureGeneration, wasSessionActive)) {
-    throw new Error(MIC_ACCESS_ERROR);
-  }
-  return warmed && isStreamLive(warmed) ? warmed : getLiveCachedStream();
-}
-
-function adoptCapturedStream(
-  fetched: MediaStream,
-  captureGeneration: number,
-  wasSessionActive: boolean,
-): MediaStream {
-  if (isCaptureInvalidated(captureGeneration, wasSessionActive) || !isStreamLive(fetched)) {
+function adoptCapturedStream(fetched: MediaStream, captureGeneration: number): MediaStream {
+  if (sessionGeneration !== captureGeneration || !isStreamLive(fetched)) {
     stopTracks(fetched);
     throw new Error(MIC_ACCESS_ERROR);
   }
-  if (sessionActive && sessionGeneration === captureGeneration) {
-    const existing = getLiveCachedStream();
-    if (existing) {
-      stopTracks(fetched);
-      return existing;
-    }
-    setCachedStream(fetched);
-  }
-  return fetched;
+  return sessionActive ? cacheOrReuseStream(fetched) : fetched;
 }
 
-async function acquireRecordingStream(
-  captureGeneration: number,
-  wasSessionActive: boolean,
-): Promise<MediaStream> {
-  const pendingWarm = getInFlightWarmPromise(captureGeneration);
-  if (pendingWarm) {
-    const warmed = await resolveWarmStream(pendingWarm, captureGeneration, wasSessionActive);
+async function acquireRecordingStream(captureGeneration: number): Promise<MediaStream> {
+  if (inFlightWarmPromise && sessionActive && sessionGeneration === captureGeneration) {
+    await inFlightWarmPromise;
+    if (sessionGeneration !== captureGeneration) {
+      throw new Error(MIC_ACCESS_ERROR);
+    }
+    const warmed = getLiveCachedStream();
     if (warmed) {
       return warmed;
     }
@@ -546,7 +492,7 @@ async function acquireRecordingStream(
   } catch {
     throw new Error(MIC_ACCESS_ERROR);
   }
-  return adoptCapturedStream(fetched, captureGeneration, wasSessionActive);
+  return adoptCapturedStream(fetched, captureGeneration);
 }
 
 async function startBrowserRecording(
@@ -557,14 +503,13 @@ async function startBrowserRecording(
   }
   const audioContext = openAudioContext();
   const captureGeneration = sessionGeneration;
-  const wasSessionActive = sessionActive;
   const existing = getLiveCachedStream();
   let stream: MediaStream;
   if (existing) {
     stream = existing;
   } else {
     try {
-      stream = await acquireRecordingStream(captureGeneration, wasSessionActive);
+      stream = await acquireRecordingStream(captureGeneration);
     } catch (error) {
       closeAudioContext(audioContext);
       throw error;

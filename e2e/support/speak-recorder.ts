@@ -20,7 +20,7 @@ export type ScriptedSpeakStep =
     }
   | { kind: 'error'; message: string; deferStart?: boolean };
 
-export type SpeakPointerPoint = {
+type SpeakPointerPoint = {
   clientX: number;
   clientY: number;
 };
@@ -130,15 +130,13 @@ async function pointOutsideButton(button: Locator): Promise<SpeakPointerPoint> {
   return { clientX, clientY };
 }
 
-/** The hold-to-speak button on the active Speak question screen. */
-export function speakHoldButton(container: Locator): Locator {
+function speakHoldButton(container: Locator): Locator {
   return container.getByRole('button', {
     name: /Hold to speak|Hold to re-record|Starting…|Recording…|Release to cancel/,
   });
 }
 
-/** Presses the hold-to-speak button at its center coordinates once enabled. */
-export async function pressSpeakHold(container: Locator): Promise<Locator> {
+async function pressSpeakHold(container: Locator): Promise<Locator> {
   const button = speakHoldButton(container);
   await expect(button).toBeEnabled();
   const center = await buttonCenter(button);
@@ -161,24 +159,21 @@ export async function beginSpeakHold(container: Locator): Promise<Locator> {
 }
 
 /** Moves the held pointer outside the button beyond the 12px cancel tolerance. */
-export async function dragSpeakHoldOutside(button: Locator): Promise<SpeakPointerPoint> {
+export async function dragSpeakHoldOutside(button: Locator): Promise<void> {
   const point = await pointOutsideButton(button);
   await button.dispatchEvent('pointermove', { ...POINTER_HOLD, ...point });
-  return point;
 }
 
 /** Moves the held pointer back to the center of the button. */
-export async function dragSpeakHoldInside(button: Locator): Promise<SpeakPointerPoint> {
+export async function dragSpeakHoldInside(button: Locator): Promise<void> {
   const point = await buttonCenter(button);
   if (!point) {
     throw new Error('Speak hold button has no bounding box.');
   }
   await button.dispatchEvent('pointermove', { ...POINTER_HOLD, ...point });
-  return point;
 }
 
-/** Releases a held speak button at explicit viewport coordinates. */
-export async function endSpeakHoldAt(button: Locator, point: SpeakPointerPoint): Promise<void> {
+async function endSpeakHoldAt(button: Locator, point: SpeakPointerPoint): Promise<void> {
   await button.dispatchEvent('pointerup', { ...POINTER_HOLD, ...point });
 }
 

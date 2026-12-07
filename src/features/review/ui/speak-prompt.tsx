@@ -325,22 +325,6 @@ function deliverOutcome(
   }
 }
 
-function deliverFailure(
-  state: HoldState,
-  token: number,
-  message: string,
-  callbacks: HoldCallbacks,
-): void {
-  if (isSpeakLockedNow() || state.token !== token) {
-    return;
-  }
-  state.token += 1;
-  resetHold(state);
-  callbacks.setElapsedSeconds(0);
-  callbacks.setCancelling(false);
-  failSpeakRecording(message);
-}
-
 function finishHold(
   state: HoldState,
   active: ActiveRecording,
@@ -358,7 +342,7 @@ function finishHold(
       }
       deliverOutcome(state, token, outcome, callbacks);
     },
-    () => deliverFailure(state, token, MIC_ACCESS_ERROR, callbacks),
+    () => deliverOutcome(state, token, { ok: false, message: MIC_ACCESS_ERROR }, callbacks),
   );
 }
 
@@ -437,7 +421,7 @@ function beginHoldState(
     (active) => startActiveHold(state, active, token, callbacks),
     (error: unknown) => {
       const message = error instanceof Error && error.message ? error.message : MIC_ACCESS_ERROR;
-      deliverFailure(state, token, message, callbacks);
+      deliverOutcome(state, token, { ok: false, message }, callbacks);
     },
   );
 }
@@ -648,20 +632,38 @@ const recordingButtonClass =
 const cancelButtonClass =
   'border-dashed! border-muted! bg-[color-mix(in_srgb,var(--color-muted)_10%,var(--color-surface))]! bg-none! text-muted';
 
+type HoldButtonPhase = 'idle' | 'starting' | 'recording' | 'cancel';
+
 type HoldButtonVisual = {
   className: string;
   busy: boolean;
   content: ReactNode;
 };
 
-function holdButtonVisual(params: {
-  showCancel: boolean;
-  showStarting: boolean;
-  showRecording: boolean;
-  elapsedSeconds: number;
-  hasRecorded: boolean;
-}): HoldButtonVisual {
-  if (params.showCancel) {
+function holdButtonPhase(
+  starting: boolean,
+  recording: boolean,
+  autoWarming: boolean,
+  cancelling: boolean,
+): HoldButtonPhase {
+  if ((starting || recording) && cancelling) {
+    return 'cancel';
+  }
+  if (autoWarming || starting) {
+    return 'starting';
+  }
+  if (recording) {
+    return 'recording';
+  }
+  return 'idle';
+}
+
+function holdButtonVisual(
+  phase: HoldButtonPhase,
+  elapsedSeconds: number,
+  hasRecorded: boolean,
+): HoldButtonVisual {
+  if (phase === 'cancel') {
     return {
       className: cancelButtonClass,
       busy: false,
@@ -673,7 +675,7 @@ function holdButtonVisual(params: {
       ),
     };
   }
-  if (params.showStarting) {
+  if (phase === 'starting') {
     return {
       className: startingButtonClass,
       busy: true,
@@ -685,7 +687,7 @@ function holdButtonVisual(params: {
       ),
     };
   }
-  if (params.showRecording) {
+  if (phase === 'recording') {
     return {
       className: recordingButtonClass,
       busy: false,
@@ -693,7 +695,7 @@ function holdButtonVisual(params: {
         <>
           <span className="record-dot" aria-hidden="true" />
           <Icon name="mic" />
-          <span>Recording… {formatElapsed(params.elapsedSeconds)}</span>
+          <span>Recording… {formatElapsed(elapsedSeconds)}</span>
         </>
       ),
     };
@@ -704,7 +706,7 @@ function holdButtonVisual(params: {
     content: (
       <>
         <Icon name="mic" />
-        <span>{params.hasRecorded ? 'Hold to re-record' : 'Hold to speak'}</span>
+        <span>{hasRecorded ? 'Hold to re-record' : 'Hold to speak'}</span>
       </>
     ),
   };
@@ -727,14 +729,8 @@ function SpeakHoldButton({
   hasRecorded,
   hold,
 }: SpeakHoldButtonProps) {
-  const busy = starting || recording;
-  const visual = holdButtonVisual({
-    showCancel: busy && hold.cancelling,
-    showStarting: autoWarming || (starting && !hold.cancelling),
-    showRecording: recording && !hold.cancelling,
-    elapsedSeconds: hold.elapsedSeconds,
-    hasRecorded,
-  });
+  const phase = holdButtonPhase(starting, recording, autoWarming, hold.cancelling);
+  const visual = holdButtonVisual(phase, hold.elapsedSeconds, hasRecorded);
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if ((event.key === ' ' || event.key === 'Enter') && !disabled) {

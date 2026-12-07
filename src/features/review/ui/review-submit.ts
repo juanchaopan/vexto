@@ -33,7 +33,14 @@ import {
   type SentSubmission,
   type SpeakOutcome,
 } from './review-api.ts';
-import { answerOf, askNext, isLocked, sessionOf, type ReviewSession } from './review-session.ts';
+import {
+  answerOf,
+  askNext,
+  isLocked,
+  isSpeakBusy,
+  sessionOf,
+  type ReviewSession,
+} from './review-session.ts';
 
 export const RECORD_ANSWER = 'Hold the button to record your answer.';
 export const ENTER_ANSWER = 'Enter your answer.';
@@ -96,7 +103,7 @@ function buildSubmission(
 }
 
 function canRetrySubmission(state: ReviewSession, submission: SentSubmission): boolean {
-  if (state.sending || state.recording || isLocked(state)) {
+  if (isLocked(state) || isSpeakBusy(state)) {
     return false;
   }
   return submission.mode !== 'speak' || state.recorded?.blob === submission.audio;
@@ -187,7 +194,7 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
   return {
     submit() {
       const state = session.getState();
-      if (isLocked(state) || state.recording) {
+      if (isLocked(state) || isSpeakBusy(state)) {
         return;
       }
       const prepared = buildSubmission(state, question);
@@ -198,9 +205,9 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
       void send(prepared.submission);
     },
     retry() {
-      const { sent, sending, recording } = session.getState();
-      if (sent && !sending && !recording) {
-        void send(sent);
+      const state = session.getState();
+      if (state.sent && !state.sending && !isSpeakBusy(state)) {
+        void send(state.sent);
       }
     },
   };
