@@ -24,6 +24,7 @@ import { setSpeechElementFactory, type SpeechElement } from '../../../lib/ui/spe
 import { dragSelectWords, waitSelectionTurn } from '../../../lib/ui/testing.ts';
 import { dismissToast, ToastViewport } from '../../../lib/ui/toast.tsx';
 import { ReaderText } from '../../reading/ui/reader-text.tsx';
+import { WordSaverHost } from '../../vocabulary/ui/word-saver.tsx';
 import { LookupHost } from './lookup-host.tsx';
 import { closeAllLayers } from './lookup-store.ts';
 import { closeSelectionTool } from './selection-tool.tsx';
@@ -642,6 +643,54 @@ describe('the Select words helper', () => {
     noLayers();
     expect(document.activeElement).toBe(trigger);
   });
+
+  it('pre-selects initialChoice and triggers Look up when Enter is pressed on a select', async () => {
+    renderHost(
+      <button type="button" aria-label="Select words for lookup">
+        Select
+      </button>,
+    );
+    const trigger = screen.getByRole('button', { name: 'Select words for lookup' });
+
+    act(() =>
+      currentLookup()?.openSelectionTool({
+        ...articleSelectionRequest(trigger),
+        initialChoice: 1,
+      }),
+    );
+
+    const tool = screen.getByRole('dialog', { name: 'Select words' });
+    const sentenceSelect = within(tool).getByRole('combobox', { name: 'Sentence' });
+    expect(sentenceSelect).toHaveValue('1');
+
+    // Modified Enter (Ctrl+Enter) does not trigger lookup.
+    sentenceSelect.focus();
+    act(() => {
+      sentenceSelect.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(screen.getByRole('dialog', { name: 'Select words' })).toBeVisible();
+    expect(sent).toHaveLength(0);
+
+    // Plain Enter on From triggers Look up cleanly.
+    const fromSelect = within(tool).getByRole('combobox', { name: 'From' });
+    await userEvent.selectOptions(fromSelect, '5');
+    fromSelect.focus();
+    await userEvent.keyboard('{Enter}');
+
+    expect(screen.queryByRole('dialog', { name: 'Select words' })).toBeNull();
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].body).toMatchObject({
+      context: { kind: 'article', articleId: 'article-1', firstSentence: 1, lastSentence: 1 },
+      selection: { start: 33, end: 42 },
+    });
+  });
 });
 
 describe('focus flow and keyboard navigation', () => {
@@ -858,6 +907,177 @@ describe('focus flow and keyboard navigation', () => {
     slider.dispatchEvent(leftEvent);
     expect(leftEvent.defaultPrevented).toBe(false);
     expect(within(ready).getByText('1 / 2')).toBeVisible();
+  });
+
+  it('handles p, e, r, s and w shortcuts on the topmost lookup layer only', async () => {
+    const refreshPending = deferred();
+    const saver = vi.fn(async () => 'card-1');
+    const removeSaver = provideWordSaver(saver);
+    try {
+      answer('/api/media/playback', (body) =>
+        json(200, {
+          data: {
+            url: `https://audio.test/${String(body.kind)}-${String(body.lookupId)}-${String(body.exampleId ?? 'word')}.mp3`,
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+            durationMs: 600,
+          },
+        }),
+      );
+      answer('refresh', () => refreshPending.promise);
+      renderHost();
+      lookUp();
+      const ready = await explained('resilient');
+
+      // p plays word audio, e plays current example audio.
+      await userEvent.keyboard('p');
+      await waitFor(() =>
+        expect(speech.plays).toEqual(['https://audio.test/lookup-word-lookup-1-word.mp3']),
+      );
+
+      await userEvent.keyboard('e');
+      await waitFor(() =>
+        expect(speech.plays).toEqual([
+          'https://audio.test/lookup-word-lookup-1-word.mp3',
+          'https://audio.test/lookup-example-lookup-1-example-1.mp3',
+        ]),
+      );
+
+      // r refreshes the current example and ignores a second r while refreshing.
+      await userEvent.keyboard('r');
+      await waitFor(() =>
+        expect(sent.filter((item) => item.path.endsWith('/refresh'))).toHaveLength(1),
+      );
+      await userEvent.keyboard('r');
+      expect(sent.filter((item) => item.path.endsWith('/refresh'))).toHaveLength(1);
+      refreshPending.settle(
+        json(200, {
+          data: {
+            id: 'example-3',
+            position: 0,
+            text: FIRST_EXAMPLE,
+            targetRanges: [[33, 42]],
+          },
+        }),
+      );
+      await waitFor(() =>
+        expect(
+          within(ready).getByRole('button', { name: 'Refresh this example' }),
+        ).not.toHaveAttribute('aria-busy'),
+      );
+
+      // s saves to Vocabulary and pressing s again once saved does not call saver again.
+      await userEvent.keyboard('s');
+      expect(
+        await within(ready).findByRole('button', { name: 'Saved to Vocabulary' }),
+      ).toBeVisible();
+      expect(saver).toHaveBeenCalledTimes(1);
+      await userEvent.keyboard('s');
+      expect(saver).toHaveBeenCalledTimes(1);
+
+      // w opens Select words for the current example and Enter confirms a nested lookup.
+      answer('/api/lookups', () => json(201, { data: coating }));
+      await userEvent.keyboard('w');
+      const selectDialog = screen.getByRole('dialog', { name: 'Select words' });
+      expect(selectDialog).toBeVisible();
+      // Shortcuts are suppressed while Select words popover is open.
+      await userEvent.keyboard('p');
+      expect(speech.plays).toHaveLength(2);
+
+      const fromSelect = within(selectDialog).getByRole('combobox', { name: 'From' });
+      await userEvent.selectOptions(fromSelect, '2');
+      fromSelect.focus();
+      await userEvent.keyboard('{Enter}');
+
+      const nested = await explained('coating');
+      expect(ready).toHaveAttribute('inert');
+      expect(nested).not.toHaveAttribute('inert');
+
+      // On the nested layer, p acts only on the topmost layer (lookup-2), not lookup-1 below.
+      await userEvent.keyboard('p');
+      await waitFor(() =>
+        expect(speech.plays.at(-1)).toBe('https://audio.test/lookup-word-lookup-2-word.mp3'),
+      );
+    } finally {
+      removeSaver();
+    }
+  });
+
+  it('supports keyboard confirmation and Escape cancellation in Replace saved word? modal triggered by s', async () => {
+    const savedCard = {
+      id: 'card-existing',
+      lemma: 'resilient',
+      pos: 'adjective',
+      meaningZh: '旧释义',
+      examples: [
+        { id: 'old-ex', position: 0, text: 'Old resilient example.', targetRanges: [[4, 13]] },
+      ],
+      updatedAt: '2026-11-22T09:00:00.000Z',
+    };
+    const progress = {
+      speak: { round: 1, dueAt: null },
+      spell: { round: 1, dueAt: null },
+      translate: { round: 1, dueAt: null },
+    };
+    answer('/api/vocabulary', () =>
+      json(409, {
+        error: {
+          code: 'DUPLICATE_WORD',
+          message: 'Duplicate word.',
+          retryable: false,
+          requestId: 'req_dup',
+          details: { savedCard },
+        },
+      }),
+    );
+    answer('/api/vocabulary/card-existing/replace', () =>
+      json(200, {
+        data: {
+          ...savedCard,
+          meaningZh: '有韧性的；经得起损耗的',
+          progress,
+        },
+      }),
+    );
+    answer('/api/reviews/counts', () =>
+      json(200, {
+        data: {
+          speak: { due: 0, new: 0 },
+          spell: { due: 0, new: 0 },
+          translate: { due: 0, new: 0 },
+        },
+      }),
+    );
+
+    renderHost(<WordSaverHost />);
+    lookUp();
+    const ready = await explained('resilient');
+
+    // First s opens Replace saved word? with Cancel focused; Escape cancels without closing lookup.
+    await userEvent.keyboard('s');
+    const modal = await screen.findByRole('dialog', { name: 'Replace saved word?' });
+    const cancelButton = within(modal).getByRole('button', { name: 'Cancel' });
+    expect(document.activeElement).toBe(cancelButton);
+
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Replace saved word?' })).toBeNull();
+    expect(layer('resilient')).toBeVisible();
+    expect(within(ready).getByRole('button', { name: 'Add word' })).toBeVisible();
+
+    // Second s opens the modal again; Tab moves to Replace and Enter confirms replacement.
+    await userEvent.keyboard('s');
+    const modalAgain = await screen.findByRole('dialog', { name: 'Replace saved word?' });
+    const cancelAgain = within(modalAgain).getByRole('button', { name: 'Cancel' });
+    const replaceAgain = within(modalAgain).getByRole('button', { name: 'Replace' });
+    expect(document.activeElement).toBe(cancelAgain);
+
+    await userEvent.keyboard('{Tab}');
+    expect(document.activeElement).toBe(replaceAgain);
+    await userEvent.keyboard('{Enter}');
+
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Replace saved word?' })).toBeNull(),
+    );
+    expect(await within(ready).findByRole('button', { name: 'Saved to Vocabulary' })).toBeVisible();
   });
 });
 

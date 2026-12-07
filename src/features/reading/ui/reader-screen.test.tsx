@@ -18,6 +18,7 @@ import {
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import { DEFAULT_ARTICLE_QUERY } from '../domain/article-query.ts';
 import { articleListKey } from './article-api.ts';
+import { useArticleListStore } from './article-list-store.ts';
 import { open, stepSentence, toggle } from './player.ts';
 import { PlayerBar } from './player-bar.tsx';
 import { usePlayerStore } from './player-store.ts';
@@ -1328,6 +1329,224 @@ describe('keyboard shortcuts', () => {
       await assertSuppressed();
     } finally {
       input.remove();
+    }
+  });
+
+  it('opens grammar analysis with a using focused > highlighted > first sentence priority and keyboard focus return', async () => {
+    const grammar = { openGrammar: vi.fn() };
+    const remove = provideGrammar(grammar);
+    try {
+      await openReader();
+
+      // Unplayed and no sentence focused: targets sentence 1.
+      await userEvent.keyboard('a');
+      expect(grammar.openGrammar).toHaveBeenLastCalledWith({
+        articleId: 'a',
+        sentenceIndex: 0,
+        sentenceText: 'Moon dust is sticky.',
+        trigger: screen.getByRole('button', { name: 'Analyze sentence 1' }),
+        keyboardOpened: true,
+      });
+
+      // Highlighted at sentence 2, focus outside sentences: targets sentence 2.
+      await userEvent.keyboard('{ArrowDown}');
+      expect(row(1)).toHaveAttribute('data-active');
+      await userEvent.keyboard('a');
+      expect(grammar.openGrammar).toHaveBeenLastCalledWith({
+        articleId: 'a',
+        sentenceIndex: 1,
+        sentenceText: 'It clings to suits.',
+        trigger: screen.getByRole('button', { name: 'Analyze sentence 2' }),
+        keyboardOpened: true,
+      });
+
+      // Focused on sentence 3's play button while sentence 2 is highlighted: targets sentence 3.
+      const play3 = screen.getByRole('button', { name: 'Play from sentence 3' });
+      play3.focus();
+      await userEvent.keyboard('a');
+      expect(grammar.openGrammar).toHaveBeenLastCalledWith({
+        articleId: 'a',
+        sentenceIndex: 2,
+        sentenceText: 'Engineers want shields.',
+        trigger: screen.getByRole('button', { name: 'Analyze sentence 3' }),
+        keyboardOpened: true,
+      });
+
+      // Focused on sentence 1's grammar button while sentence 2 is highlighted: targets sentence 1.
+      const analyze1 = screen.getByRole('button', { name: 'Analyze sentence 1' });
+      analyze1.focus();
+      await userEvent.keyboard('a');
+      expect(grammar.openGrammar).toHaveBeenLastCalledWith({
+        articleId: 'a',
+        sentenceIndex: 0,
+        sentenceText: 'Moon dust is sticky.',
+        trigger: analyze1,
+        keyboardOpened: true,
+      });
+    } finally {
+      remove();
+    }
+  });
+
+  it('opens Select words with w pre-selecting focused > highlighted > first sentence', async () => {
+    const bridge = { lookUp: vi.fn(), openSelectionTool: vi.fn() };
+    const remove = provideLookup(bridge);
+    try {
+      await openReader();
+      const selectButton = screen.getByRole('button', { name: 'Select words for lookup' });
+
+      // Unplayed and unfocused: pre-selects sentence 1 (index 0).
+      await userEvent.keyboard('w');
+      expect(bridge.openSelectionTool).toHaveBeenLastCalledWith({
+        anchor: selectButton,
+        initialChoice: 0,
+        context: {
+          kind: 'article',
+          articleId: 'a',
+          sentences: expect.arrayContaining([expect.objectContaining({ index: 0 })]),
+        },
+      });
+
+      // Highlighted at sentence 2: pre-selects sentence 2 (index 1).
+      await userEvent.keyboard('{ArrowDown}');
+      await userEvent.keyboard('w');
+      expect(bridge.openSelectionTool).toHaveBeenLastCalledWith(
+        expect.objectContaining({ anchor: selectButton, initialChoice: 1 }),
+      );
+
+      // Focused on sentence 3 while sentence 2 is highlighted: pre-selects sentence 3 (index 2).
+      screen.getByRole('button', { name: 'Play from sentence 3' }).focus();
+      await userEvent.keyboard('w');
+      expect(bridge.openSelectionTool).toHaveBeenLastCalledWith(
+        expect.objectContaining({ anchor: selectButton, initialChoice: 2 }),
+      );
+    } finally {
+      remove();
+    }
+  });
+
+  it('steps playback speed with [ and ] clamped to bounds and opens the speed popover with s', async () => {
+    await openReader();
+    await play();
+
+    await userEvent.keyboard('[[');
+    expect(usePlayerStore.getState().speed).toBe(0.75);
+    expect(audio.playbackRate).toBe(0.75);
+    expect(screen.getByRole('button', { name: 'Playback speed, 0.75×' })).toBeVisible();
+
+    // Clamped at minimum speed.
+    await userEvent.keyboard('[[');
+    expect(usePlayerStore.getState().speed).toBe(0.75);
+    expect(audio.playbackRate).toBe(0.75);
+
+    for (const expected of [1, 1.25, 1.5, 2]) {
+      await userEvent.keyboard(']');
+      expect(usePlayerStore.getState().speed).toBe(expected);
+      expect(audio.playbackRate).toBe(expected);
+    }
+    // Clamped at maximum speed.
+    await userEvent.keyboard(']');
+    expect(usePlayerStore.getState().speed).toBe(2);
+    expect(audio.playbackRate).toBe(2);
+    expect(window.localStorage.getItem('vexto.playback-speed')).toBe('2');
+
+    // Pressing s opens the Speed popover with the current speed focused and Escape returns focus.
+    await userEvent.keyboard('s');
+    const panel = screen.getByRole('dialog', { name: 'Playback speed' });
+    expect(panel).toBeVisible();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(panel).getByRole('radio', { name: '2×' })),
+    );
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Playback speed' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Playback speed, 2×' }));
+  });
+
+  it('advances to the next queued article with n and returns to Articles with b', async () => {
+    await openReader('a');
+
+    // Without a queue, n does nothing.
+    await userEvent.keyboard('n');
+    expect(router.push).not.toHaveBeenCalled();
+
+    // With a queue, n advances to the next article.
+    act(() => usePlayerStore.setState({ queue: ['a', 'b'], queueIndex: 0 }));
+    await userEvent.keyboard('n');
+    expect(router.push).toHaveBeenCalledWith('/');
+    await waitFor(() => expect(router.push).toHaveBeenLastCalledWith('/articles/b'), {
+      timeout: 2_000,
+    });
+
+    // Pressing b returns to Articles and schedules list restoration.
+    useArticleListStore.setState({ restoring: false });
+    router.replace.mockReset();
+    router.back.mockReset();
+    await userEvent.keyboard('b');
+    expect(useArticleListStore.getState().restoring).toBe(true);
+    expect(router.replace.mock.calls.length + router.back.mock.calls.length).toBe(1);
+  });
+
+  it('suppresses a, w, [, ], s, n and b when an overlay is open, a modifier is held, or a text input is focused', async () => {
+    const grammar = { openGrammar: vi.fn() };
+    const lookup = { lookUp: vi.fn(), openSelectionTool: vi.fn() };
+    const removeGrammar = provideGrammar(grammar);
+    const removeLookup = provideLookup(lookup);
+    try {
+      await openReader('a');
+      act(() => usePlayerStore.setState({ queue: ['a', 'b'], queueIndex: 0 }));
+
+      const assertNoneTriggered = () => {
+        expect(grammar.openGrammar).not.toHaveBeenCalled();
+        expect(lookup.openSelectionTool).not.toHaveBeenCalled();
+        expect(usePlayerStore.getState().speed).toBe(1);
+        expect(screen.queryByRole('dialog', { name: 'Playback speed' })).toBeNull();
+        expect(router.push).not.toHaveBeenCalled();
+        expect(router.replace).not.toHaveBeenCalled();
+        expect(router.back).not.toHaveBeenCalled();
+      };
+
+      // Lookup overlay suppresses all reader keys.
+      const overlay = document.createElement('div');
+      overlay.setAttribute('data-lookup-layer', '');
+      document.body.append(overlay);
+      try {
+        for (const key of ['a', 'w', '[[', ']', 's', 'n', 'b']) {
+          await userEvent.keyboard(key);
+        }
+        assertNoneTriggered();
+      } finally {
+        overlay.remove();
+      }
+
+      // Modifier keys suppress reader keys.
+      for (const key of ['a', 'w', '[', ']', 's', 'n', 'b']) {
+        act(() => {
+          document.body.dispatchEvent(
+            new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true }),
+          );
+          document.body.dispatchEvent(
+            new KeyboardEvent('keydown', { key, shiftKey: true, bubbles: true, cancelable: true }),
+          );
+        });
+      }
+      assertNoneTriggered();
+
+      // Focused text input suppresses reader keys.
+      const input = document.createElement('input');
+      input.type = 'text';
+      document.body.append(input);
+      try {
+        input.focus();
+        for (const key of ['a', 'w', '[[', ']', 's', 'n', 'b']) {
+          await userEvent.keyboard(key);
+        }
+        assertNoneTriggered();
+      } finally {
+        input.remove();
+      }
+    } finally {
+      removeGrammar();
+      removeLookup();
     }
   });
 });

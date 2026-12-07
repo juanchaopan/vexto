@@ -31,6 +31,7 @@ vi.mock('next/navigation', () => ({
 const fetchMock = vi.spyOn(window, 'fetch');
 
 const lookUp = vi.fn<(target: LookupTarget) => void>();
+const openSelectionTool = vi.fn();
 let removeBridge: () => void = () => undefined;
 
 beforeEach(() => {
@@ -38,8 +39,9 @@ beforeEach(() => {
   router.replace.mockReset();
   router.back.mockReset();
   lookUp.mockReset();
+  openSelectionTool.mockReset();
   clearVocabularyReturn();
-  removeBridge = provideLookup({ lookUp, openSelectionTool: vi.fn() });
+  removeBridge = provideLookup({ lookUp, openSelectionTool });
   // The word and example audio plays through an element that plays nothing.
   setSpeechElementFactory(() => ({
     src: '',
@@ -261,5 +263,154 @@ describe('card details', () => {
     expect(router.replace).not.toHaveBeenCalled();
     expect(router.back).not.toHaveBeenCalled();
     expect(screen.getByRole('heading', { name: 'resilient', level: 1 })).toBeVisible();
+  });
+
+  it('supports keyboard shortcuts p, e, ArrowLeft/ArrowRight, r, w and b', async () => {
+    let settleRefresh!: (response: Response) => void;
+    const pendingRefresh = new Promise<Response>((resolve) => {
+      settleRefresh = resolve;
+    });
+    const freshExample = {
+      id: 'example-9',
+      position: 0,
+      text: 'A resilient bridge withstood the storm.',
+      targetRanges: [[2, 11]],
+    };
+    const sent = await openCard(
+      cardRoute(() => json(200, { data: card })),
+      playbackRoute(() =>
+        json(200, {
+          data: {
+            url: 'https://audio.test/speech.mp3',
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+            durationMs: 700,
+          },
+        }),
+      ),
+      (request) => (request.path.endsWith('/refresh') ? pendingRefresh : undefined),
+    );
+    await screen.findByRole('heading', { name: 'resilient', level: 1 });
+
+    // p plays word audio.
+    await userEvent.keyboard('p');
+    await waitFor(() => expect(playbacks(sent)).toHaveLength(1));
+    expect(playbacks(sent)[0].body).toEqual({ kind: 'card-word', cardId: 'card-1' });
+
+    // e plays the first example's audio.
+    await userEvent.keyboard('e');
+    await waitFor(() => expect(playbacks(sent)).toHaveLength(2));
+    expect(playbacks(sent)[1].body).toEqual({
+      kind: 'card-example',
+      cardId: 'card-1',
+      exampleId: 'example-1',
+    });
+
+    // ArrowLeft at the first example is a no-op; ArrowRight advances to example 2.
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(screen.getByText('1 / 2')).toBeVisible();
+    expect(screen.queryByText(/Example \d of 2/)).toBeNull();
+
+    await userEvent.keyboard('{ArrowRight}');
+    expect(screen.getByText('2 / 2')).toBeVisible();
+    expect(exampleText()).toBe(card.examples[1].text);
+    expect(await screen.findByText('Example 2 of 2')).toBeVisible();
+
+    // ArrowRight at the last example does not wrap; e plays the second example.
+    act(() => dismissToast());
+    await userEvent.keyboard('{ArrowRight}');
+    expect(screen.getByText('2 / 2')).toBeVisible();
+    expect(screen.queryByText(/Example \d of 2/)).toBeNull();
+
+    await userEvent.keyboard('e');
+    await waitFor(() => expect(playbacks(sent)).toHaveLength(3));
+    expect(playbacks(sent)[2].body).toEqual({
+      kind: 'card-example',
+      cardId: 'card-1',
+      exampleId: 'example-2',
+    });
+
+    // ArrowLeft returns to example 1.
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(screen.getByText('1 / 2')).toBeVisible();
+    expect(await screen.findByText('Example 1 of 2')).toBeVisible();
+
+    // w opens the Select words helper for the current example.
+    await userEvent.keyboard('w');
+    expect(openSelectionTool).toHaveBeenCalledExactlyOnceWith({
+      anchor: screen.getByRole('button', { name: 'Select words for lookup' }),
+      context: {
+        kind: 'example',
+        lookup: { kind: 'vocabulary-example', cardId: 'card-1', exampleId: 'example-1' },
+        text: card.examples[0].text,
+      },
+    });
+
+    // r refreshes the current example and ignores a second r while refreshing.
+    await userEvent.keyboard('r');
+    await waitFor(() => expect(refreshes(sent)).toHaveLength(1));
+    await userEvent.keyboard('r');
+    expect(refreshes(sent)).toHaveLength(1);
+    settleRefresh(json(200, { data: freshExample }));
+    await waitFor(() => expect(exampleText()).toBe(freshExample.text));
+
+    // b returns to Vocabulary and schedules focus return to this card.
+    await userEvent.keyboard('b');
+    expect(peekVocabularyReturn()).toEqual({
+      focus: '[data-card-id="card-1"] [data-card-title]',
+    });
+    expect(router.replace.mock.calls.length + router.back.mock.calls.length).toBe(1);
+  });
+
+  it('suppresses keyboard shortcuts when an overlay is open, a modifier is held, or a text input is focused', async () => {
+    const sent = await openCard(
+      cardRoute(() => json(200, { data: card })),
+      playbackRoute(() =>
+        json(200, { data: { url: 'https://audio.test/speech.mp3', durationMs: 700 } }),
+      ),
+    );
+    await screen.findByRole('heading', { name: 'resilient', level: 1 });
+
+    const assertNothingTriggered = () => {
+      expect(playbacks(sent)).toHaveLength(0);
+      expect(refreshes(sent)).toHaveLength(0);
+      expect(openSelectionTool).not.toHaveBeenCalled();
+      expect(screen.getByText('1 / 2')).toBeVisible();
+      expect(router.replace).not.toHaveBeenCalled();
+      expect(router.back).not.toHaveBeenCalled();
+    };
+
+    const overlay = document.createElement('div');
+    overlay.setAttribute('data-lookup-layer', '');
+    document.body.append(overlay);
+    try {
+      for (const key of ['p', 'e', '{ArrowRight}', 'r', 'w', 'b']) {
+        await userEvent.keyboard(key);
+      }
+      assertNothingTriggered();
+    } finally {
+      overlay.remove();
+    }
+
+    for (const key of ['p', 'e', 'ArrowRight', 'r', 'w', 'b']) {
+      act(() => {
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true }),
+        );
+      });
+    }
+    assertNothingTriggered();
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    document.body.append(input);
+    try {
+      input.focus();
+      for (const key of ['p', 'e', '{ArrowRight}', 'r', 'w', 'b']) {
+        await userEvent.keyboard(key);
+      }
+      assertNothingTriggered();
+    } finally {
+      input.remove();
+    }
   });
 });

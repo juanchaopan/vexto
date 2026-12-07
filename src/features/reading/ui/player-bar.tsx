@@ -7,7 +7,7 @@
 // sentence navigation buttons and slider. The player is a named region, so screen readers can jump
 // to it from anywhere in the article. It is the screen's bottom bar, so the lookup explanation
 // sits just above it.
-import { useRef } from 'react';
+import { useRef, type RefObject } from 'react';
 import { useBottomBar } from '../../../lib/ui/bottom-bar.ts';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
@@ -24,11 +24,14 @@ export type PlayerBarProps = {
   sentence: number;
   /** Whether the player holds this article. */
   current: boolean;
+  /** Optional ref assigned to the speed button so keyboard shortcuts can open its popover. */
+  speedTriggerRef?: RefObject<HTMLButtonElement | null>;
 };
 
-function SpeedControl() {
+function SpeedControl({ triggerRef }: { triggerRef?: RefObject<HTMLButtonElement | null> }) {
   const speed = usePlayerStore((state) => state.speed);
-  const anchor = useRef<HTMLButtonElement>(null);
+  const localAnchor = useRef<HTMLButtonElement>(null);
+  const anchor = triggerRef ?? localAnchor;
   const { open, toggle: toggleOpen, close } = usePopover(anchor);
   return (
     <>
@@ -68,7 +71,81 @@ function SpeedControl() {
   );
 }
 
-export function PlayerBar({ title, sentenceCount, sentence, current }: PlayerBarProps) {
+type SentenceProgressProps = {
+  title: string;
+  sentence: number;
+  sentenceCount: number;
+  current: boolean;
+  previousDisabled: boolean;
+  nextDisabled: boolean;
+};
+
+function SentenceProgress({
+  title,
+  sentence,
+  sentenceCount,
+  current,
+  previousDisabled,
+  nextDisabled,
+}: SentenceProgressProps) {
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-0">
+      <Button
+        variant="flat"
+        shape="icon"
+        aria-label="Previous sentence"
+        disabled={previousDisabled}
+        onClick={(event) => {
+          blurOnPointerClick(event);
+          if (current) {
+            stepSentence(-1);
+          }
+        }}
+      >
+        <Icon name="chevron-left" />
+      </Button>
+      <div className="min-w-0 flex-1">
+        <span className="flex items-baseline gap-[3px] text-[10px] text-muted">
+          <span className="min-w-0 truncate">{title}</span>{' '}
+          <span className="flex-none whitespace-nowrap">
+            · {sentence + 1}/{sentenceCount}
+          </span>
+        </span>
+        <input
+          type="range"
+          aria-label="Article progress"
+          min={0}
+          max={Math.max(0, sentenceCount - 1)}
+          value={sentence}
+          onChange={(event) => seek(Number(event.target.value))}
+          className="m-0 h-7 w-full accent-accent"
+        />
+      </div>
+      <Button
+        variant="flat"
+        shape="icon"
+        aria-label="Next sentence"
+        disabled={nextDisabled}
+        onClick={(event) => {
+          blurOnPointerClick(event);
+          if (current) {
+            stepSentence(1);
+          }
+        }}
+      >
+        <Icon name="chevron-right" />
+      </Button>
+    </div>
+  );
+}
+
+export function PlayerBar({
+  title,
+  sentenceCount,
+  sentence,
+  current,
+  speedTriggerRef,
+}: PlayerBarProps) {
   const status = usePlayerStore((state) => (current ? state.status : 'idle'));
   const started = usePlayerStore((state) => current && state.started);
   const queued = usePlayerStore(
@@ -102,58 +179,17 @@ export function PlayerBar({ title, sentenceCount, sentence, current }: PlayerBar
           >
             <Icon name={playing ? 'pause' : 'play'} />
           </Button>
-          <div className="flex min-w-0 flex-1 items-center gap-0">
-            <Button
-              variant="flat"
-              shape="icon"
-              aria-label="Previous sentence"
-              disabled={!nav.previous}
-              onClick={(event) => {
-                blurOnPointerClick(event);
-                if (!current) {
-                  return;
-                }
-                stepSentence(-1);
-              }}
-            >
-              <Icon name="chevron-left" />
-            </Button>
-            <div className="min-w-0 flex-1">
-              <span className="flex items-baseline gap-[3px] text-[10px] text-muted">
-                <span className="min-w-0 truncate">{title}</span>{' '}
-                <span className="flex-none whitespace-nowrap">
-                  · {sentence + 1}/{sentenceCount}
-                </span>
-              </span>
-              <input
-                type="range"
-                aria-label="Article progress"
-                min={0}
-                max={Math.max(0, sentenceCount - 1)}
-                value={sentence}
-                onChange={(event) => seek(Number(event.target.value))}
-                className="m-0 h-7 w-full accent-accent"
-              />
-            </div>
-            <Button
-              variant="flat"
-              shape="icon"
-              aria-label="Next sentence"
-              disabled={!nav.next}
-              onClick={(event) => {
-                blurOnPointerClick(event);
-                if (!current) {
-                  return;
-                }
-                stepSentence(1);
-              }}
-            >
-              <Icon name="chevron-right" />
-            </Button>
-          </div>
+          <SentenceProgress
+            title={title}
+            sentence={sentence}
+            sentenceCount={sentenceCount}
+            current={current}
+            previousDisabled={!nav.previous}
+            nextDisabled={!nav.next}
+          />
         </>
       )}
-      <SpeedControl />
+      <SpeedControl triggerRef={speedTriggerRef} />
       {queued ? (
         <Button
           variant="flat"

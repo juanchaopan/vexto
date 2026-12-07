@@ -790,4 +790,123 @@ describe('floating stack, nested lookup and focus flow', () => {
     noGrammarCard();
     expect(document.activeElement).toBe(trigger);
   });
+
+  it('refreshes with r when topmost and ready, and opens Select words with w for nested lookup without adding a visible button', async () => {
+    const initialPending = deferred();
+    const refreshPending = deferred();
+    answer('grammar', () => initialPending.promise);
+    answer('refresh', () => refreshPending.promise);
+    renderHosts(
+      <button type="button" aria-label="Analyze sentence 1">
+        Analyze
+      </button>,
+    );
+    const trigger = screen.getByRole('button', { name: 'Analyze sentence 1' });
+
+    openSentence({ trigger, keyboardOpened: true });
+    const loadingCard = grammarCard();
+
+    // While loading, r does not send a refresh request.
+    await userEvent.keyboard('r');
+    expect(sent.filter((item) => item.path.endsWith('/refresh'))).toHaveLength(0);
+
+    initialPending.settle(json(201, { data: grammarResult() }));
+    const card = await waitForReady();
+    // No visible Select words button is added to the grammar card.
+    expect(within(card).queryByRole('button', { name: 'Select words for lookup' })).toBeNull();
+    expect(within(card).getAllByRole('button')).toHaveLength(2);
+
+    // Pressing r when ready refreshes once and ignores a second r while refreshing.
+    await userEvent.keyboard('r');
+    await waitFor(() =>
+      expect(sent.filter((item) => item.path.endsWith('/refresh'))).toHaveLength(1),
+    );
+    await userEvent.keyboard('r');
+    expect(sent.filter((item) => item.path.endsWith('/refresh'))).toHaveLength(1);
+    refreshPending.settle(
+      json(200, {
+        data: grammarResult({ id: 'analysis-2', translationZh: '快捷键刷新后的翻译。' }),
+      }),
+    );
+    await waitFor(() => expect(within(card).getByText('快捷键刷新后的翻译。')).toBeVisible());
+
+    // Pressing w opens Select words for this sentence (no Sentence dropdown); Escape restores focus to card.
+    await userEvent.keyboard('w');
+    const dialog = screen.getByRole('dialog', { name: 'Select words' });
+    expect(dialog).toBeVisible();
+    expect(within(dialog).queryByRole('combobox', { name: 'Sentence' })).toBeNull();
+    // Grammar card shortcuts are ignored while Select words popover is open.
+    await userEvent.keyboard('r');
+    expect(sent.filter((item) => item.path.endsWith('/refresh'))).toHaveLength(1);
+
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Select words' })).toBeNull();
+    expect(document.activeElement).toBe(card);
+
+    // Pressing w again and confirming with Enter pushes a nested lookup layer on top of the grammar card.
+    await userEvent.keyboard('w');
+    const dialogAgain = screen.getByRole('dialog', { name: 'Select words' });
+    const fromSelect = within(dialogAgain).getByRole('combobox', { name: 'From' });
+    await userEvent.selectOptions(fromSelect, '2');
+    fromSelect.focus();
+    await userEvent.keyboard('{Enter}');
+
+    const lookup = await screen.findByRole('region', { name: 'Explanation of resilient' });
+    await waitFor(() =>
+      expect(within(lookup).getByRole('button', { name: 'Play word' })).toBeVisible(),
+    );
+    expect(sent.at(-1)?.body).toMatchObject({
+      context: { kind: 'article', articleId: 'article-1', firstSentence: 0, lastSentence: 0 },
+      selection: { start: 17, end: 26 },
+    });
+    expect(card).toHaveAttribute('inert');
+    expect(card.style.transform).toBe('translateX(-8px)');
+
+    // While nested lookup is on top, grammar card ignores r (lookup handles its own keys).
+    const grammarRefreshesBefore = sent.filter((item) => item.path.includes('/grammar/')).length;
+    await userEvent.keyboard('r');
+    expect(sent.filter((item) => item.path.includes('/grammar/'))).toHaveLength(
+      grammarRefreshesBefore,
+    );
+
+    // Escape closes nested lookup and restores focus to the grammar card; next Escape closes grammar card.
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('region', { name: /^Explanation/ })).toBeNull();
+    expect(card).not.toHaveAttribute('inert');
+    await waitFor(() => expect(document.activeElement).toBe(card));
+    expect(loadingCard).toBe(card);
+
+    await userEvent.keyboard('{Escape}');
+    noGrammarCard();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('ignores r and w when a modifier is held or a text input is focused', async () => {
+    renderHosts();
+    openSentence();
+    await waitForReady();
+
+    for (const key of ['r', 'w']) {
+      act(() => {
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true }),
+        );
+      });
+    }
+    expect(sent.filter((item) => item.path.endsWith('/refresh'))).toHaveLength(0);
+    expect(screen.queryByRole('dialog', { name: 'Select words' })).toBeNull();
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    document.body.append(input);
+    try {
+      input.focus();
+      await userEvent.keyboard('r');
+      await userEvent.keyboard('w');
+      expect(sent.filter((item) => item.path.endsWith('/refresh'))).toHaveLength(0);
+      expect(screen.queryByRole('dialog', { name: 'Select words' })).toBeNull();
+    } finally {
+      input.remove();
+    }
+  });
 });

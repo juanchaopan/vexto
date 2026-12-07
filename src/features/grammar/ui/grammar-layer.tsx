@@ -8,11 +8,20 @@
 //     `Structure` (hairline-connected syntax tree with role chips, English spans and optional
 //     Chinese notes), and `Translation`.
 // Tapping any English word or drag-selecting inside `Sentence` or any tree node opens a nested
-// lookup popover above this card without adding a `Select words` button.
-import { useRef, type MouseEvent, type ReactNode, type RefObject } from 'react';
+// lookup popover above this card without adding a `Select words` button. While this card is the
+// topmost floating layer with no popover or modal above it, `r` refreshes the analysis (when
+// ready) and `w` opens the Select words helper anchored to the card header for nested lookup.
+import { useEffect, useRef, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import { Button } from '../../../lib/ui/button.tsx';
 import { FloatingCard } from '../../../lib/ui/floating-card.tsx';
+import { getLookupCount, isFloatingDismissHandled } from '../../../lib/ui/floating-stack.ts';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import {
+  hasModifier,
+  hasOpenModalOrPopover,
+  isPlainKey,
+  isTextEditableTarget,
+} from '../../../lib/ui/keyboard.ts';
 import { useLookupBridge, type LookupBridge } from '../../../lib/ui/lookup-bridge.ts';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
 import { renderTappableWords } from '../../../lib/ui/tappable-words.tsx';
@@ -268,9 +277,65 @@ export type GrammarLayerProps = {
   sectionRef: RefObject<HTMLElement | null>;
 };
 
+function shouldIgnoreGrammarKey(event: KeyboardEvent): boolean {
+  return (
+    event.defaultPrevented ||
+    event.repeat ||
+    hasModifier(event) ||
+    isFloatingDismissHandled(event) ||
+    getLookupCount() > 0 ||
+    hasOpenModalOrPopover() ||
+    isTextEditableTarget(event.target)
+  );
+}
+
+function useGrammarShortcuts(
+  active: boolean,
+  card: GrammarCardState,
+  lookupBridge: LookupBridge | null,
+  selectionAnchorRef: RefObject<HTMLSpanElement | null>,
+  sectionRef: RefObject<HTMLElement | null>,
+): void {
+  const canRefresh = card.status === 'ready' && !card.refreshing;
+
+  useEffect(() => {
+    if (!active) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (shouldIgnoreGrammarKey(event)) {
+        return;
+      }
+      if (isPlainKey(event, 'r') && canRefresh) {
+        event.preventDefault();
+        refreshGrammar();
+      } else if (isPlainKey(event, 'w') && lookupBridge && selectionAnchorRef.current) {
+        event.preventDefault();
+        lookupBridge.openSelectionTool({
+          anchor: selectionAnchorRef.current,
+          nested: true,
+          returnFocusTo: sectionRef.current,
+          context: {
+            kind: 'article',
+            articleId: card.articleId,
+            sentences: [{ index: card.sentenceIndex, paragraphIndex: 0, text: card.sentenceText }],
+          },
+        });
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [active, canRefresh, card, lookupBridge, selectionAnchorRef, sectionRef]);
+}
+
 export function GrammarLayer({ card, depth, sectionRef }: GrammarLayerProps) {
   const bodyRoot = useRef<HTMLDivElement>(null);
+  const selectionAnchorRef = useRef<HTMLSpanElement>(null);
   const lookupBridge = useLookupBridge();
+
+  useGrammarShortcuts(depth === 0, card, lookupBridge, selectionAnchorRef, sectionRef);
 
   useTextSelectionRelease(
     bodyRoot,
@@ -305,16 +370,23 @@ export function GrammarLayer({ card, depth, sectionRef }: GrammarLayerProps) {
       label={`Grammar of sentence ${card.sentenceIndex + 1}`}
       title="Sentence grammar"
       actions={
-        <Button
-          variant="flat"
-          shape="icon"
-          aria-label="Refresh this analysis"
-          aria-busy={card.refreshing || undefined}
-          disabled={refreshDisabled}
-          onClick={() => refreshGrammar()}
-        >
-          <Icon name={card.refreshing ? 'loader-circle' : 'refresh-cw'} spin={card.refreshing} />
-        </Button>
+        <span className="relative inline-flex">
+          <span
+            ref={selectionAnchorRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-0"
+          />
+          <Button
+            variant="flat"
+            shape="icon"
+            aria-label="Refresh this analysis"
+            aria-busy={card.refreshing || undefined}
+            disabled={refreshDisabled}
+            onClick={() => refreshGrammar()}
+          >
+            <Icon name={card.refreshing ? 'loader-circle' : 'refresh-cw'} spin={card.refreshing} />
+          </Button>
+        </span>
       }
       closeLabel="Close this analysis"
       onClose={(keyboard) => closeGrammar(keyboard)}
