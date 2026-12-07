@@ -416,9 +416,9 @@
   - 通过预检后生成当前题目的待提交录音（保留在浏览器内存中，支持回听和按住重录），离开页面或换题时释放。
 - 服务端判定流水线：
   1. 校验 `multipart/form-data` 字段完整无多余、音频非空、大小不超过 1 MB、主 MIME 在白名单（`audio/webm`、`audio/mp4`、`audio/m4a`、`audio/mpeg`、`audio/wav`、`audio/ogg`）内；不合格返回 422 `INVALID_INPUT`。
-  2. 盲听转写：调用 OpenAI `POST /v1/audio/transcriptions`（模型取自 `config/ai.json` 的 `transcription.model`，`language: 'en'`，`response_format: 'json'`），**不向模型提供目标词**，15 秒超时，临时错误（超时、连接中断、429、5xx）最多重试 1 次。转写文本为空或返回的 `languages` 为空数组时，判为 `invalid`，复习进度不变。
+  2. 盲听转写：调用 OpenAI `POST /v1/audio/transcriptions`（模型取自 `config/ai.json` 的 `transcription.model`，`language: 'en'`，`response_format: 'json'`），**不向模型提供目标词或 `keywords`**，15 秒超时，临时错误（超时、连接中断、429、5xx）最多重试 1 次。转写文本为空或返回的 `languages` 为空数组时，判为 `invalid`，复习进度不变。
   3. 规范化精确匹配：对转写文本和词卡的全部 `accepted_forms` 做规范化（NFC、弯撇号换直撇号、转小写、连字符换空格、去掉标点、合并连续空白并去首尾空白）；命中任一可接受词形即判 `correct`。
-  4. 严格同音词判定：仅当转写非空且未精确命中时，复用 `runModelTask` 调用 `gpt-6-luna`（Responses API、严格 JSON schema、`store: false`、`reasoning: { effort: 'low' }`，同样 15 秒超时 + 1 次临时错误重试 + 1 次语义修复），严格判断转写是否为任一可接受词形在标准美式/英式英语里的真实同音词（接受标准同音词、同音短语以及字母/数字读音如 `C`/`see`、`4`/`four`，拒绝近音最小对立词与截断碎片）。判定为同音词即 `correct`，否则 `incorrect`。
+  4. 严格同音词判定：仅当转写非空且未精确命中时，复用 `runModelTask` 调用 `gpt-6-luna`（Responses API、严格 JSON schema、`store: false`、`reasoning: { effort: 'low' }`，同样 15 秒超时 + 1 次临时错误重试 + 1 次语义修复）。严格 JSON schema 按“先音标与理由、后结论”顺序输出 `{ heardIpa, bestCandidate, candidateIpa, reason, match }`（全部文本字段非空，服务端通过 Zod 校验），要求模型按标准美式/英式英语音标逐音素比对 `heard` 与 `acceptable` 中最接近的单个词形，命中列表中任一可接受词形即判 `true`（不得因其他词形带额外音素而否定；接受标准同音词、同音短语如 `fishing resistant`/`phishing-resistant`、`current`/`currant` 以及字母/数字读音如 `C`/`see`、`4`/`four`，严格拒绝近音最小对立词、截断碎片与多余词）。判定为同音词即 `correct`，否则 `incorrect`。
 - 原始录音只在请求内存中流转，判定完立即丢弃，不保存。
 
 ### Spell
@@ -494,4 +494,4 @@
 - 文章朗读由收集任务记录，`owner_id` 为空；其余记录当时的用户。
 - 第一版不做费用看板，项目所有者直接查表。
 
-Last changed: #53 (2026-12-06)
+Last changed: #51 (2026-12-06)
