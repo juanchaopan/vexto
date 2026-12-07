@@ -7,6 +7,7 @@
 // and without counts neither dot is.
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import type { RefObject } from 'react';
 import { buttonClassName } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import type { ModeCounts } from '../../../lib/ui/review-counts.ts';
@@ -16,6 +17,10 @@ import { Brand } from './brand.tsx';
 export type TopBarProps = AccountMenuProps & {
   /** The review counts on the Vocabulary button, every mode added together, once known. */
   counts?: ModeCounts;
+  /** Optional ref to the Articles navigation link for global keyboard shortcuts. */
+  articlesLinkRef?: RefObject<HTMLAnchorElement | null>;
+  /** Optional ref to the Vocabulary navigation link for global keyboard shortcuts. */
+  vocabularyLinkRef?: RefObject<HTMLAnchorElement | null>;
 };
 
 export const ARTICLES_PATH = '/';
@@ -47,7 +52,7 @@ function Badges({ counts }: { counts: ModeCounts }) {
   );
 }
 
-export function TopBar({ counts, ...menu }: TopBarProps) {
+export function TopBar({ counts, articlesLinkRef, vocabularyLinkRef, ...menu }: TopBarProps) {
   const pathname = usePathname();
   const onVocabulary = inVocabularyGroup(pathname);
   const vocabularyLabel = counts
@@ -64,6 +69,7 @@ export function TopBar({ counts, ...menu }: TopBarProps) {
         className="flex min-w-0 flex-1 items-center justify-end gap-3"
       >
         <Link
+          ref={articlesLinkRef}
           href={ARTICLES_PATH}
           aria-label="Articles"
           aria-current={onVocabulary ? undefined : 'page'}
@@ -73,6 +79,7 @@ export function TopBar({ counts, ...menu }: TopBarProps) {
         </Link>
         <span className="relative block">
           <Link
+            ref={vocabularyLinkRef}
             href={VOCABULARY_PATH}
             aria-label={vocabularyLabel}
             aria-current={onVocabulary ? 'page' : undefined}

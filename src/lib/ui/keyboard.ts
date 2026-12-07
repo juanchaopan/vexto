@@ -204,3 +204,143 @@ export function blurOnPointerClick(event: { detail: number; currentTarget: HTMLE
     event.currentTarget.blur();
   }
 }
+
+/**
+ * Whether a keyboard event is an unhandled, unmodified single-key press matching `key`
+ * (case-insensitively), with Shift also excluded.
+ */
+export function isPlainKey(
+  event: Pick<
+    KeyboardEvent,
+    'defaultPrevented' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'key'
+  >,
+  key: string,
+): boolean {
+  return (
+    !event.defaultPrevented &&
+    !hasModifier(event) &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === key.toLowerCase()
+  );
+}
+
+/**
+ * Whether a keyboard event is an unhandled `?` press without Ctrl, Meta or Alt. Shift is allowed
+ * because `?` requires Shift on standard US layouts.
+ */
+export function isQuestionMarkKey(
+  event: Pick<KeyboardEvent, 'defaultPrevented' | 'ctrlKey' | 'metaKey' | 'altKey' | 'key'>,
+): boolean {
+  return !event.defaultPrevented && !hasModifier(event) && event.key === '?';
+}
+
+/**
+ * Blurs an active text-entry target when Escape is pressed outside any open modal dialog or
+ * popover, returning true when the event was handled.
+ */
+export function blurEditableOnEscape(
+  event: Pick<KeyboardEvent, 'key' | 'defaultPrevented' | 'target' | 'preventDefault'>,
+): boolean {
+  if (event.defaultPrevented || event.key !== 'Escape' || !isTextEditableTarget(event.target)) {
+    return false;
+  }
+  const element = asElement(event.target);
+  if (!element || hasOpenModalOrPopover(element.ownerDocument)) {
+    return false;
+  }
+  event.preventDefault();
+  element.blur();
+  return true;
+}
+
+/**
+ * Moves focus to the previous or next item in `items` relative to whichever item holds or contains
+ * `active`, clamped to the list bounds. When `active` is outside the list, focuses `items[0]`.
+ */
+export function moveFocusInList(
+  items: readonly HTMLElement[],
+  direction: -1 | 1,
+  active?: Element | null,
+): HTMLElement | null {
+  if (items.length === 0) {
+    return null;
+  }
+  const current =
+    active !== undefined
+      ? active
+      : (items[0].ownerDocument?.activeElement ??
+        (typeof document === 'undefined' ? null : document.activeElement));
+  const index = current
+    ? items.findIndex((item) => item === current || item.contains(current))
+    : -1;
+  const nextIndex = index === -1 ? 0 : Math.max(0, Math.min(items.length - 1, index + direction));
+  const target = items[nextIndex];
+  target.focus();
+  if (typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ block: 'nearest' });
+  }
+  return target;
+}
+
+export type KeyChord = {
+  /** Arms the chord leader and starts (or restarts) the expiration timer. */
+  arm: () => void;
+  /**
+   * Consumes the next key of a chord. When armed, disarms and returns the normalized key; when
+   * disarmed and `key` matches the leader, arms the chord and returns null; otherwise returns null.
+   */
+  consume: (key: string) => string | null;
+  /** Disarms the chord and cancels any pending timeout. */
+  clear: () => void;
+  /** Whether the leader key is currently armed and waiting for a follow-up key. */
+  isArmed: () => boolean;
+  /** Releases any pending timer and disarms the chord. */
+  dispose: () => void;
+};
+
+/**
+ * Tracks a two-key leader chord (such as `g` then `a`/`v`/`m`) within `timeoutMs`. Call
+ * `dispose()` on teardown so no timer outlives its owner.
+ */
+export function createKeyChord(leader: string, timeoutMs = 800): KeyChord {
+  const normalizedLeader = leader.toLowerCase();
+  let armed = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const clear = () => {
+    armed = false;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const arm = () => {
+    clear();
+    armed = true;
+    timer = setTimeout(() => {
+      armed = false;
+      timer = null;
+    }, timeoutMs);
+  };
+
+  const consume = (key: string): string | null => {
+    const normalized = key.toLowerCase();
+    if (armed) {
+      clear();
+      return normalized;
+    }
+    if (normalized === normalizedLeader) {
+      arm();
+    }
+    return null;
+  };
+
+  return {
+    arm,
+    consume,
+    clear,
+    isArmed: () => armed,
+    dispose: clear,
+  };
+}
