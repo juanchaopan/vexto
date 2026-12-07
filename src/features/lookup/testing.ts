@@ -44,6 +44,7 @@ export type TranscriptionRequest = {
   fileName: string;
   fileType: string;
   byteLength: number;
+  fieldNames: readonly string[];
 };
 
 /** What the transcription double answers with: transcript, HTTP error, or a wait first. */
@@ -164,6 +165,7 @@ async function readTranscriptionRequest(request: Request): Promise<Transcription
     fileName: file instanceof File ? file.name : '',
     fileType: file instanceof File ? file.type : '',
     byteLength: file instanceof File ? file.size : 0,
+    fieldNames: [...new Set(form.keys())].sort(),
   };
 }
 

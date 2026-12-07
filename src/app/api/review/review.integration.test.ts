@@ -612,6 +612,112 @@ describe('submitting a Speak recording', () => {
     expect(await progressOf(card.id, 'speak')).toEqual({ round: 2, dueAt });
     expect(await receiptCount(member.id)).toBe(0);
   });
+
+  it('uses blind transcription and an IPA-first strict homophone schema with multi-form matching rules', async () => {
+    const member = await signInAsMember();
+    const phishingCard = await insertReviewCard(member.id, {
+      lemma: 'phishing-resistant',
+      acceptedForms: ['phishing-resistant'],
+      progress: { speak: { round: 0, dueAt: null } },
+    });
+    const currantCard = await insertReviewCard(member.id, {
+      lemma: 'currant',
+      acceptedForms: ['currant', 'currants'],
+      progress: { speak: { round: 0, dueAt: null } },
+    });
+    openai.answerNextTranscription(
+      { text: 'Fishing resistant.', languages: ['en'], seconds: 1.4 },
+      { text: 'Current.', languages: ['en'], seconds: 1.1 },
+    );
+    openai.answerNext(
+      {
+        output: {
+          heardIpa: '/ˈfɪʃɪŋ rɪˈzɪstənt/',
+          bestCandidate: 'phishing-resistant',
+          candidateIpa: '/ˈfɪʃɪŋ rɪˈzɪstənt/',
+          reason: 'ph is pronounced /f/, so both phrases share the exact same pronunciation.',
+          match: true,
+        },
+      },
+      {
+        output: {
+          heardIpa: '/ˈkɜːrənt/',
+          bestCandidate: 'currant',
+          candidateIpa: '/ˈkɜːrənt/',
+          reason: 'Matches the singular acceptable form currant identically.',
+          match: true,
+        },
+      },
+    );
+
+    const phishingResult = await readSpeak(speakMultipart(phishingCard.id));
+    const currantResult = await readSpeak(speakMultipart(currantCard.id));
+
+    expect(phishingResult).toMatchObject({ result: 'correct', answer: 'phishing-resistant' });
+    expect(currantResult).toMatchObject({ result: 'correct', answer: 'currant' });
+    expect(openai.transcriptionRequests).toHaveLength(2);
+    for (const transcriptionRequest of openai.transcriptionRequests) {
+      expect(transcriptionRequest.fieldNames).not.toContain('keywords');
+      expect(transcriptionRequest.fieldNames).not.toContain('prompt');
+    }
+
+    const homophoneRequest = openai.requests[0];
+    expect(homophoneRequest).toBeDefined();
+    expect(homophoneRequest.model).toBe('gpt-6-luna');
+    expect(homophoneRequest.reasoning).toEqual({ effort: 'low' });
+    expect(homophoneRequest.store).toBe(false);
+    expect(homophoneRequest.text.format.strict).toBe(true);
+    expect(homophoneRequest.text.format.name).toBe('homophone_check');
+
+    const schema = homophoneRequest.text.format.schema as {
+      properties: Record<string, unknown>;
+      required: string[];
+      additionalProperties: boolean;
+    };
+    const expectedFieldOrder = ['heardIpa', 'bestCandidate', 'candidateIpa', 'reason', 'match'];
+    expect(Object.keys(schema.properties)).toEqual(expectedFieldOrder);
+    expect(schema.required).toEqual(expectedFieldOrder);
+    expect(schema.additionalProperties).toBe(false);
+
+    const instructions = homophoneRequest.instructions.toLowerCase();
+    expect(instructions).toContain('ipa');
+    expect(instructions).toContain('heardipa');
+    expect(instructions).toContain('bestcandidate');
+    expect(instructions).toContain('candidateipa');
+    expect(instructions).toMatch(/any one|single|at least one/);
+    expect(instructions).toMatch(/other entries|other forms|another entry|another form/);
+  });
+
+  it('rejects a 2-field homophone answer missing IPA fields and triggers semantic repair', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'phishing-resistant',
+      acceptedForms: ['phishing-resistant'],
+      progress: { speak: { round: 0, dueAt: null } },
+    });
+    openai.answerNextTranscription({
+      text: 'Fishing resistant.',
+      languages: ['en'],
+      seconds: 1.4,
+    });
+    openai.answerNext(
+      { output: { match: false, reason: 'different pronunciation' } },
+      {
+        output: {
+          heardIpa: '/ˈfɪʃɪŋ rɪˈzɪstənt/',
+          bestCandidate: 'phishing-resistant',
+          candidateIpa: '/ˈfɪʃɪŋ rɪˈzɪstənt/',
+          reason: 'Same pronunciation.',
+          match: true,
+        },
+      },
+    );
+
+    const result = await readSpeak(speakMultipart(card.id));
+
+    expect(result).toMatchObject({ result: 'correct', answer: 'phishing-resistant' });
+    expect(openai.requests).toHaveLength(2);
+  });
 });
 
 describe('archiving', () => {
