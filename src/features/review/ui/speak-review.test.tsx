@@ -2034,4 +2034,192 @@ describe('the Speak review', () => {
     await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-retry.mp3'));
     expect(suspend).toHaveBeenCalledTimes(2);
   });
+
+  it('supports global Space hold-to-record, e/p/ArrowLeft/ArrowRight, and Enter submit then Next', async () => {
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    let startCalls = 0;
+    recorderGlobal.__vextoSpeakRecorder = {
+      start() {
+        startCalls += 1;
+        return Promise.resolve({
+          stop: () => Promise.resolve({ ok: true, clip: makeClip(1.8) }),
+          cancel() {},
+        });
+      },
+    };
+    try {
+      const sent = await openSpeak(
+        nextRoute(
+          () => questionAnswer(speakQuestion()),
+          () => noQuestionAnswer(null),
+        ),
+        playbackRoute('https://audio.test/speak-ex.mp3'),
+        speakSubmitRoute(() => resultAnswer({ round: 3 })),
+      );
+      await screen.findByText(MEANING);
+      (document.activeElement as HTMLElement | null)?.blur();
+
+      await userEvent.keyboard('e');
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/speak-ex.mp3'));
+      expect(sent.find((request) => request.path === '/api/media/playback')?.body).toEqual({
+        kind: 'card-example',
+        cardId: 'card-1',
+        exampleId: 'example-1',
+      });
+
+      await userEvent.keyboard('{ArrowRight}');
+      expect(screen.getByText('2 / 2')).toBeVisible();
+      expect(await screen.findByText('Example 2 of 2')).toBeVisible();
+
+      await userEvent.keyboard('{ArrowLeft}');
+      expect(screen.getByText('1 / 2')).toBeVisible();
+      expect(await screen.findByText('Example 1 of 2')).toBeVisible();
+
+      // Enter before any recording exists does not submit or show a missing-recording toast.
+      await userEvent.keyboard('{Enter}');
+      expect(speakSubmits(sent)).toHaveLength(0);
+      expect(screen.queryByText('Hold the button to record your answer.')).toBeNull();
+
+      // Global Space starts recording without focusing the hold button.
+      expect(holdButton()).not.toHaveFocus();
+      const spaceDown = new KeyboardEvent('keydown', {
+        key: ' ',
+        repeat: false,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.body.dispatchEvent(spaceDown);
+      expect(spaceDown.defaultPrevented).toBe(true);
+      expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+
+      const spaceRepeat = new KeyboardEvent('keydown', {
+        key: ' ',
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.body.dispatchEvent(spaceRepeat);
+      expect(spaceRepeat.defaultPrevented).toBe(true);
+      expect(startCalls).toBe(1);
+
+      // Example navigation and playback are disabled while recording.
+      await userEvent.keyboard('{ArrowRight}');
+      expect(screen.getByText('1 / 2')).toBeVisible();
+
+      fireEvent.keyUp(document.body, { key: ' ' });
+      expect(await screen.findByText('Recorded · 1.8s')).toBeVisible();
+
+      // p toggles recording playback on and off.
+      await userEvent.keyboard('p');
+      expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeVisible();
+      await userEvent.keyboard('p');
+      expect(await screen.findByRole('button', { name: 'Play your recording' })).toBeVisible();
+
+      // Enter submits once recorded, then advances Next.
+      await userEvent.keyboard('{Enter}');
+      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      expect(speakSubmits(sent)).toHaveLength(1);
+
+      await userEvent.keyboard('{Enter}');
+      expect(await screen.findByText('No reviews due.')).toBeVisible();
+      expect(nextRequests(sent)).toHaveLength(2);
+    } finally {
+      playSpy.mockRestore();
+      pauseSpy.mockRestore();
+    }
+  });
+
+  it('does not let global Space hijack Play example, and keeps Enter on Hold to re-record as recording', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    installRecorder(() => ({ ok: true, clip: makeClip(1.5) }));
+    const sent = await openQuestion(
+      playbackRoute('https://audio.test/play-btn.mp3'),
+      speakSubmitRoute(() => resultAnswer({ round: 3 })),
+    );
+
+    const playExample = screen.getByRole('button', { name: 'Play the full example' });
+    playExample.focus();
+    await userEvent.keyboard(' ');
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/play-btn.mp3'));
+    expect(screen.queryByText(/Recording…/)).toBeNull();
+
+    // Record once via global Space, then focus Hold to re-record and confirm Enter re-records.
+    playExample.blur();
+    fireEvent.keyDown(document.body, { key: ' ' });
+    expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+    fireEvent.keyUp(document.body, { key: ' ' });
+    expect(await screen.findByText('Recorded · 1.5s')).toBeVisible();
+
+    const recordBtn = holdButton();
+    recordBtn.focus();
+    fireEvent.keyDown(recordBtn, { key: 'Enter' });
+    expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+    expect(speakSubmits(sent)).toHaveLength(0);
+    fireEvent.keyUp(recordBtn, { key: 'Enter' });
+    expect(await screen.findByText('Recorded · 1.5s')).toBeVisible();
+    expect(speakSubmits(sent)).toHaveLength(0);
+  });
+
+  it('exits Speak on Shift+Escape only and pauses shortcuts during overlays or modifiers', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    installRecorder(() => ({ ok: true, clip: makeClip(1.5) }));
+    const sent = await openQuestion(playbackRoute('https://audio.test/speak-guard.mp3'));
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    const modal = document.createElement('dialog');
+    modal.setAttribute('open', '');
+    document.body.append(modal);
+    try {
+      fireEvent.keyDown(document.body, { key: ' ' });
+      expect(screen.queryByText(/Recording…/)).toBeNull();
+      await userEvent.keyboard('e');
+      await userEvent.keyboard('{ArrowRight}');
+      await userEvent.keyboard('{Shift>}{Escape}{/Shift}');
+      expect(sent.filter((r) => r.path === '/api/media/playback')).toHaveLength(0);
+      expect(screen.getByText('1 / 2')).toBeVisible();
+      expect(router.replace).not.toHaveBeenCalled();
+    } finally {
+      modal.remove();
+    }
+
+    const popover = document.createElement('div');
+    popover.setAttribute('role', 'dialog');
+    document.body.append(popover);
+    try {
+      fireEvent.keyDown(document.body, { key: ' ' });
+      expect(screen.queryByText(/Recording…/)).toBeNull();
+      await userEvent.keyboard('e');
+      await userEvent.keyboard('{ArrowRight}');
+      await userEvent.keyboard('{Shift>}{Escape}{/Shift}');
+      expect(sent.filter((r) => r.path === '/api/media/playback')).toHaveLength(0);
+      expect(screen.getByText('1 / 2')).toBeVisible();
+      expect(router.replace).not.toHaveBeenCalled();
+    } finally {
+      popover.remove();
+    }
+
+    // Modifier chords do not trigger Speak shortcuts.
+    fireEvent.keyDown(document.body, { key: ' ', ctrlKey: true });
+    fireEvent.keyDown(document.body, { key: 'e', ctrlKey: true });
+    fireEvent.keyDown(document.body, { key: 'ArrowRight', altKey: true });
+    fireEvent.keyDown(document.body, { key: 'Escape', shiftKey: true, ctrlKey: true });
+    expect(screen.queryByText(/Recording…/)).toBeNull();
+    expect(sent.filter((r) => r.path === '/api/media/playback')).toHaveLength(0);
+    expect(screen.getByText('1 / 2')).toBeVisible();
+    expect(router.replace).not.toHaveBeenCalled();
+
+    // Bare Escape stays in Speak; Shift+Escape returns to Vocabulary.
+    await userEvent.keyboard('{Escape}');
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(router.back).not.toHaveBeenCalled();
+
+    await userEvent.keyboard('{Shift>}{Escape}{/Shift}');
+    expect(peekVocabularyReturn()).toEqual({ focus: '[data-review-mode="speak"]' });
+    expect(router.replace).toHaveBeenCalledWith('/vocabulary');
+  });
 });

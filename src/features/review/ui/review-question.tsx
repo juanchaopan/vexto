@@ -15,7 +15,12 @@
 import { useEffect } from 'react';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
-import { hasModifier, hasOpenOverlay, isTextEditableTarget } from '../../../lib/ui/keyboard.ts';
+import {
+  hasOpenOverlay,
+  isInteractiveTarget,
+  isPlainKey,
+  isTextEditableTarget,
+} from '../../../lib/ui/keyboard.ts';
 import { CHANGED_ELSEWHERE } from '../../../lib/ui/messages.ts';
 import {
   RETRY_WAIT_MINUTES,
@@ -128,8 +133,6 @@ function Prompt({ question }: { question: Question }) {
   return <TranslatePrompt question={question} />;
 }
 
-const CONTROL_SELECTOR = 'button, a[href], input, select, textarea';
-
 /**
  * Controls that keep their own native Enter activation after an outcome is shown. A read-only
  * text input (such as Spell's locked answer field) is excluded so pressing Enter advances or
@@ -142,7 +145,7 @@ function isIndependentControlForOutcome(target: EventTarget | null): boolean {
   if (target instanceof HTMLInputElement && target.readOnly && isTextEditableTarget(target)) {
     return false;
   }
-  return target.closest(CONTROL_SELECTOR) !== null || isTextEditableTarget(target);
+  return isInteractiveTarget(target) || isTextEditableTarget(target);
 }
 
 function isIndependentControlForAnswer(mode: ReviewableMode, target: EventTarget | null): boolean {
@@ -155,17 +158,11 @@ function isIndependentControlForAnswer(mode: ReviewableMode, target: EventTarget
   ) {
     return false;
   }
-  return target.closest(CONTROL_SELECTOR) !== null;
+  return isInteractiveTarget(target) || isTextEditableTarget(target);
 }
 
 function shouldIgnoreEnter(event: KeyboardEvent): boolean {
-  return (
-    event.key !== 'Enter' ||
-    event.defaultPrevented ||
-    event.repeat ||
-    hasModifier(event) ||
-    hasOpenOverlay()
-  );
+  return !isPlainKey(event, 'Enter') || event.repeat || hasOpenOverlay();
 }
 
 function handleOutcomeEnter(
@@ -197,6 +194,7 @@ function handleAnswerEnter(event: KeyboardEvent, mode: ReviewableMode, answering
   if (
     session.sending ||
     isSpeakBusy(session) ||
+    (mode === 'speak' && session.recorded === null) ||
     isIndependentControlForAnswer(mode, event.target)
   ) {
     return;

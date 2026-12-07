@@ -5,6 +5,7 @@
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import type { Speech } from '../../../lib/ui/speech-audio.ts';
+import { playExampleAudio } from './review-shortcuts.ts';
 
 export type PlayExampleButtonProps = {
   speech: Speech;
@@ -26,8 +27,8 @@ export function PlayExampleButton({
       aria-label={generating ? 'Generating example audio' : 'Play the full example'}
       aria-busy={generating || undefined}
       onClick={() => {
-        if (!generating && !disabled && exampleId) {
-          speech.play('example', { kind: 'card-example', cardId, exampleId });
+        if (!disabled) {
+          playExampleAudio(speech, cardId, exampleId);
         }
       }}
     >

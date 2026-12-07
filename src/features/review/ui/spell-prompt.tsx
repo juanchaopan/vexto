@@ -8,8 +8,14 @@
 // at most 80 characters and is read-only once the answer is sent. Words on either side of a blank
 // can be looked up; a selection that reaches into a blank says
 // `Select words on one side of the blank.` and asks nothing.
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import { ExampleCarousel } from '../../../lib/ui/example-carousel.tsx';
+import {
+  blurEditableOnEscape,
+  hasModifier,
+  hasOpenOverlay,
+  isPlainKey,
+} from '../../../lib/ui/keyboard.ts';
 import { useLookupBridge, type ExampleLookupContext } from '../../../lib/ui/lookup-bridge.ts';
 import { useSpeech } from '../../../lib/ui/speech-audio.ts';
 import { SpeechFailureRow } from '../../../lib/ui/speech-controls.tsx';
@@ -19,6 +25,11 @@ import { SPELL_ANSWER_MAX_LENGTH } from '../domain/spelling.ts';
 import { PlayExampleButton } from './play-example-button.tsx';
 import type { SpellQuestion } from './review-api.ts';
 import { isLocked, sessionOf, showExample, useSession, writeAnswer } from './review-session.ts';
+import {
+  handleExampleNavigationKey,
+  isReviewShortcutIgnored,
+  playExampleAudio,
+} from './review-shortcuts.ts';
 import { SelectWordsButton } from './select-words-button.tsx';
 
 export const HIDDEN_WORD = 'Select words on one side of the blank.';
@@ -30,10 +41,14 @@ function choosableParts(segments: readonly ClozeSegment[]) {
   return segments.filter(isShown).filter((segment) => WORD.test(segment.text));
 }
 
-function AnswerField() {
+type AnswerFieldProps = {
+  inputRef: RefObject<HTMLInputElement | null>;
+  onPlayExample: () => void;
+};
+
+function AnswerField({ inputRef, onPlayExample }: AnswerFieldProps) {
   const text = useSession('spell', (session) => session.text);
   const locked = useSession('spell', isLocked);
-  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (
@@ -43,7 +58,7 @@ function AnswerField() {
       return;
     }
     inputRef.current?.focus({ preventScroll: true });
-  }, []);
+  }, [inputRef]);
 
   return (
     <label className="mt-[22px] grid gap-1 text-[11px] text-muted">
@@ -60,14 +75,107 @@ function AnswerField() {
         spellCheck={false}
         enterKeyHint="send"
         onChange={(event) => writeAnswer('spell', event.target.value)}
+        onKeyDown={(event) => {
+          if (event.defaultPrevented || hasModifier(event) || hasOpenOverlay()) {
+            return;
+          }
+          if (event.shiftKey && event.key === 'Enter') {
+            event.preventDefault();
+            if (!event.repeat) {
+              onPlayExample();
+            }
+            return;
+          }
+          if (!event.shiftKey && event.key === 'Escape') {
+            blurEditableOnEscape(event.nativeEvent);
+          }
+        }}
       />
     </label>
   );
 }
 
+type SpellShortcutContext = {
+  shownIndex: number;
+  examplesCount: number;
+  hasShownExample: boolean;
+  canOpenSelection: boolean;
+  onPlayExample: () => void;
+  onOpenSelection: () => void;
+  inputRef: RefObject<HTMLInputElement | null>;
+};
+
+function focusEditableSpellInput(input: HTMLInputElement | null): boolean {
+  if (!input || input.readOnly || input.disabled || isLocked(sessionOf('spell').getState())) {
+    return false;
+  }
+  input.focus();
+  return true;
+}
+
+function handleSpellKey(event: KeyboardEvent, ctx: SpellShortcutContext): void {
+  if (isReviewShortcutIgnored(event)) {
+    return;
+  }
+  if (
+    handleExampleNavigationKey(event, {
+      mode: 'spell',
+      index: ctx.shownIndex,
+      count: ctx.examplesCount,
+    })
+  ) {
+    return;
+  }
+  if (isPlainKey(event, 'e') && ctx.hasShownExample) {
+    event.preventDefault();
+    ctx.onPlayExample();
+  } else if (isPlainKey(event, 'w') && ctx.canOpenSelection) {
+    event.preventDefault();
+    ctx.onOpenSelection();
+  } else if (isPlainKey(event, 'i') && focusEditableSpellInput(ctx.inputRef.current)) {
+    event.preventDefault();
+  }
+}
+
+function useSpellShortcuts(ctx: SpellShortcutContext): void {
+  const {
+    shownIndex,
+    examplesCount,
+    hasShownExample,
+    canOpenSelection,
+    onPlayExample,
+    onOpenSelection,
+    inputRef,
+  } = ctx;
+  useEffect(() => {
+    const current: SpellShortcutContext = {
+      shownIndex,
+      examplesCount,
+      hasShownExample,
+      canOpenSelection,
+      onPlayExample,
+      onOpenSelection,
+      inputRef,
+    };
+    const onKeyDown = (event: KeyboardEvent) => handleSpellKey(event, current);
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [
+    canOpenSelection,
+    examplesCount,
+    hasShownExample,
+    inputRef,
+    onOpenSelection,
+    onPlayExample,
+    shownIndex,
+  ]);
+}
+
 export function SpellPrompt({ question }: { question: SpellQuestion }) {
   const bridge = useLookupBridge();
   const speech = useSpeech();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const selectWordsRef = useRef<HTMLButtonElement>(null);
   const index = useSession('spell', (session) => session.exampleIndex);
   const examples = question.examples.map((example) => ({
     id: example.id,
@@ -75,11 +183,51 @@ export function SpellPrompt({ question }: { question: SpellQuestion }) {
     targetRanges: [],
     segments: example.segments,
   }));
-  const shown = examples[Math.min(index, Math.max(0, examples.length - 1))];
-  const lookupOf = (exampleId: string): ExampleLookupContext => ({
-    kind: 'spell-example',
-    cardId: question.cardId,
-    exampleId,
+  const shownIndex = Math.min(index, Math.max(0, examples.length - 1));
+  const shown = examples[shownIndex];
+  const shownExample = question.examples[shownIndex];
+  const lookupOf = useCallback(
+    (exampleId: string): ExampleLookupContext => ({
+      kind: 'spell-example',
+      cardId: question.cardId,
+      exampleId,
+    }),
+    [question.cardId],
+  );
+  const playCurrentExample = useCallback(() => {
+    playExampleAudio(speech, question.cardId, shownExample?.id);
+  }, [question.cardId, shownExample?.id, speech]);
+  const openSelection = useCallback(
+    (anchor: HTMLElement) => {
+      if (!shownExample) {
+        return;
+      }
+      bridge?.openSelectionTool({
+        anchor,
+        context: {
+          kind: 'example',
+          lookup: lookupOf(shownExample.id),
+          text: standInText(shownExample.segments),
+          segments: choosableParts(shownExample.segments),
+        },
+      });
+    },
+    [bridge, lookupOf, shownExample],
+  );
+  const openSelectionFromButton = useCallback(() => {
+    if (selectWordsRef.current) {
+      openSelection(selectWordsRef.current);
+    }
+  }, [openSelection]);
+
+  useSpellShortcuts({
+    shownIndex,
+    examplesCount: examples.length,
+    hasShownExample: Boolean(shownExample),
+    canOpenSelection: Boolean(bridge && shownExample),
+    onPlayExample: playCurrentExample,
+    onOpenSelection: openSelectionFromButton,
+    inputRef,
   });
 
   return (
@@ -88,7 +236,7 @@ export function SpellPrompt({ question }: { question: SpellQuestion }) {
       <p className="text-[11px] text-muted">{question.pos}</p>
       <ExampleCarousel
         examples={examples}
-        index={shown ? examples.indexOf(shown) : 0}
+        index={shown ? shownIndex : 0}
         onIndexChange={(next) => showExample('spell', next)}
         onLookUp={(example, range) => {
           if (touchesGap(example.segments ?? [], [range.start, range.end])) {
@@ -109,24 +257,15 @@ export function SpellPrompt({ question }: { question: SpellQuestion }) {
         controls={
           shown ? (
             <SelectWordsButton
+              buttonRef={selectWordsRef}
               disabled={!bridge}
-              onOpen={(anchor) =>
-                bridge?.openSelectionTool({
-                  anchor,
-                  context: {
-                    kind: 'example',
-                    lookup: lookupOf(shown.id),
-                    text: shown.text,
-                    segments: choosableParts(shown.segments),
-                  },
-                })
-              }
+              onOpen={openSelection}
             />
           ) : null
         }
       />
       <SpeechFailureRow speech={speech} />
-      <AnswerField />
+      <AnswerField inputRef={inputRef} onPlayExample={playCurrentExample} />
     </>
   );
 }

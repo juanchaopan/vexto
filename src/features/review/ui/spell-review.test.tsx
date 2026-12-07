@@ -4,11 +4,15 @@
 // response, changed on another device, a deleted card, a failed submit with Retry, a failed load,
 // lookups beside the blank, the example audio and closing back to Vocabulary.
 import { useQuery } from '@tanstack/react-query';
-import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { takeAudioFocus } from '../../../lib/ui/audio-focus.ts';
-import { provideLookup, type LookupTarget } from '../../../lib/ui/lookup-bridge.ts';
+import {
+  provideLookup,
+  type LookupTarget,
+  type SelectionToolRequest,
+} from '../../../lib/ui/lookup-bridge.ts';
 import { setSpeechElementFactory, type SpeechElement } from '../../../lib/ui/speech-audio.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import { clearVocabularyReturn, peekVocabularyReturn } from '../../../lib/ui/vocabulary-return.ts';
@@ -54,6 +58,7 @@ class FakeSpeech extends EventTarget implements SpeechElement {
 
 const fetchMock = vi.spyOn(window, 'fetch');
 const lookUp = vi.fn<(target: LookupTarget) => void>();
+const openSelectionTool = vi.fn<(request: SelectionToolRequest) => void>();
 let removeBridge: () => void = () => undefined;
 
 beforeEach(() => {
@@ -61,8 +66,9 @@ beforeEach(() => {
   router.replace.mockReset();
   router.back.mockReset();
   lookUp.mockReset();
+  openSelectionTool.mockReset();
   clearVocabularyReturn();
-  removeBridge = provideLookup({ lookUp, openSelectionTool: vi.fn() });
+  removeBridge = provideLookup({ lookUp, openSelectionTool });
 });
 
 afterEach(() => {
@@ -501,5 +507,146 @@ describe('the Spell review', () => {
     expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
     const [first, second] = submits(sent);
     expect(second.body).toEqual(first.body);
+  });
+
+  it('replays example on Shift+Enter in input without submitting, blurs on Escape, then enables e/arrows/w/i', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const sent = await openQuestion(
+      (request) =>
+        request.path === '/api/media/playback'
+          ? json(200, {
+              data: { url: 'https://audio.test/spell.mp3', expiresAt: '', durationMs: 1 },
+            })
+          : undefined,
+      submitRoute(() => resultAnswer({ round: 3 })),
+    );
+
+    const input = field();
+    await userEvent.fill(input, 'resil');
+    input.focus();
+
+    // Shift+Enter inside the input plays the example without submitting or leaving the input.
+    await userEvent.keyboard('{Shift>}{Enter}{/Shift}');
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/spell.mp3'));
+    expect(submits(sent)).toHaveLength(0);
+    expect(input).toHaveFocus();
+
+    // Shift+Escape inside the input does not exit Spell.
+    await userEvent.keyboard('{Shift>}{Escape}{/Shift}');
+    expect(router.replace).not.toHaveBeenCalled();
+
+    // Bare Escape blurs the input while staying on Spell.
+    await userEvent.keyboard('{Escape}');
+    expect(input).not.toHaveFocus();
+    expect(router.replace).not.toHaveBeenCalled();
+
+    // Outside the input: ArrowRight / ArrowLeft switch examples, e replays, w opens select-words, i refocuses input.
+    await userEvent.keyboard('{ArrowRight}');
+    expect(screen.getByText('2 / 2')).toBeVisible();
+    expect(await screen.findByText('Example 2 of 2')).toBeVisible();
+    expect(input).toHaveValue('resil');
+
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(screen.getByText('1 / 2')).toBeVisible();
+    expect(await screen.findByText('Example 1 of 2')).toBeVisible();
+
+    await userEvent.keyboard('e');
+    await waitFor(() =>
+      expect(sent.filter((r) => r.path === '/api/media/playback')).toHaveLength(2),
+    );
+
+    await userEvent.keyboard('w');
+    expect(openSelectionTool).toHaveBeenCalledOnce();
+    expect(openSelectionTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        anchor: screen.getByRole('button', { name: 'Select words for lookup' }),
+        context: expect.objectContaining({
+          kind: 'example',
+          lookup: { kind: 'spell-example', cardId: 'card-1', exampleId: 'example-1' },
+        }),
+      }),
+    );
+
+    await userEvent.keyboard('i');
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('resil');
+
+    // Once locked after submitting, i does not refocus the read-only input.
+    await userEvent.fill(input, 'resilient');
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    expect(input).not.toHaveFocus();
+    await userEvent.keyboard('i');
+    expect(input).not.toHaveFocus();
+  });
+
+  it('exits Spell on Shift+Escape after blurring input and pauses shortcuts during overlays or modifiers', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const sent = await openQuestion((request) =>
+      request.path === '/api/media/playback'
+        ? json(200, {
+            data: { url: 'https://audio.test/spell-guard.mp3', expiresAt: '', durationMs: 1 },
+          })
+        : undefined,
+    );
+    const input = field();
+    input.blur();
+
+    const overlays = [
+      () => {
+        const el = document.createElement('div');
+        el.setAttribute('data-lookup-layer', '');
+        return el;
+      },
+      () => {
+        const el = document.createElement('div');
+        el.setAttribute('role', 'dialog');
+        return el;
+      },
+      () => {
+        const el = document.createElement('dialog');
+        el.setAttribute('open', '');
+        return el;
+      },
+    ];
+    for (const makeOverlay of overlays) {
+      const overlay = makeOverlay();
+      document.body.append(overlay);
+      try {
+        await userEvent.keyboard('e');
+        await userEvent.keyboard('{ArrowRight}');
+        await userEvent.keyboard('w');
+        await userEvent.keyboard('i');
+        await userEvent.keyboard('{Shift>}{Escape}{/Shift}');
+        expect(sent.filter((r) => r.path === '/api/media/playback')).toHaveLength(0);
+        expect(screen.getByText('1 / 2')).toBeVisible();
+        expect(openSelectionTool).not.toHaveBeenCalled();
+        expect(input).not.toHaveFocus();
+        expect(router.replace).not.toHaveBeenCalled();
+      } finally {
+        overlay.remove();
+      }
+    }
+
+    fireEvent.keyDown(document.body, { key: 'e', ctrlKey: true });
+    fireEvent.keyDown(document.body, { key: 'ArrowRight', metaKey: true });
+    fireEvent.keyDown(document.body, { key: 'w', altKey: true });
+    fireEvent.keyDown(document.body, { key: 'i', ctrlKey: true });
+    fireEvent.keyDown(document.body, { key: 'Escape', shiftKey: true, ctrlKey: true });
+    expect(sent.filter((r) => r.path === '/api/media/playback')).toHaveLength(0);
+    expect(screen.getByText('1 / 2')).toBeVisible();
+    expect(openSelectionTool).not.toHaveBeenCalled();
+    expect(input).not.toHaveFocus();
+    expect(router.replace).not.toHaveBeenCalled();
+
+    await userEvent.keyboard('{Escape}');
+    expect(router.replace).not.toHaveBeenCalled();
+
+    await userEvent.keyboard('{Shift>}{Escape}{/Shift}');
+    expect(peekVocabularyReturn()).toEqual({ focus: '[data-review-mode="spell"]' });
+    expect(router.replace).toHaveBeenCalledWith('/vocabulary');
   });
 });

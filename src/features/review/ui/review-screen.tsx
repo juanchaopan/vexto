@@ -11,12 +11,13 @@
 // An empty review asks again when the page gets the focus back; a question shown is never
 // swapped for another while the person answers it.
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useLayoutEffect } from 'react';
+import { useCallback, useEffect, useLayoutEffect } from 'react';
 import { offersRetry } from '../../../lib/api/client.ts';
 import { formatTimeUntil } from '../../../lib/format/time-text.ts';
 import { pauseAllAudio } from '../../../lib/ui/audio-focus.ts';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import { hasModifier, hasOpenOverlay, isTextEditableTarget } from '../../../lib/ui/keyboard.ts';
 import { useCloseTo } from '../../../lib/ui/navigation-history.tsx';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
 import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
@@ -99,10 +100,38 @@ function useSpeakMicrophoneSession(mode: ReviewableMode): void {
   }, [mode]);
 }
 
+function isShiftEscapeExit(event: KeyboardEvent): boolean {
+  return (
+    !event.defaultPrevented &&
+    !event.repeat &&
+    !hasModifier(event) &&
+    event.shiftKey &&
+    event.key === 'Escape' &&
+    !hasOpenOverlay() &&
+    !isTextEditableTarget(event.target)
+  );
+}
+
 export function ReviewScreen({ mode }: { mode: ReviewableMode }) {
   const close = useCloseTo(VOCABULARY_PATH);
   const next = useNextQuestion(mode);
   useSpeakMicrophoneSession(mode);
+
+  const returnToList = useCallback(() => {
+    returnToVocabulary(modeButtonSelector(mode));
+    close();
+  }, [close, mode]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isShiftEscapeExit(event)) {
+        event.preventDefault();
+        returnToList();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [returnToList]);
 
   useLayoutEffect(() => {
     pauseAllAudio();
@@ -136,10 +165,7 @@ export function ReviewScreen({ mode }: { mode: ReviewableMode }) {
           variant="flat"
           shape="icon"
           aria-label="Close review and return to Vocabulary"
-          onClick={() => {
-            returnToVocabulary(modeButtonSelector(mode));
-            close();
-          }}
+          onClick={returnToList}
         >
           <Icon name="x" />
         </Button>
