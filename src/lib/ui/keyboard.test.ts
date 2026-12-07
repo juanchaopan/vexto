@@ -103,6 +103,34 @@ describe('isInteractiveTarget', () => {
     expect(isInteractiveTarget(document.getElementById('tab-neg'))).toBe(false);
     expect(isInteractiveTarget(document.getElementById('plain'))).toBe(false);
   });
+
+  it('ignores disabled form controls and their descendants while matching enabled ones', () => {
+    const { document } = dom(`
+      <button id="btn-on">Go</button>
+      <button id="btn-off" disabled><span id="btn-off-icon">x</span></button>
+      <button id="btn-off-tab" disabled tabindex="0">Locked</button>
+      <input id="input-on" type="text" />
+      <input id="input-off" type="text" disabled />
+      <select id="select-on"><option>A</option></select>
+      <select id="select-off" disabled><option>A</option></select>
+      <textarea id="textarea-on"></textarea>
+      <textarea id="textarea-off" disabled></textarea>
+      <fieldset disabled><button id="fieldset-btn">Inside</button></fieldset>
+    `);
+
+    expect(isInteractiveTarget(document.getElementById('btn-on'))).toBe(true);
+    expect(isInteractiveTarget(document.getElementById('input-on'))).toBe(true);
+    expect(isInteractiveTarget(document.getElementById('select-on'))).toBe(true);
+    expect(isInteractiveTarget(document.getElementById('textarea-on'))).toBe(true);
+
+    expect(isInteractiveTarget(document.getElementById('btn-off'))).toBe(false);
+    expect(isInteractiveTarget(document.getElementById('btn-off-icon'))).toBe(false);
+    expect(isInteractiveTarget(document.getElementById('btn-off-tab'))).toBe(false);
+    expect(isInteractiveTarget(document.getElementById('input-off'))).toBe(false);
+    expect(isInteractiveTarget(document.getElementById('select-off'))).toBe(false);
+    expect(isInteractiveTarget(document.getElementById('textarea-off'))).toBe(false);
+    expect(isInteractiveTarget(document.getElementById('fieldset-btn'))).toBe(false);
+  });
 });
 
 describe('isRangeInput', () => {

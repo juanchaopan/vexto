@@ -5,7 +5,7 @@
 const NON_TEXT_INPUT_TYPES = new Set(['range', 'button', 'checkbox', 'radio', 'submit', 'reset']);
 
 const INTERACTIVE_SELECTOR =
-  'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+  'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
@@ -80,14 +80,14 @@ export function isRangeInput(target: EventTarget | null): boolean {
   );
 }
 
-/** Whether an event target sits inside a natively interactive or focusable control. */
+/** Whether an event target sits inside an enabled natively interactive or focusable control. */
 export function isInteractiveTarget(target: EventTarget | null): boolean {
   const element = asElement(target);
-  return (
-    element !== null &&
-    typeof element.closest === 'function' &&
-    element.closest(INTERACTIVE_SELECTOR) !== null
-  );
+  if (!element || typeof element.closest !== 'function') {
+    return false;
+  }
+  const match = element.closest(INTERACTIVE_SELECTOR);
+  return match !== null && !(match as HTMLButtonElement).disabled;
 }
 
 function matchesAny(selector: string, root?: ParentNode): boolean {
