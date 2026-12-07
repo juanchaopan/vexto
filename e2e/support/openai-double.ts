@@ -224,8 +224,7 @@ const HOMOPHONES = [
   ['2', 'to', 'too', 'two'],
 ];
 
-function matchedHomophone(heard: string, acceptable: readonly string[]): string | undefined {
-  const spoken = normalizeSpokenText(heard);
+function matchedHomophone(spoken: string, acceptable: readonly string[]): string | undefined {
   if (!spoken) {
     return undefined;
   }
@@ -279,27 +278,19 @@ const answers: Record<string, (data: Data) => unknown> = {
   },
   translation_options: () => ({ distractors: DISTRACTORS }),
   homophone_check(data) {
-    const heard = String(data.heard ?? '');
+    const spoken = normalizeSpokenText(String(data.heard ?? ''));
     const acceptable = (data.acceptable as string[] | undefined) ?? [];
-    const matched = matchedHomophone(heard, acceptable);
-    const bestCandidate = matched ?? acceptable[0] ?? 'target';
-    const heardText = normalizeSpokenText(heard) || 'heard';
-    const candidateText = normalizeSpokenText(bestCandidate) || 'target';
-    return matched
-      ? {
-          heardIpa: `/${heardText}/`,
-          bestCandidate,
-          candidateIpa: `/${heardText}/`,
-          reason: 'Exact homophone.',
-          match: true,
-        }
-      : {
-          heardIpa: `/${heardText}/`,
-          bestCandidate,
-          candidateIpa: `/${candidateText}/`,
-          reason: 'Different pronunciation.',
-          match: false,
-        };
+    const matched = matchedHomophone(spoken, acceptable);
+    const bestCandidate = matched ?? acceptable.find((form) => form.trim().length > 0) ?? 'target';
+    const heardText = spoken || 'heard';
+    const candidateText = matched ? heardText : normalizeSpokenText(bestCandidate) || 'target';
+    return {
+      heardIpa: `/${heardText}/`,
+      bestCandidate,
+      candidateIpa: `/${candidateText}/`,
+      reason: matched ? 'Exact homophone.' : 'Different pronunciation.',
+      match: matched !== undefined,
+    };
   },
   sentence_grammar(data) {
     const sentence = String(data.sentence ?? '');

@@ -10,6 +10,7 @@ import {
   runTranscription,
   SHAPE_PROBLEM,
   strictObject,
+  verdict,
   type ModelServices,
   type ModelTask,
 } from '../../lookup/index.ts';
@@ -51,12 +52,33 @@ const homophoneSchema = strictObject({
 });
 
 const homophoneAnswer = z.strictObject({
-  heardIpa: z.string().trim().min(1),
-  bestCandidate: z.string().trim().min(1),
-  candidateIpa: z.string().trim().min(1),
-  reason: z.string().trim().min(1),
+  heardIpa: z.string(),
+  bestCandidate: z.string(),
+  candidateIpa: z.string(),
+  reason: z.string(),
   match: z.boolean(),
 });
+
+const HOMOPHONE_TEXT_FIELDS = ['heardIpa', 'bestCandidate', 'candidateIpa', 'reason'] as const;
+
+function homophoneProblems(
+  answer: z.infer<typeof homophoneAnswer>,
+  acceptedForms: readonly string[],
+): string[] {
+  const problems: string[] = [];
+  for (const field of HOMOPHONE_TEXT_FIELDS) {
+    if (answer[field].trim().length === 0) {
+      problems.push(`${field} must be non-empty`);
+    }
+  }
+  if (
+    answer.bestCandidate.trim().length > 0 &&
+    !isExactSpokenMatch(answer.bestCandidate, acceptedForms)
+  ) {
+    problems.push('bestCandidate must be one of the entries in acceptable');
+  }
+  return problems;
+}
 
 function homophoneTask(input: {
   ownerId: string;
@@ -79,7 +101,7 @@ function homophoneTask(input: {
       if (!parsed.success) {
         return { ok: false, problems: [SHAPE_PROBLEM] };
       }
-      return { ok: true, value: parsed.data.match };
+      return verdict(homophoneProblems(parsed.data, input.acceptedForms), () => parsed.data.match);
     },
   };
 }

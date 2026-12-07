@@ -39,13 +39,20 @@ vi.mock('next/server', async () =>
 
 const openai = openAiDouble({
   defaults: {
-    homophone_check: () => ({
-      heardIpa: '/ˈdɪfrənt/',
-      bestCandidate: 'target',
-      candidateIpa: '/ˈtɑːrɡɪt/',
-      reason: 'different pronunciation',
-      match: false,
-    }),
+    homophone_check: (data) => {
+      const acceptable = Array.isArray(data.acceptable) ? (data.acceptable as unknown[]) : [];
+      const bestCandidate =
+        acceptable
+          .find((form): form is string => typeof form === 'string' && form.trim().length > 0)
+          ?.trim() ?? 'target';
+      return {
+        heardIpa: '/ˈdɪfrənt/',
+        bestCandidate,
+        candidateIpa: '/ˈtɑːrɡɪt/',
+        reason: 'different pronunciation',
+        match: false,
+      };
+    },
   },
 });
 
@@ -679,8 +686,12 @@ describe('submitting a Speak recording', () => {
     expect(currantResult).toMatchObject({ result: 'correct', answer: 'currant' });
     expect(openai.transcriptionRequests).toHaveLength(2);
     for (const transcriptionRequest of openai.transcriptionRequests) {
-      expect(transcriptionRequest.fieldNames).not.toContain('keywords');
-      expect(transcriptionRequest.fieldNames).not.toContain('prompt');
+      expect(transcriptionRequest.fieldNames).toEqual([
+        'file',
+        'language',
+        'model',
+        'response_format',
+      ]);
     }
 
     const homophoneRequest = openai.requests[0];
@@ -828,8 +839,12 @@ describe('submitting a Speak recording', () => {
     expect(dessertResult).toMatchObject({ result: 'incorrect', answer: 'dessert', round: 1 });
     expect(openai.transcriptionRequests).toHaveLength(2);
     for (const transcriptionRequest of openai.transcriptionRequests) {
-      expect(transcriptionRequest.fieldNames).not.toContain('keywords');
-      expect(transcriptionRequest.fieldNames).not.toContain('prompt');
+      expect(transcriptionRequest.fieldNames).toEqual([
+        'file',
+        'language',
+        'model',
+        'response_format',
+      ]);
     }
     expect(openai.requests).toHaveLength(2);
   });
@@ -870,6 +885,7 @@ describe('submitting a Speak recording', () => {
 
     await expectApiError(await speakUploadRequest(speakMultipart(card.id)), 'UNAVAILABLE');
     expect(openai.requests).toHaveLength(2);
+    expect(openai.requests[1].input.at(-1)?.content).toContain('heardIpa must be non-empty');
     expect(await progressOf(card.id, 'speak')).toEqual({ round: 2, dueAt });
     expect(await receiptCount(member.id)).toBe(0);
     const homophoneUsage = (await cardUsage(card.id)).filter(
@@ -879,6 +895,48 @@ describe('submitting a Speak recording', () => {
       ['failed', 'invalid_output'],
       ['failed', 'invalid_output'],
     ]);
+  });
+
+  it('triggers semantic repair when bestCandidate is not in acceptedForms and uses the repaired answer', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'phishing-resistant',
+      acceptedForms: ['phishing-resistant'],
+      progress: { speak: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+    openai.answerNextTranscription({
+      text: 'Fishing.',
+      languages: ['en'],
+      seconds: 1.2,
+    });
+    openai.answerNext(
+      {
+        output: {
+          heardIpa: '/ˈfɪʃɪŋ/',
+          bestCandidate: 'phishing',
+          candidateIpa: '/ˈfɪʃɪŋ/',
+          reason: 'Same pronunciation.',
+          match: true,
+        },
+      },
+      {
+        output: {
+          heardIpa: '/ˈfɪʃɪŋ/',
+          bestCandidate: 'phishing-resistant',
+          candidateIpa: '/ˈfɪʃɪŋ rɪˈzɪstənt/',
+          reason: 'Missing the second word resistant.',
+          match: false,
+        },
+      },
+    );
+
+    const result = await readSpeak(speakMultipart(card.id));
+
+    expect(result).toMatchObject({ result: 'incorrect', answer: 'phishing-resistant', round: 1 });
+    expect(openai.requests).toHaveLength(2);
+    expect(openai.requests[1].input.at(-1)?.content).toContain(
+      'bestCandidate must be one of the entries in acceptable',
+    );
   });
 });
 
