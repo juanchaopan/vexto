@@ -304,6 +304,37 @@ async function readFakeMicStats(page: Page): Promise<FakeMicStats> {
   });
 }
 
+/**
+ * Builds a minimal valid 16-bit mono PCM WAV buffer of silence for stubbed media URLs.
+ * Serving a decodable audio payload keeps the browser `<audio>` element from firing a network or
+ * decode `error` event while `HTMLMediaElement.prototype.play` is stubbed, so playback stays
+ * active until `finishLastAudioPlayback` explicitly dispatches `ended`.
+ */
+function silentWavBuffer(): Buffer {
+  const sampleRate = 44_100;
+  const channels = 1;
+  const bitsPerSample = 16;
+  const samples = 441;
+  const blockAlign = channels * (bitsPerSample / 8);
+  const byteRate = sampleRate * blockAlign;
+  const dataSize = samples * blockAlign;
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write('RIFF', 0, 'ascii');
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write('WAVE', 8, 'ascii');
+  buffer.write('fmt ', 12, 'ascii');
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(channels, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(byteRate, 28);
+  buffer.writeUInt16LE(blockAlign, 32);
+  buffer.writeUInt16LE(bitsPerSample, 34);
+  buffer.write('data', 36, 'ascii');
+  buffer.writeUInt32LE(dataSize, 40);
+  return buffer;
+}
+
 async function finishLastAudioPlayback(page: Page): Promise<void> {
   await page.evaluate(() => {
     const audio = (window as FakeMicWindow).__vextoLastAudio;
@@ -481,16 +512,25 @@ test('Speak keeps playback audioSession until post-playback warm-up or hold, sus
     { ...RESILIENT, progress: { speak: due, spell: complete, translate: complete } },
     CURRANT,
   ]);
+  const exampleAudioUrl = 'https://audio.test/example.mp3';
+  const silentAudio = silentWavBuffer();
   await page.route('**/api/media/playback', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
         data: {
-          url: 'https://audio.test/example.mp3',
+          url: exampleAudioUrl,
           expiresAt: new Date(Date.now() + 600_000).toISOString(),
         },
       }),
+    }),
+  );
+  await page.route(exampleAudioUrl, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'audio/wav',
+      body: silentAudio,
     }),
   );
   await installFakeBrowserMic(page, [
