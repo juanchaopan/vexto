@@ -2,7 +2,8 @@
 
 // The small panels of the interface (.docs/design/screens.md, 浮层和对话框): filters, sort, speed
 // and the like. A panel sits right below the button that opened it, its right edge lined up with
-// the button's and kept 12 pixels inside the screen; when there is no room below it goes above.
+// the button's and kept 12 pixels inside the screen; when there is no room below it goes above,
+// and stays clamped inside the viewport even when the button has scrolled out of view.
 // It is placed on the screen and follows the button when the page scrolls, so it stays next to a
 // button that scrolls with the page as well as one fixed to the screen, such as the player's.
 // Pressing outside the panel or Escape closes it, with no animation. The panel is drawn at the
@@ -36,8 +37,10 @@ function placeNextTo(anchor: DOMRect, width: number, height: number): Place {
   );
   const below = anchor.bottom + GAP;
   const above = anchor.top - GAP - height;
+  const maxTop = Math.max(SCREEN_MARGIN, window.innerHeight - height - SCREEN_MARGIN);
   const fitsBelow = below + height <= window.innerHeight - SCREEN_MARGIN;
-  const top = fitsBelow || above < SCREEN_MARGIN ? below : above;
+  const preferredTop = fitsBelow || above < SCREEN_MARGIN ? below : above;
+  const top = Math.max(SCREEN_MARGIN, Math.min(preferredTop, maxTop));
   return { left, top, width: fitted };
 }
 

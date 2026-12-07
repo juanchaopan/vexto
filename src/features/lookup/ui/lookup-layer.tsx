@@ -38,6 +38,7 @@ import {
   refreshExample,
   retryLookup,
   showExample,
+  useLookupStore,
   type Layer,
 } from './lookup-store.ts';
 import { openSelectionTool } from './selection-tool.tsx';
@@ -277,7 +278,7 @@ function useLookupLayerShortcuts(
   const result = layer.status === 'ready' ? layer.result : null;
   useDocumentKeyDown(
     (event) => {
-      if (result) {
+      if (result && useLookupStore.getState().layers.at(-1)?.key === layer.key) {
         handleLookupLayerKey(event, { layer, result, speech, canSave, onSave, onOpenSelection });
       }
     },

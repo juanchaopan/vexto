@@ -20,16 +20,22 @@ export function useDocumentKey(
   const enabled = options?.enabled ?? true;
   const capture = options?.capture ?? false;
   const handlerRef = useRef(handler);
+  const enabledRef = useRef(enabled);
 
   useLayoutEffect(() => {
     handlerRef.current = handler;
-  }, [handler]);
+    enabledRef.current = enabled;
+  }, [handler, enabled]);
 
   useEffect(() => {
     if (!enabled) {
       return;
     }
-    const listener = (event: KeyboardEvent) => handlerRef.current(event);
+    const listener = (event: KeyboardEvent) => {
+      if (enabledRef.current) {
+        handlerRef.current(event);
+      }
+    };
     document.addEventListener(type, listener, capture);
     return () => document.removeEventListener(type, listener, capture);
   }, [type, enabled, capture]);

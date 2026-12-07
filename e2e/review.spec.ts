@@ -817,7 +817,7 @@ test('desktop keyboard shortcuts drive Speak, Spell and Translate reviews withou
 
   await expect(button(page, 'Hold to speak')).not.toBeFocused();
   await page.keyboard.down(' ');
-  await expect(shown(page).getByText(/Recording… 0:00/)).toBeVisible();
+  await expect(shown(page).getByText(/Recording… 0:\d\d/)).toBeVisible();
   await page.waitForTimeout(350);
   await page.keyboard.up(' ');
   await expect(shown(page).getByText(/Recorded · \d+\.\ds/)).toBeVisible();

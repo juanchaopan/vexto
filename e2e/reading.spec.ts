@@ -407,7 +407,9 @@ test('desktop keyboard shortcuts control Articles filters, navigation, playback 
   await expect(cardTitle(page, newest.title)).toBeVisible();
 
   await page.keyboard.press('s');
+  await expect(page.getByRole('dialog', { name: 'Sort' })).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Sort' })).toBeHidden();
   await page.keyboard.press('p');
   await expect(page).toHaveURL(new RegExp(`/articles/${newest.id}$`));
   await expectPlaying(page);

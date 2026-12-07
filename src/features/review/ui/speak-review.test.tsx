@@ -2222,4 +2222,36 @@ describe('the Speak review', () => {
     expect(peekVocabularyReturn()).toEqual({ focus: '[data-review-mode="speak"]' });
     expect(router.replace).toHaveBeenCalledWith('/vocabulary');
   });
+
+  it('stops an active global Space recording cleanly on window blur and allows subsequent Space holds', async () => {
+    let stopCount = 0;
+    recorderGlobal.__vextoSpeakRecorder = {
+      start() {
+        return Promise.resolve({
+          stop: () => {
+            stopCount += 1;
+            return Promise.resolve({ ok: true, clip: makeClip(stopCount === 1 ? 1.4 : 2.1) });
+          },
+          cancel() {},
+        });
+      },
+    };
+    await openQuestion();
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    fireEvent.keyDown(document.body, { key: ' ' });
+    expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    expect(await screen.findByText('Recorded · 1.4s')).toBeVisible();
+    expect(stopCount).toBe(1);
+
+    fireEvent.keyDown(document.body, { key: ' ' });
+    expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+    fireEvent.keyUp(document.body, { key: ' ' });
+    expect(await screen.findByText('Recorded · 2.1s')).toBeVisible();
+    expect(stopCount).toBe(2);
+  });
 });

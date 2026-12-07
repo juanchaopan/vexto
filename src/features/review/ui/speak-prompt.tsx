@@ -604,6 +604,7 @@ function useHoldLifecycle(
   holdRef: { current: HoldState },
   locked: boolean,
   cancelHold: () => void,
+  endHold: (source: HoldSource) => void,
 ): void {
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -611,13 +612,20 @@ function useHoldLifecycle(
         cancelHold();
       }
     };
+    const onWindowBlur = () => {
+      if (holdRef.current.source === 'keyboard') {
+        endHold('keyboard');
+      }
+    };
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', cancelHold);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', cancelHold);
+      window.removeEventListener('blur', onWindowBlur);
     };
-  }, [cancelHold]);
+  }, [cancelHold, endHold, holdRef]);
 
   useEffect(() => {
     if (locked) {
@@ -715,7 +723,7 @@ function useHoldRecorder(locked: boolean, speech: Speech) {
     [cancelHold],
   );
 
-  useHoldLifecycle(holdRef, locked, cancelHold);
+  useHoldLifecycle(holdRef, locked, cancelHold, endHold);
 
   return {
     elapsedSeconds,

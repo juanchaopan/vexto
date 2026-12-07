@@ -649,4 +649,68 @@ describe('the Spell review', () => {
     expect(peekVocabularyReturn()).toEqual({ focus: '[data-review-mode="spell"]' });
     expect(router.replace).toHaveBeenCalledWith('/vocabulary');
   });
+
+  it('ignores Escape and Shift+Enter in Your answer during active IME composition', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const sent = await openQuestion((request) =>
+      request.path === '/api/media/playback'
+        ? json(200, {
+            data: { url: 'https://audio.test/spell-ime.mp3', expiresAt: '', durationMs: 1 },
+          })
+        : undefined,
+    );
+
+    const input = field();
+    input.focus();
+    expect(input).toHaveFocus();
+
+    const escapeDuringIme = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(escapeDuringIme);
+    expect(escapeDuringIme.defaultPrevented).toBe(false);
+    expect(input).toHaveFocus();
+
+    const shiftEnterDuringIme = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      shiftKey: true,
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(shiftEnterDuringIme);
+    expect(shiftEnterDuringIme.defaultPrevented).toBe(false);
+    expect(sent.filter((request) => request.path === '/api/media/playback')).toHaveLength(0);
+    expect(input).toHaveFocus();
+  });
+
+  it('does not steal focus on mount when an open dialog overlay is mounted', async () => {
+    const fineSpy = vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query) =>
+        ({
+          matches: query === '(pointer: fine)',
+          media: query,
+        }) as MediaQueryList,
+    );
+    const overlay = document.createElement('section');
+    overlay.setAttribute('role', 'dialog');
+    const overlayButton = document.createElement('button');
+    overlayButton.type = 'button';
+    overlayButton.textContent = 'Overlay control';
+    overlay.append(overlayButton);
+    document.body.append(overlay);
+    overlayButton.focus();
+    try {
+      await openQuestion();
+      expect(overlayButton).toHaveFocus();
+      expect(field()).not.toHaveFocus();
+    } finally {
+      overlay.remove();
+      fineSpy.mockRestore();
+    }
+  });
 });

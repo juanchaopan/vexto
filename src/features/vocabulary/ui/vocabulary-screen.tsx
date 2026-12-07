@@ -9,7 +9,7 @@
 // starts it over with no search, Word ascending and one batch, the tab and the round filters kept.
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { offersRetry } from '../../../lib/api/client.ts';
 import {
@@ -328,7 +328,7 @@ function useVocabularyActions(options: VocabularyActionOptions) {
   const queryClient = useQueryClient();
   const pendingSelectFocusRef = useRef<string | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!selecting) {
       pendingSelectFocusRef.current = null;
       return;

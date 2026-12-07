@@ -9,6 +9,7 @@ import {
   hasOpenModal,
   hasOpenModalOrPopover,
   hasOpenOverlay,
+  isComposingEvent,
   isInteractiveTarget,
   isPageShortcutIgnored,
   isPlainKey,
@@ -30,6 +31,19 @@ describe('hasModifier', () => {
     expect(hasModifier({ ctrlKey: true, metaKey: false, altKey: false })).toBe(true);
     expect(hasModifier({ ctrlKey: false, metaKey: true, altKey: false })).toBe(true);
     expect(hasModifier({ ctrlKey: false, metaKey: false, altKey: true })).toBe(true);
+  });
+});
+
+describe('isComposingEvent', () => {
+  it('returns true for isComposing, nativeEvent.isComposing, or keyCode 229 and false otherwise', () => {
+    expect(isComposingEvent({ isComposing: false })).toBe(false);
+    expect(
+      isComposingEvent({ isComposing: false, nativeEvent: { isComposing: false }, keyCode: 27 }),
+    ).toBe(false);
+    expect(isComposingEvent({ isComposing: true })).toBe(true);
+    expect(isComposingEvent({ isComposing: false, nativeEvent: { isComposing: true } })).toBe(true);
+    expect(isComposingEvent({ isComposing: false, keyCode: 229 })).toBe(true);
+    expect(isComposingEvent({ isComposing: false, nativeEvent: { keyCode: 229 } })).toBe(true);
   });
 });
 
@@ -398,6 +412,44 @@ describe('blurEditableOnEscape', () => {
       }),
     ).toBe(false);
     expect(popPrevent).not.toHaveBeenCalled();
+  });
+
+  it('ignores Escape during active IME composition', () => {
+    const { document } = dom('<input id="search" type="search" />');
+    const input = document.getElementById('search')!;
+    input.focus();
+    const blur = vi.spyOn(input, 'blur');
+    const preventDefault = vi.fn();
+
+    expect(
+      blurEditableOnEscape({
+        key: 'Escape',
+        defaultPrevented: false,
+        target: input,
+        preventDefault,
+        isComposing: true,
+      }),
+    ).toBe(false);
+    expect(
+      blurEditableOnEscape({
+        key: 'Escape',
+        defaultPrevented: false,
+        target: input,
+        preventDefault,
+        nativeEvent: { isComposing: true },
+      }),
+    ).toBe(false);
+    expect(
+      blurEditableOnEscape({
+        key: 'Escape',
+        defaultPrevented: false,
+        target: input,
+        preventDefault,
+        keyCode: 229,
+      }),
+    ).toBe(false);
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(blur).not.toHaveBeenCalled();
   });
 });
 

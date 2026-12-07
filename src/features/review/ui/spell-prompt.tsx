@@ -14,6 +14,7 @@ import {
   blurEditableOnEscape,
   hasModifier,
   hasOpenOverlay,
+  isComposingEvent,
   isPageShortcutIgnored,
   isPlainKey,
 } from '../../../lib/ui/keyboard.ts';
@@ -51,6 +52,7 @@ function AnswerField({ inputRef, onPlayExample }: AnswerFieldProps) {
   useEffect(() => {
     if (
       isLocked(sessionOf('spell').getState()) ||
+      hasOpenOverlay() ||
       !window.matchMedia?.('(pointer: fine)').matches
     ) {
       return;
@@ -74,7 +76,12 @@ function AnswerField({ inputRef, onPlayExample }: AnswerFieldProps) {
         enterKeyHint="send"
         onChange={(event) => writeAnswer('spell', event.target.value)}
         onKeyDown={(event) => {
-          if (event.defaultPrevented || hasModifier(event) || hasOpenOverlay()) {
+          if (
+            event.defaultPrevented ||
+            hasModifier(event) ||
+            hasOpenOverlay() ||
+            isComposingEvent(event)
+          ) {
             return;
           }
           if (event.shiftKey && event.key === 'Enter') {

@@ -169,7 +169,7 @@ export type WordCardProps = {
 };
 
 function isSelectEnter(event: KeyboardEvent<HTMLInputElement>): boolean {
-  return isPlainKey(event, 'Enter') && !hasOpenOverlay();
+  return !event.repeat && isPlainKey(event, 'Enter') && !hasOpenOverlay();
 }
 
 function SelectBox({

@@ -5,7 +5,7 @@
 // and batch delete with its confirmation, a changed selection and a failure; a swipe uncovering
 // Delete, and deleting one word that fails or was already gone; opening a card; and coming back to
 // the list or starting it over.
-import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
@@ -810,8 +810,12 @@ describe('keyboard and pointer interactions', () => {
     const box3 = screen.getByRole('checkbox', { name: 'Select word03' });
     expect(box3).toHaveFocus();
 
-    // Enter toggles the focused card checkbox.
+    // Enter toggles the focused card checkbox; auto-repeated Enter does not toggle it again.
     await userEvent.keyboard('{Enter}');
+    expect(box3).toBeChecked();
+    expect(screen.getByText('2 selected')).toBeVisible();
+
+    fireEvent.keyDown(box3, { key: 'Enter', repeat: true });
     expect(box3).toBeChecked();
     expect(screen.getByText('2 selected')).toBeVisible();
 

@@ -34,6 +34,21 @@ export function hasModifier(event: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | '
   return event.ctrlKey || event.metaKey || event.altKey;
 }
 
+export type ComposingKeyboardEvent = Partial<Pick<KeyboardEvent, 'isComposing'>> & {
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
+  keyCode?: number;
+};
+
+/** Whether a keyboard event belongs to an active IME composition session. */
+export function isComposingEvent(event: ComposingKeyboardEvent): boolean {
+  return Boolean(
+    event.isComposing ||
+    event.nativeEvent?.isComposing ||
+    event.keyCode === 229 ||
+    event.nativeEvent?.keyCode === 229,
+  );
+}
+
 /**
  * Whether an event target is a text-entry control (text-like input, textarea, select or
  * contentEditable). Non-text inputs such as range sliders, checkboxes, radios and buttons return
@@ -283,12 +298,18 @@ export function isQuestionMarkKey(
 
 /**
  * Blurs an active text-entry target when Escape is pressed outside any open modal dialog or
- * popover, returning true when the event was handled.
+ * popover (and outside active IME composition), returning true when the event was handled.
  */
 export function blurEditableOnEscape(
-  event: Pick<KeyboardEvent, 'key' | 'defaultPrevented' | 'target' | 'preventDefault'>,
+  event: Pick<KeyboardEvent, 'key' | 'defaultPrevented' | 'target' | 'preventDefault'> &
+    ComposingKeyboardEvent,
 ): boolean {
-  if (event.defaultPrevented || event.key !== 'Escape' || !isTextEditableTarget(event.target)) {
+  if (
+    event.defaultPrevented ||
+    event.key !== 'Escape' ||
+    isComposingEvent(event) ||
+    !isTextEditableTarget(event.target)
+  ) {
     return false;
   }
   const element = asElement(event.target);
