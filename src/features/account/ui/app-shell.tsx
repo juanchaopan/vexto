@@ -17,12 +17,14 @@ import {
   isPlainKey,
   isQuestionMarkKey,
   isTextEditableTarget,
+  type KeyChord,
 } from '../../../lib/ui/keyboard.ts';
 import {
   useReviewCounts,
   type ModeCounts,
   type ReviewCounts,
 } from '../../../lib/ui/review-counts.ts';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import { initialsOf } from '../domain/initials.ts';
 import { useLogOut } from './account-queries.ts';
 import { ShortcutsDialog } from './shortcuts-dialog.tsx';
@@ -109,13 +111,23 @@ function useGlobalShortcuts(
   setShortcutsOpen: (open: boolean) => void,
   refs: GlobalShortcutRefs,
 ) {
-  const { articlesLink, vocabularyLink, menuTrigger } = refs;
+  const chordRef = useRef<KeyChord | null>(null);
 
   useEffect(() => {
     const chord = createKeyChord('g', CHORD_TIMEOUT_MS);
-    const currentRefs: GlobalShortcutRefs = { articlesLink, vocabularyLink, menuTrigger };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat) {
+    chordRef.current = chord;
+    return () => {
+      chord.dispose();
+      chordRef.current = null;
+    };
+  }, []);
+
+  // Capture phase ensures g→a / g→v / g→m navigation chords take precedence over page-level
+  // single-key shortcuts (such as `a` in Reader or Vocabulary).
+  useDocumentKeyDown(
+    (event) => {
+      const chord = chordRef.current;
+      if (!chord || event.defaultPrevented || event.repeat) {
         return;
       }
       if (hasModifier(event) || isTextEditableTarget(event.target)) {
@@ -127,17 +139,10 @@ function useGlobalShortcuts(
         handleQuestionMark(event, shortcutsOpen, setShortcutsOpen);
         return;
       }
-      handleNavigationChord(event, chord, currentRefs);
-    };
-
-    // Capture phase ensures g→a / g→v / g→m navigation chords take precedence over page-level
-    // single-key shortcuts (such as `a` in Reader or Vocabulary).
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown, true);
-      chord.dispose();
-    };
-  }, [shortcutsOpen, setShortcutsOpen, articlesLink, vocabularyLink, menuTrigger]);
+      handleNavigationChord(event, chord, refs);
+    },
+    { capture: true },
+  );
 }
 
 export function AppShell({ children }: AppShellProps) {

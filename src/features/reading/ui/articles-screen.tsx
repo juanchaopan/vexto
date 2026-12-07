@@ -22,17 +22,17 @@ import {
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import {
-  hasModifier,
-  hasOpenOverlay,
+  isPageShortcutIgnored,
   isPlainKey,
-  isTextEditableTarget,
   moveFocusInList,
+  verticalStepDirection,
 } from '../../../lib/ui/keyboard.ts';
 import { FilterControl, SortControl } from '../../../lib/ui/list-controls.tsx';
 import { ListFooter } from '../../../lib/ui/list-footer.tsx';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
 import { SearchBox } from '../../../lib/ui/search-box.tsx';
 import { showToast } from '../../../lib/ui/toast.tsx';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import {
   ARTICLE_SEARCH_MAX_LENGTH,
   effectiveChoices,
@@ -96,25 +96,6 @@ type ArticlesShortcutRefs = {
   sortTrigger: RefObject<HTMLButtonElement | null>;
 };
 
-function isPageShortcutBlocked(event: KeyboardEvent): boolean {
-  return (
-    event.defaultPrevented ||
-    hasModifier(event) ||
-    isTextEditableTarget(event.target) ||
-    hasOpenOverlay()
-  );
-}
-
-function arrowDirection(event: KeyboardEvent): -1 | 1 | null {
-  if ((!event.shiftKey && event.key === 'ArrowDown') || isPlainKey(event, 'j')) {
-    return 1;
-  }
-  if ((!event.shiftKey && event.key === 'ArrowUp') || isPlainKey(event, 'k')) {
-    return -1;
-  }
-  return null;
-}
-
 function activeCard(root: HTMLElement): HTMLElement | null {
   const active = document.activeElement;
   if (!active || !root.contains(active)) {
@@ -173,39 +154,27 @@ function useArticlesShortcuts(
   hasItems: boolean,
   play: (startId: string | null) => void,
 ) {
-  const { main, searchInput, sourceTrigger, categoryTrigger, sortTrigger } = refs;
-  useEffect(() => {
-    const currentRefs: ArticlesShortcutRefs = {
-      main,
-      searchInput,
-      sourceTrigger,
-      categoryTrigger,
-      sortTrigger,
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isPageShortcutBlocked(event)) {
-        return;
-      }
-      const direction = arrowDirection(event);
-      if (direction !== null) {
-        if (main.current && moveArticleFocus(main.current, direction)) {
-          event.preventDefault();
-        }
-        return;
-      }
-      if (event.repeat) {
-        return;
-      }
-      if (isPlainKey(event, 'p')) {
-        event.preventDefault();
-        playFromShortcut(main.current, hasItems, play);
-      } else if (openControlByKey(event, currentRefs)) {
+  useDocumentKeyDown((event) => {
+    if (isPageShortcutIgnored(event, { allowRepeat: true })) {
+      return;
+    }
+    const direction = verticalStepDirection(event);
+    if (direction !== null) {
+      if (refs.main.current && moveArticleFocus(refs.main.current, direction)) {
         event.preventDefault();
       }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [main, searchInput, sourceTrigger, categoryTrigger, sortTrigger, hasItems, play]);
+      return;
+    }
+    if (event.repeat) {
+      return;
+    }
+    if (isPlainKey(event, 'p')) {
+      event.preventDefault();
+      playFromShortcut(refs.main.current, hasItems, play);
+    } else if (openControlByKey(event, refs)) {
+      event.preventDefault();
+    }
+  });
 }
 
 /** Back from the reader: the scroll position and focus of the moment the article was opened. */

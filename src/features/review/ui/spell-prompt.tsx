@@ -14,22 +14,20 @@ import {
   blurEditableOnEscape,
   hasModifier,
   hasOpenOverlay,
+  isPageShortcutIgnored,
   isPlainKey,
 } from '../../../lib/ui/keyboard.ts';
 import { useLookupBridge, type ExampleLookupContext } from '../../../lib/ui/lookup-bridge.ts';
 import { useSpeech } from '../../../lib/ui/speech-audio.ts';
 import { SpeechFailureRow } from '../../../lib/ui/speech-controls.tsx';
 import { showToast } from '../../../lib/ui/toast.tsx';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import { isShown, standInText, touchesGap, type ClozeSegment } from '../domain/cloze.ts';
 import { SPELL_ANSWER_MAX_LENGTH } from '../domain/spelling.ts';
 import { PlayExampleButton } from './play-example-button.tsx';
 import type { SpellQuestion } from './review-api.ts';
 import { isLocked, sessionOf, showExample, useSession, writeAnswer } from './review-session.ts';
-import {
-  handleExampleNavigationKey,
-  isReviewShortcutIgnored,
-  playExampleAudio,
-} from './review-shortcuts.ts';
+import { handleExampleNavigationKey, playExampleAudio } from './review-shortcuts.ts';
 import { SelectWordsButton } from './select-words-button.tsx';
 
 export const HIDDEN_WORD = 'Select words on one side of the blank.';
@@ -114,7 +112,7 @@ function focusEditableSpellInput(input: HTMLInputElement | null): boolean {
 }
 
 function handleSpellKey(event: KeyboardEvent, ctx: SpellShortcutContext): void {
-  if (isReviewShortcutIgnored(event)) {
+  if (isPageShortcutIgnored(event)) {
     return;
   }
   if (
@@ -138,37 +136,7 @@ function handleSpellKey(event: KeyboardEvent, ctx: SpellShortcutContext): void {
 }
 
 function useSpellShortcuts(ctx: SpellShortcutContext): void {
-  const {
-    shownIndex,
-    examplesCount,
-    hasShownExample,
-    canOpenSelection,
-    onPlayExample,
-    onOpenSelection,
-    inputRef,
-  } = ctx;
-  useEffect(() => {
-    const current: SpellShortcutContext = {
-      shownIndex,
-      examplesCount,
-      hasShownExample,
-      canOpenSelection,
-      onPlayExample,
-      onOpenSelection,
-      inputRef,
-    };
-    const onKeyDown = (event: KeyboardEvent) => handleSpellKey(event, current);
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [
-    canOpenSelection,
-    examplesCount,
-    hasShownExample,
-    inputRef,
-    onOpenSelection,
-    onPlayExample,
-    shownIndex,
-  ]);
+  useDocumentKeyDown((event) => handleSpellKey(event, ctx));
 }
 
 export function SpellPrompt({ question }: { question: SpellQuestion }) {

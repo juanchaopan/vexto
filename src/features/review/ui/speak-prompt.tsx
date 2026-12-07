@@ -26,15 +26,15 @@ import {
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import {
-  hasModifier,
   hasOpenOverlay,
   isInteractiveTarget,
+  isPageShortcutIgnored,
   isPlainKey,
-  isTextEditableTarget,
 } from '../../../lib/ui/keyboard.ts';
 import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
 import { useSpeech, type Speech } from '../../../lib/ui/speech-audio.ts';
 import { SpeechFailureRow } from '../../../lib/ui/speech-controls.tsx';
+import { useDocumentKey, useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import { PlayExampleButton } from './play-example-button.tsx';
 import type { SpeakQuestion } from './review-api.ts';
 import {
@@ -865,14 +865,7 @@ function SpeakHoldButton({
   const visual = holdButtonVisual(phase, hold.elapsedSeconds, hasRecorded);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (
-      !disabled &&
-      !event.defaultPrevented &&
-      !hasModifier(event) &&
-      !event.shiftKey &&
-      !hasOpenOverlay() &&
-      event.key === 'Enter'
-    ) {
+    if (!disabled && isPlainKey(event, 'Enter') && !hasOpenOverlay()) {
       event.preventDefault();
       if (!event.repeat) {
         hold.beginKeyboardHold('Enter');
@@ -990,48 +983,21 @@ function handleSpeakActionKey(event: KeyboardEvent, ctx: SpeakShortcutContext): 
   handleSpeakPlaybackKey(event, ctx, busy);
 }
 
-function useSpeakShortcuts({
-  question,
-  shownIndex,
-  speech,
-  hold,
-  holdButtonRef,
-  togglePlayback,
-}: SpeakShortcutContext): void {
-  useEffect(() => {
-    const current: SpeakShortcutContext = {
-      question,
-      shownIndex,
-      speech,
-      hold,
-      holdButtonRef,
-      togglePlayback,
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        hasModifier(event) ||
-        hasOpenOverlay() ||
-        isTextEditableTarget(event.target)
-      ) {
-        return;
-      }
-      if (!handleSpeakSpaceDown(event, holdButtonRef, hold)) {
-        handleSpeakActionKey(event, current);
-      }
-    };
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (event.key === ' ' && hold.endKeyboardHold(' ')) {
-        event.preventDefault();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('keyup', onKeyUp);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('keyup', onKeyUp);
-    };
-  }, [hold, holdButtonRef, question, shownIndex, speech, togglePlayback]);
+function useSpeakShortcuts(ctx: SpeakShortcutContext): void {
+  useDocumentKeyDown((event) => {
+    if (isPageShortcutIgnored(event, { allowRepeat: true })) {
+      return;
+    }
+    if (!handleSpeakSpaceDown(event, ctx.holdButtonRef, ctx.hold)) {
+      handleSpeakActionKey(event, ctx);
+    }
+  });
+
+  useDocumentKey('keyup', (event) => {
+    if (event.key === ' ' && ctx.hold.endKeyboardHold(' ')) {
+      event.preventDefault();
+    }
+  });
 }
 
 function useSpeakPromptMicrophone() {

@@ -14,17 +14,16 @@
 // - `b` returns to Articles while preserving list state and scroll position.
 // All shortcuts pause while any overlay is open, a modifier key is held, or focus sits in a
 // text-editable control.
-import { useEffect, type RefObject } from 'react';
+import type { RefObject } from 'react';
 import { currentGrammar } from '../../../lib/ui/grammar-bridge.ts';
 import {
-  hasModifier,
-  hasOpenOverlay,
   isInteractiveTarget,
+  isPageShortcutIgnored,
   isPlainKey,
   isRangeInput,
-  isTextEditableTarget,
 } from '../../../lib/ui/keyboard.ts';
 import { currentLookup } from '../../../lib/ui/lookup-bridge.ts';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import type { ReaderArticle } from './article-api.ts';
 import { advance, stepSentence, stepSpeed, toggle } from './player.ts';
 import { usePlayerStore } from './player-store.ts';
@@ -133,15 +132,6 @@ function handleSpace(event: KeyboardEvent): void {
   }
 }
 
-function shouldIgnoreReaderKey(event: KeyboardEvent): boolean {
-  return (
-    event.defaultPrevented ||
-    hasModifier(event) ||
-    hasOpenOverlay() ||
-    isTextEditableTarget(event.target)
-  );
-}
-
 function handlePlaybackAndSpeedKey(
   event: KeyboardEvent,
   article: ReaderArticle,
@@ -201,7 +191,7 @@ function handleArticleKey(event: KeyboardEvent, options: ReaderShortcutOptions):
 }
 
 function handleReaderKeyDown(event: KeyboardEvent, options: ReaderShortcutOptions): void {
-  if (shouldIgnoreReaderKey(event)) {
+  if (isPageShortcutIgnored(event, { allowRepeat: true })) {
     return;
   }
   if (isPlainKey(event, 'b') && !event.repeat) {
@@ -216,19 +206,5 @@ function handleReaderKeyDown(event: KeyboardEvent, options: ReaderShortcutOption
 
 /** Registers reader keyboard shortcuts on document for as long as the reader screen is mounted. */
 export function useReaderShortcuts(options: ReaderShortcutOptions): void {
-  const { article, articleRef, selectWordsRef, speedTriggerRef, onBack } = options;
-  useEffect(() => {
-    const current: ReaderShortcutOptions = {
-      article,
-      articleRef,
-      selectWordsRef,
-      speedTriggerRef,
-      onBack,
-    };
-    const onKeyDown = (event: KeyboardEvent) => handleReaderKeyDown(event, current);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [article, articleRef, selectWordsRef, speedTriggerRef, onBack]);
+  useDocumentKeyDown((event) => handleReaderKeyDown(event, options));
 }

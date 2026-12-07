@@ -12,7 +12,6 @@
 //   - changed elsewhere: `This word changed on another device.` in yellow.
 // Enter on the keyboard submits while answering, advances on Next, or retries when offline,
 // unless focus is on an independent control or an overlay is open.
-import { useEffect } from 'react';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import {
@@ -22,6 +21,7 @@ import {
   isTextEditableTarget,
 } from '../../../lib/ui/keyboard.ts';
 import { CHANGED_ELSEWHERE } from '../../../lib/ui/messages.ts';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import {
   RETRY_WAIT_MINUTES,
   waitToReach,
@@ -204,18 +204,14 @@ function handleAnswerEnter(event: KeyboardEvent, mode: ReviewableMode, answering
 }
 
 function useReviewEnterShortcut(mode: ReviewableMode, answering: Answering): void {
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (shouldIgnoreEnter(event)) {
-        return;
-      }
-      if (!handleOutcomeEnter(event, mode, answering)) {
-        handleAnswerEnter(event, mode, answering);
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [answering, mode]);
+  useDocumentKeyDown((event) => {
+    if (shouldIgnoreEnter(event)) {
+      return;
+    }
+    if (!handleOutcomeEnter(event, mode, answering)) {
+      handleAnswerEnter(event, mode, answering);
+    }
+  });
 }
 
 export function ReviewQuestion({ mode, question }: { mode: ReviewableMode; question: Question }) {

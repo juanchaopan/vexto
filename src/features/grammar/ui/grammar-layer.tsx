@@ -11,7 +11,7 @@
 // lookup popover above this card without adding a `Select words` button. While this card is the
 // topmost floating layer with no popover or modal above it, `r` refreshes the analysis (when
 // ready) and `w` opens the Select words helper anchored to the card header for nested lookup.
-import { useEffect, useRef, type MouseEvent, type ReactNode, type RefObject } from 'react';
+import { useRef, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import { Button } from '../../../lib/ui/button.tsx';
 import { FloatingCard } from '../../../lib/ui/floating-card.tsx';
 import { getLookupCount, isFloatingDismissHandled } from '../../../lib/ui/floating-stack.ts';
@@ -26,6 +26,7 @@ import { useLookupBridge, type LookupBridge } from '../../../lib/ui/lookup-bridg
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
 import { renderTappableWords } from '../../../lib/ui/tappable-words.tsx';
 import { offsetIn, useTextSelectionRelease } from '../../../lib/ui/text-selection.ts';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import type { GrammarRange, GrammarTreeNode } from '../domain/grammar.ts';
 import type { SentenceGrammarResult } from './grammar-api.ts';
 import {
@@ -298,11 +299,8 @@ function useGrammarShortcuts(
 ): void {
   const canRefresh = card.status === 'ready' && !card.refreshing;
 
-  useEffect(() => {
-    if (!active) {
-      return;
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
+  useDocumentKeyDown(
+    (event) => {
       if (shouldIgnoreGrammarKey(event)) {
         return;
       }
@@ -322,12 +320,9 @@ function useGrammarShortcuts(
           },
         });
       }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [active, canRefresh, card, lookupBridge, selectionAnchorRef, sectionRef]);
+    },
+    { enabled: active },
+  );
 }
 
 export function GrammarLayer({ card, depth, sectionRef }: GrammarLayerProps) {

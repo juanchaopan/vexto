@@ -17,15 +17,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { leavesPage } from '../../../lib/api/access-handling.ts';
 import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
 import { Button } from '../../../lib/ui/button.tsx';
-import { ExampleCarousel } from '../../../lib/ui/example-carousel.tsx';
+import { ExampleCarousel, handleExampleStepKey } from '../../../lib/ui/example-carousel.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
-import {
-  hasModifier,
-  hasOpenOverlay,
-  isPlainKey,
-  isRangeInput,
-  isTextEditableTarget,
-} from '../../../lib/ui/keyboard.ts';
+import { isPageShortcutIgnored, isPlainKey } from '../../../lib/ui/keyboard.ts';
 import { useLookupBridge, type LookupBridge } from '../../../lib/ui/lookup-bridge.ts';
 import { CHANGED_ELSEWHERE, NEW_EXAMPLE_FAILED } from '../../../lib/ui/messages.ts';
 import { useCloseTo } from '../../../lib/ui/navigation-history.tsx';
@@ -33,6 +27,7 @@ import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
 import { useSpeech, type Speech } from '../../../lib/ui/speech-audio.ts';
 import { SpeechButton, SpeechFailureRow } from '../../../lib/ui/speech-controls.tsx';
 import { showToast } from '../../../lib/ui/toast.tsx';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import { returnToVocabulary } from '../../../lib/ui/vocabulary-return.ts';
 import { cardTitleSelector, VOCABULARY_PATH } from './paths.ts';
 import { ProgressGroups } from './progress-groups.tsx';
@@ -121,30 +116,6 @@ type CardShortcutContext = {
   bridge: LookupBridge | null;
 };
 
-function shouldIgnoreCardKey(event: KeyboardEvent): boolean {
-  return (
-    event.defaultPrevented ||
-    event.repeat ||
-    hasModifier(event) ||
-    hasOpenOverlay() ||
-    isTextEditableTarget(event.target)
-  );
-}
-
-function stepCardExample(event: KeyboardEvent, ctx: CardShortcutContext): boolean {
-  const delta = isPlainKey(event, 'ArrowLeft') ? -1 : isPlainKey(event, 'ArrowRight') ? 1 : null;
-  if (delta === null || isRangeInput(event.target) || ctx.card.examples.length <= 1) {
-    return false;
-  }
-  event.preventDefault();
-  const next = ctx.shownIndex + delta;
-  if (next >= 0 && next < ctx.card.examples.length) {
-    ctx.setIndex(next);
-    showToast(`Example ${next + 1} of ${ctx.card.examples.length}`);
-  }
-  return true;
-}
-
 function playCardAudio(
   event: KeyboardEvent,
   ctx: CardShortcutContext,
@@ -172,11 +143,18 @@ function playCardAudio(
 }
 
 function handleCardContentKey(event: KeyboardEvent, ctx: CardShortcutContext): void {
-  if (shouldIgnoreCardKey(event)) {
+  if (isPageShortcutIgnored(event)) {
     return;
   }
   const example = ctx.card.examples[ctx.shownIndex];
-  if (playCardAudio(event, ctx, example) || stepCardExample(event, ctx)) {
+  if (
+    playCardAudio(event, ctx, example) ||
+    handleExampleStepKey(event, {
+      index: ctx.shownIndex,
+      count: ctx.card.examples.length,
+      onStep: ctx.setIndex,
+    })
+  ) {
     return;
   }
   if (isPlainKey(event, 'r') && example) {
@@ -189,23 +167,7 @@ function handleCardContentKey(event: KeyboardEvent, ctx: CardShortcutContext): v
 }
 
 function useCardContentShortcuts(ctx: CardShortcutContext): void {
-  const { card, shownIndex, setIndex, speech, refresh, openSelection, bridge } = ctx;
-  useEffect(() => {
-    const current: CardShortcutContext = {
-      card,
-      shownIndex,
-      setIndex,
-      speech,
-      refresh,
-      openSelection,
-      bridge,
-    };
-    const onKeyDown = (event: KeyboardEvent) => handleCardContentKey(event, current);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [card, shownIndex, setIndex, speech, refresh, openSelection, bridge]);
+  useDocumentKeyDown((event) => handleCardContentKey(event, ctx));
 }
 
 function CardContent({ card, onDeleted }: { card: CardDetail; onDeleted: () => void }) {
@@ -320,18 +282,12 @@ export function CardDetailScreen({ cardId }: { cardId: string }) {
     close();
   }, [cardId, close]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!shouldIgnoreCardKey(event) && isPlainKey(event, 'b')) {
-        event.preventDefault();
-        returnToList();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [returnToList]);
+  useDocumentKeyDown((event) => {
+    if (!isPageShortcutIgnored(event) && isPlainKey(event, 'b')) {
+      event.preventDefault();
+      returnToList();
+    }
+  });
 
   useEffect(() => {
     if (missing) {

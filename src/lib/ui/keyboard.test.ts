@@ -10,12 +10,14 @@ import {
   hasOpenModalOrPopover,
   hasOpenOverlay,
   isInteractiveTarget,
+  isPageShortcutIgnored,
   isPlainKey,
   isQuestionMarkKey,
   isRangeInput,
   isTextEditableTarget,
   moveFocusInList,
   trapTabKey,
+  verticalStepDirection,
 } from './keyboard.ts';
 
 function dom(html: string) {
@@ -244,6 +246,64 @@ describe('isPlainKey', () => {
     expect(isPlainKey({ ...baseEvent, metaKey: true }, 'p')).toBe(false);
     expect(isPlainKey({ ...baseEvent, altKey: true }, 'p')).toBe(false);
     expect(isPlainKey({ ...baseEvent, key: 'e' }, 'p')).toBe(false);
+  });
+});
+
+describe('isPageShortcutIgnored', () => {
+  it('blocks prevented, modified, repeated, overlay-covered, and text-editable events', () => {
+    const { document } = dom('<input id="field" type="text" /><button id="btn">Go</button>');
+    const field = document.getElementById('field')!;
+    const button = document.getElementById('btn')!;
+    const base = {
+      defaultPrevented: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      target: button,
+    };
+
+    expect(isPageShortcutIgnored(base, { root: document })).toBe(false);
+    expect(isPageShortcutIgnored({ ...base, defaultPrevented: true }, { root: document })).toBe(
+      true,
+    );
+    expect(isPageShortcutIgnored({ ...base, ctrlKey: true }, { root: document })).toBe(true);
+    expect(isPageShortcutIgnored({ ...base, metaKey: true }, { root: document })).toBe(true);
+    expect(isPageShortcutIgnored({ ...base, altKey: true }, { root: document })).toBe(true);
+    expect(isPageShortcutIgnored({ ...base, repeat: true }, { root: document })).toBe(true);
+    expect(
+      isPageShortcutIgnored({ ...base, repeat: true }, { allowRepeat: true, root: document }),
+    ).toBe(false);
+    expect(isPageShortcutIgnored({ ...base, target: field }, { root: document })).toBe(true);
+
+    const overlayDom = dom('<section data-lookup-layer="true"></section>').document;
+    expect(isPageShortcutIgnored(base, { root: overlayDom })).toBe(true);
+  });
+});
+
+describe('verticalStepDirection', () => {
+  const baseEvent = {
+    defaultPrevented: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    key: 'ArrowDown',
+  };
+
+  it('maps plain ArrowDown/j to 1, ArrowUp/k to -1, and ignores shifted or modified keys', () => {
+    expect(verticalStepDirection(baseEvent)).toBe(1);
+    expect(verticalStepDirection({ ...baseEvent, key: 'j' })).toBe(1);
+    expect(verticalStepDirection({ ...baseEvent, key: 'J' })).toBe(1);
+    expect(verticalStepDirection({ ...baseEvent, key: 'ArrowUp' })).toBe(-1);
+    expect(verticalStepDirection({ ...baseEvent, key: 'k' })).toBe(-1);
+    expect(verticalStepDirection({ ...baseEvent, key: 'K' })).toBe(-1);
+
+    expect(verticalStepDirection({ ...baseEvent, shiftKey: true })).toBeNull();
+    expect(verticalStepDirection({ ...baseEvent, key: 'j', shiftKey: true })).toBeNull();
+    expect(verticalStepDirection({ ...baseEvent, ctrlKey: true })).toBeNull();
+    expect(verticalStepDirection({ ...baseEvent, defaultPrevented: true })).toBeNull();
+    expect(verticalStepDirection({ ...baseEvent, key: 'ArrowLeft' })).toBeNull();
   });
 });
 

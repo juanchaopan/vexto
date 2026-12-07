@@ -21,15 +21,15 @@ import {
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import {
-  hasModifier,
-  hasOpenOverlay,
+  isPageShortcutIgnored,
   isPlainKey,
-  isTextEditableTarget,
   moveFocusInList,
+  verticalStepDirection,
 } from '../../../lib/ui/keyboard.ts';
 import { ListFooter } from '../../../lib/ui/list-footer.tsx';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
 import { showToast } from '../../../lib/ui/toast.tsx';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import { changedSelection } from '../domain/save-decision.ts';
 import {
   isNarrowed,
@@ -85,25 +85,6 @@ function focusAndReveal(element: HTMLElement): void {
   if (typeof element.scrollIntoView === 'function') {
     element.scrollIntoView({ block: 'nearest' });
   }
-}
-
-function isVocabularyShortcutBlocked(event: KeyboardEvent): boolean {
-  return (
-    event.defaultPrevented ||
-    hasModifier(event) ||
-    isTextEditableTarget(event.target) ||
-    hasOpenOverlay()
-  );
-}
-
-function cardNavigationStep(event: KeyboardEvent): -1 | 1 | null {
-  if ((!event.shiftKey && event.key === 'ArrowDown') || isPlainKey(event, 'j')) {
-    return 1;
-  }
-  if ((!event.shiftKey && event.key === 'ArrowUp') || isPlainKey(event, 'k')) {
-    return -1;
-  }
-  return null;
 }
 
 function activeWordCard(root: HTMLElement): HTMLElement | null {
@@ -224,42 +205,29 @@ function useVocabularyShortcuts(
   refs: VocabularyShortcutRefs,
   actions: VocabularyShortcutActions,
 ): void {
-  const latestRef = useRef({ refs, actions });
-  useEffect(() => {
-    latestRef.current = { refs, actions };
-  });
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isVocabularyShortcutBlocked(event)) {
-        return;
-      }
-      const { refs: currentRefs, actions: currentActions } = latestRef.current;
-      const step = cardNavigationStep(event);
-      if (step !== null) {
-        if (
-          currentRefs.main.current &&
-          moveWordCardFocus(currentRefs.main.current, currentActions.selecting, step)
-        ) {
-          event.preventDefault();
-        }
-        return;
-      }
-      if (event.repeat) {
-        return;
-      }
-      const handled =
-        handleSelectModeAction(event, currentActions) ||
-        handleToggleSelectKey(event, currentRefs.main.current, currentActions) ||
-        handleTabShortcut(event, currentRefs.main.current, currentActions) ||
-        handleControlShortcut(event, currentRefs, currentActions.selecting);
-      if (handled) {
+  useDocumentKeyDown((event) => {
+    if (isPageShortcutIgnored(event, { allowRepeat: true })) {
+      return;
+    }
+    const step = verticalStepDirection(event);
+    if (step !== null) {
+      if (refs.main.current && moveWordCardFocus(refs.main.current, actions.selecting, step)) {
         event.preventDefault();
       }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, []);
+      return;
+    }
+    if (event.repeat) {
+      return;
+    }
+    const handled =
+      handleSelectModeAction(event, actions) ||
+      handleToggleSelectKey(event, refs.main.current, actions) ||
+      handleTabShortcut(event, refs.main.current, actions) ||
+      handleControlShortcut(event, refs, actions.selecting);
+    if (handled) {
+      event.preventDefault();
+    }
+  });
 }
 
 type CardListProps = {

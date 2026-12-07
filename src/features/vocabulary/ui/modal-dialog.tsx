@@ -6,10 +6,11 @@
 // `:focus-visible` ring, cycles within the dialog on Tab/Shift+Tab, and returns to the triggering
 // element when the dialog closes while that element is still in the page. Escape is Cancel and is
 // kept from also closing an explanation underneath. No animation.
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import { trapTabKey } from '../../../lib/ui/keyboard.ts';
+import { useModalDialog } from '../../../lib/ui/use-modal-dialog.ts';
 
 export type ModalDialogProps = {
   title: string;
@@ -19,36 +20,11 @@ export type ModalDialogProps = {
   action: ReactNode;
 };
 
-function restoreFocus(previous: HTMLElement | null, wasInside: boolean): void {
-  if (!previous || previous === document.body || !previous.isConnected) {
-    return;
-  }
-  const active = document.activeElement;
-  if (wasInside || active === null || active === document.body) {
-    previous.focus();
-  }
-}
-
 export function ModalDialog({ title, onCancel, children, action }: ModalDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    const element = dialog.current;
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (element && !element.open) {
-      element.showModal();
-      cancel.current?.focus();
-    }
-    return () => {
-      const wasInside =
-        element !== null &&
-        document.activeElement !== null &&
-        element.contains(document.activeElement);
-      element?.close();
-      restoreFocus(previous, wasInside);
-    };
-  }, []);
+  useModalDialog(dialog, cancel);
 
   return (
     <dialog

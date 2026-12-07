@@ -224,6 +224,53 @@ export function isPlainKey(
   );
 }
 
+export type PageShortcutGuardOptions = {
+  /** Whether auto-repeated keydown events are allowed through. Defaults to false. */
+  allowRepeat?: boolean;
+  /** Document or subtree to check for open overlays. Defaults to `document`. */
+  root?: ParentNode;
+};
+
+/**
+ * Whether a keyboard event should bypass page-level shortcuts: already handled, carrying
+ * Ctrl/Meta/Alt, auto-repeated (unless `allowRepeat` is true), while an overlay is open, or
+ * targeting a text-entry control.
+ */
+export function isPageShortcutIgnored(
+  event: Pick<
+    KeyboardEvent,
+    'defaultPrevented' | 'ctrlKey' | 'metaKey' | 'altKey' | 'repeat' | 'target'
+  >,
+  options?: PageShortcutGuardOptions,
+): boolean {
+  return (
+    event.defaultPrevented ||
+    hasModifier(event) ||
+    (!options?.allowRepeat && event.repeat) ||
+    hasOpenOverlay(options?.root) ||
+    isTextEditableTarget(event.target)
+  );
+}
+
+/**
+ * Vertical list-navigation direction for unmodified ArrowDown/`j` (`1`) and ArrowUp/`k` (`-1`),
+ * or `null` for any other key.
+ */
+export function verticalStepDirection(
+  event: Pick<
+    KeyboardEvent,
+    'defaultPrevented' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'key'
+  >,
+): -1 | 1 | null {
+  if (isPlainKey(event, 'ArrowDown') || isPlainKey(event, 'j')) {
+    return 1;
+  }
+  if (isPlainKey(event, 'ArrowUp') || isPlainKey(event, 'k')) {
+    return -1;
+  }
+  return null;
+}
+
 /**
  * Whether a keyboard event is an unhandled `?` press without Ctrl, Meta or Alt. Shift is allowed
  * because `?` requires Shift on standard US layouts.

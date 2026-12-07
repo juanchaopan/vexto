@@ -17,10 +17,11 @@ import { formatTimeUntil } from '../../../lib/format/time-text.ts';
 import { pauseAllAudio } from '../../../lib/ui/audio-focus.ts';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
-import { hasModifier, hasOpenOverlay, isTextEditableTarget } from '../../../lib/ui/keyboard.ts';
+import { isPageShortcutIgnored } from '../../../lib/ui/keyboard.ts';
 import { useCloseTo } from '../../../lib/ui/navigation-history.tsx';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
 import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import { returnToVocabulary } from '../../../lib/ui/vocabulary-return.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import { nextQuestionKey, requestNextQuestion } from './review-api.ts';
@@ -101,15 +102,7 @@ function useSpeakMicrophoneSession(mode: ReviewableMode): void {
 }
 
 function isShiftEscapeExit(event: KeyboardEvent): boolean {
-  return (
-    !event.defaultPrevented &&
-    !event.repeat &&
-    !hasModifier(event) &&
-    event.shiftKey &&
-    event.key === 'Escape' &&
-    !hasOpenOverlay() &&
-    !isTextEditableTarget(event.target)
-  );
+  return !isPageShortcutIgnored(event) && event.shiftKey && event.key === 'Escape';
 }
 
 export function ReviewScreen({ mode }: { mode: ReviewableMode }) {
@@ -122,16 +115,12 @@ export function ReviewScreen({ mode }: { mode: ReviewableMode }) {
     close();
   }, [close, mode]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isShiftEscapeExit(event)) {
-        event.preventDefault();
-        returnToList();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [returnToList]);
+  useDocumentKeyDown((event) => {
+    if (isShiftEscapeExit(event)) {
+      event.preventDefault();
+      returnToList();
+    }
+  });
 
   useLayoutEffect(() => {
     pauseAllAudio();

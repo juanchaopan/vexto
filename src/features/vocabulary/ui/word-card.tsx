@@ -22,7 +22,7 @@ import {
   type PointerEvent,
 } from 'react';
 import { Icon } from '../../../lib/ui/icon.tsx';
-import { hasModifier, hasOpenOverlay } from '../../../lib/ui/keyboard.ts';
+import { hasModifier, hasOpenOverlay, isPlainKey } from '../../../lib/ui/keyboard.ts';
 import { ProgressGroups } from './progress-groups.tsx';
 import type { CardListItem } from './vocabulary-api.ts';
 
@@ -169,13 +169,7 @@ export type WordCardProps = {
 };
 
 function isSelectEnter(event: KeyboardEvent<HTMLInputElement>): boolean {
-  return (
-    event.key === 'Enter' &&
-    !event.defaultPrevented &&
-    !hasModifier(event) &&
-    !event.shiftKey &&
-    !hasOpenOverlay()
-  );
+  return isPlainKey(event, 'Enter') && !hasOpenOverlay();
 }
 
 function SelectBox({

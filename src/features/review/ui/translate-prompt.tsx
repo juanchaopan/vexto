@@ -6,17 +6,12 @@
 // a Chinese meaning with its part of speech below. A chosen option shows pressed. Once the answer
 // is sent the options are read-only; after a wrong answer the chosen option turns red with a
 // cross. Every word of the examples can be looked up in the card's example.
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useRef } from 'react';
 import { ExampleCarousel } from '../../../lib/ui/example-carousel.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
-import {
-  blurOnPointerClick,
-  hasModifier,
-  hasOpenOverlay,
-  isPlainKey,
-  isTextEditableTarget,
-} from '../../../lib/ui/keyboard.ts';
+import { blurOnPointerClick, isPageShortcutIgnored, isPlainKey } from '../../../lib/ui/keyboard.ts';
 import { useLookupBridge } from '../../../lib/ui/lookup-bridge.ts';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import type { TranslateOption, TranslateQuestion } from './review-api.ts';
 import {
   chooseOption,
@@ -26,7 +21,7 @@ import {
   useSession,
   type ReviewSession,
 } from './review-session.ts';
-import { handleExampleNavigationKey, isReviewShortcutIgnored } from './review-shortcuts.ts';
+import { handleExampleNavigationKey } from './review-shortcuts.ts';
 import { SelectWordsButton } from './select-words-button.tsx';
 
 /** The option a wrong answer chose, or null. */
@@ -50,13 +45,7 @@ const wrongClass =
 const OPTION_KEYS = new Set(['1', '2', '3', '4']);
 
 function optionIndexForKey(event: KeyboardEvent): number | null {
-  if (
-    event.defaultPrevented ||
-    hasModifier(event) ||
-    !OPTION_KEYS.has(event.key) ||
-    hasOpenOverlay() ||
-    isTextEditableTarget(event.target)
-  ) {
+  if (isPageShortcutIgnored(event, { allowRepeat: true }) || !OPTION_KEYS.has(event.key)) {
     return null;
   }
   return Number(event.key) - 1;
@@ -68,11 +57,8 @@ function Options({ options }: { options: TranslateOption[] }) {
   const wrong = useSession('translate', wrongChoice);
   const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  useEffect(() => {
-    if (locked) {
-      return;
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
+  useDocumentKeyDown(
+    (event) => {
       if (isLocked(sessionOf('translate').getState())) {
         return;
       }
@@ -86,10 +72,9 @@ function Options({ options }: { options: TranslateOption[] }) {
         chooseOption('translate', option.id);
         buttonRefs.current[index]?.focus({ preventScroll: true });
       }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [locked, options]);
+    },
+    { enabled: !locked },
+  );
 
   return (
     <div role="group" aria-label="Options" className="mt-2.5 grid gap-1.5">
@@ -153,28 +138,24 @@ export function TranslatePrompt({ question }: { question: TranslateQuestion }) {
     [bridge, lookupOf, shownExample],
   );
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isReviewShortcutIgnored(event)) {
-        return;
-      }
-      if (
-        handleExampleNavigationKey(event, {
-          mode: 'translate',
-          index: shownIndex,
-          count: question.examples.length,
-        })
-      ) {
-        return;
-      }
-      if (isPlainKey(event, 'w') && bridge && shownExample && selectWordsRef.current) {
-        event.preventDefault();
-        openSelection(selectWordsRef.current);
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [bridge, openSelection, question.examples.length, shownExample, shownIndex]);
+  useDocumentKeyDown((event) => {
+    if (isPageShortcutIgnored(event)) {
+      return;
+    }
+    if (
+      handleExampleNavigationKey(event, {
+        mode: 'translate',
+        index: shownIndex,
+        count: question.examples.length,
+      })
+    ) {
+      return;
+    }
+    if (isPlainKey(event, 'w') && bridge && shownExample && selectWordsRef.current) {
+      event.preventDefault();
+      openSelection(selectWordsRef.current);
+    }
+  });
 
   return (
     <>

@@ -4,10 +4,11 @@
 // `showModal()` over the translucent backdrop, focuses the close button, traps Tab/Shift+Tab,
 // scrolls its grouped list inside the dialog body, and restores focus to the triggering element
 // when closed by X, Escape, ?, or clicking the backdrop.
-import { useEffect, useId, useRef } from 'react';
+import { useId, useRef } from 'react';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import { isQuestionMarkKey, trapTabKey } from '../../../lib/ui/keyboard.ts';
+import { useModalDialog } from '../../../lib/ui/use-modal-dialog.ts';
 
 export type ShortcutsDialogProps = {
   open: boolean;
@@ -101,16 +102,6 @@ const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
 const kbdClass =
   'inline-flex h-[22px] min-w-[22px] items-center justify-center rounded border border-b-2 border-line bg-page px-[5px] font-mono text-[11px] font-semibold text-ink';
 
-function restoreFocus(previous: HTMLElement | null, wasInside: boolean): void {
-  if (!previous || previous === document.body || !previous.isConnected) {
-    return;
-  }
-  const active = document.activeElement;
-  if (wasInside || active === null || active === document.body) {
-    previous.focus();
-  }
-}
-
 function ShortcutSection({ group }: { group: ShortcutGroup }) {
   return (
     <section aria-label={group.title} className="grid gap-1.5">
@@ -149,22 +140,7 @@ function ShortcutsDialogModal({ onClose }: { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    const element = dialog.current;
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (element && !element.open) {
-      element.showModal();
-      closeButton.current?.focus();
-    }
-    return () => {
-      const wasInside =
-        element !== null &&
-        document.activeElement !== null &&
-        element.contains(document.activeElement);
-      element?.close();
-      restoreFocus(previous, wasInside);
-    };
-  }, []);
+  useModalDialog(dialog, closeButton);
 
   return (
     <dialog

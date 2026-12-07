@@ -13,7 +13,7 @@
 // exposed after a nested layer closes), its container receives non-modal focus without an outer
 // ring so Tab steps directly into the layer's controls, and single-key shortcuts (`p`, `e`, `r`,
 // `s`, `w`) act on the top ready explanation while no popover or modal sits above it.
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useRef, useState, type RefObject } from 'react';
 import { Button } from '../../../lib/ui/button.tsx';
 import { ExampleCarousel } from '../../../lib/ui/example-carousel.tsx';
 import { FloatingCard } from '../../../lib/ui/floating-card.tsx';
@@ -29,6 +29,7 @@ import type { WordSaver } from '../../../lib/ui/lookup-bridge.ts';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
 import { useSpeech, type Speech } from '../../../lib/ui/speech-audio.ts';
 import { SpeechButton, SpeechFailureRow } from '../../../lib/ui/speech-controls.tsx';
+import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import type { LookupResult } from './lookup-api.ts';
 import {
   closeTopLayer,
@@ -274,17 +275,14 @@ function useLookupLayerShortcuts(
   onOpenSelection: () => void,
 ): void {
   const result = layer.status === 'ready' ? layer.result : null;
-  useEffect(() => {
-    if (!active || !result) {
-      return;
-    }
-    const ctx: LookupShortcutContext = { layer, result, speech, canSave, onSave, onOpenSelection };
-    const onKeyDown = (event: KeyboardEvent) => handleLookupLayerKey(event, ctx);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [active, layer, result, speech, canSave, onSave, onOpenSelection]);
+  useDocumentKeyDown(
+    (event) => {
+      if (result) {
+        handleLookupLayerKey(event, { layer, result, speech, canSave, onSave, onOpenSelection });
+      }
+    },
+    { enabled: active && result !== null },
+  );
 }
 
 function Body({
