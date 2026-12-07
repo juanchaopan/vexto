@@ -12,10 +12,12 @@ export {
 } from './server/speech-service-client.ts';
 export {
   playbackServices,
+  preSynthesizeSpeechItems,
   preSynthesizeWordSpeech,
   readySpeechAudio,
   signedPlayback,
   warmUpSpeechService,
   type PlaybackServices,
+  type SpeechPreSynthesisItem,
   type SpeechToPlay,
 } from './server/speech-playback.ts';

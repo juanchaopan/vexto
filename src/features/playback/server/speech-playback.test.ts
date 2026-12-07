@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { speechConfig } from '../../../lib/config/speech-config.ts';
 import { stubSpeechService } from '../testing.ts';
 import {
+  preSynthesizeSpeechItems,
   preSynthesizeWordSpeech,
   warmUpSpeechService,
   type PlaybackServices,
@@ -102,5 +103,80 @@ describe('preSynthesizeWordSpeech', () => {
       }),
     ]);
     expect(logs.lines.join('')).not.toContain('supersecretword');
+  });
+});
+
+describe('preSynthesizeSpeechItems', () => {
+  it('does nothing when the item list is empty', async () => {
+    const logs = captureLogs();
+    vi.stubEnv('TTS_SERVICE_URL', '');
+    vi.stubEnv('S3_ENDPOINT', '');
+    vi.stubEnv('S3_BUCKET', '');
+
+    await expect(
+      preSynthesizeSpeechItems({ items: [], ownerId: 'member-1' }),
+    ).resolves.toBeUndefined();
+
+    expect(logs.lines).toEqual([]);
+    vi.unstubAllEnvs();
+  });
+
+  it('catches service setup errors, logs a sanitized warning, and never throws', async () => {
+    const logs = captureLogs();
+    vi.stubEnv('TTS_SERVICE_URL', '');
+    vi.stubEnv('S3_ENDPOINT', '');
+    vi.stubEnv('S3_BUCKET', '');
+
+    await expect(
+      preSynthesizeSpeechItems({
+        items: [{ text: 'supersecretlemma', usageKind: 'word_tts' }],
+        ownerId: 'member-1',
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(logs.entries()).toEqual([
+      expect.objectContaining({
+        severity: 'WARNING',
+        message: 'Pre-synthesizing speech items failed.',
+      }),
+    ]);
+    expect(logs.lines.join('')).not.toContain('supersecretlemma');
+    vi.unstubAllEnvs();
+  });
+
+  it('deduplicates normalized texts, isolates item failures, and never logs the texts', async () => {
+    const logs = captureLogs();
+    const tooLong = 'supersecretlemma'.repeat(25);
+    const secondTooLong = 'anothersecretexample'.repeat(20);
+
+    await expect(
+      preSynthesizeSpeechItems(
+        {
+          items: [
+            { text: `  ${tooLong}  `, usageKind: 'word_tts' },
+            { text: tooLong, usageKind: 'example_tts' },
+            { text: secondTooLong, usageKind: 'example_tts' },
+          ],
+          ownerId: 'member-1',
+        },
+        unusedServices(),
+      ),
+    ).resolves.toBeUndefined();
+
+    // The duplicate normalized first item is skipped; both distinct failing items log once.
+    expect(logs.entries()).toEqual([
+      expect.objectContaining({
+        severity: 'WARNING',
+        message: 'Pre-synthesizing speech item failed.',
+        error: { name: 'Error' },
+      }),
+      expect.objectContaining({
+        severity: 'WARNING',
+        message: 'Pre-synthesizing speech item failed.',
+        error: { name: 'Error' },
+      }),
+    ]);
+    expect(logs.lines.join('')).not.toContain('supersecretlemma');
+    expect(logs.lines.join('')).not.toContain('anothersecretexample');
   });
 });

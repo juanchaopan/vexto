@@ -238,6 +238,39 @@ export async function warmUpSpeechService(
   }
 }
 
+export type SpeechPreSynthesisItem = {
+  /** The word's lemma or the example sentence, as stored. */
+  text: string;
+  usageKind: SpeechUsageKind;
+};
+
+async function preSynthesizeOne(
+  services: PlaybackServices,
+  speech: SpeechToPlay,
+  failureMessage: string,
+): Promise<void> {
+  try {
+    await readySpeechAudio(services, speech);
+  } catch (error) {
+    if (error instanceof Error && loggedSpeechErrors.has(error)) {
+      return;
+    }
+    log('WARNING', failureMessage, errorFields(error));
+  }
+}
+
+function resolveBackgroundServices(
+  services: PlaybackServices | undefined,
+  failureMessage: string,
+): PlaybackServices | null {
+  try {
+    return services ?? playbackServices();
+  } catch (error) {
+    log('WARNING', failureMessage, errorFields(error));
+    return null;
+  }
+}
+
 /**
  * Ensures the site-wide speech audio of a looked-up lemma is ready in the background. When a
  * ready row already exists for its cache key, nothing is synthesized and no usage record is
@@ -247,16 +280,53 @@ export async function preSynthesizeWordSpeech(
   speech: { text: string; ownerId: string },
   services?: PlaybackServices,
 ): Promise<void> {
-  try {
-    await readySpeechAudio(services ?? playbackServices(), {
-      text: speech.text,
-      usageKind: 'word_tts',
-      ownerId: speech.ownerId,
-    });
-  } catch (error) {
-    if (error instanceof Error && loggedSpeechErrors.has(error)) {
-      return;
+  const resolvedServices = resolveBackgroundServices(
+    services,
+    'Pre-synthesizing word speech failed.',
+  );
+  if (!resolvedServices) {
+    return;
+  }
+  await preSynthesizeOne(
+    resolvedServices,
+    { text: speech.text, usageKind: 'word_tts', ownerId: speech.ownerId },
+    'Pre-synthesizing word speech failed.',
+  );
+}
+
+/**
+ * Ensures the site-wide speech audio of a sequence of words and examples is ready in the
+ * background. Items run sequentially in caller order (for example lemma first, then examples) so
+ * single-instance vexto-tts is not overwhelmed, and duplicate normalized texts within the batch
+ * are attempted once. When a ready row already exists for an item's cache key, nothing is
+ * synthesized and no usage record is written; a failure on one item is logged without its text
+ * and does not stop the remaining items.
+ */
+export async function preSynthesizeSpeechItems(
+  batch: { items: readonly SpeechPreSynthesisItem[]; ownerId: string },
+  services?: PlaybackServices,
+): Promise<void> {
+  if (batch.items.length === 0) {
+    return;
+  }
+  const resolvedServices = resolveBackgroundServices(
+    services,
+    'Pre-synthesizing speech items failed.',
+  );
+  if (!resolvedServices) {
+    return;
+  }
+  const seen = new Set<string>();
+  for (const item of batch.items) {
+    const normalized = normalizeSpeechText(item.text);
+    if (seen.has(normalized)) {
+      continue;
     }
-    log('WARNING', 'Pre-synthesizing word speech failed.', errorFields(error));
+    seen.add(normalized);
+    await preSynthesizeOne(
+      resolvedServices,
+      { text: item.text, usageKind: item.usageKind, ownerId: batch.ownerId },
+      'Pre-synthesizing speech item failed.',
+    );
   }
 }
