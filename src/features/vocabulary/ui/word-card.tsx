@@ -168,6 +168,16 @@ export type WordCardProps = {
   onDelete: (card: CardListItem) => void;
 };
 
+function isSelectEnter(event: KeyboardEvent<HTMLInputElement>): boolean {
+  return (
+    event.key === 'Enter' &&
+    !event.defaultPrevented &&
+    !hasModifier(event) &&
+    !event.shiftKey &&
+    !hasOpenOverlay()
+  );
+}
+
 function SelectBox({
   card,
   selected,
@@ -177,10 +187,17 @@ function SelectBox({
     <label className="inline-flex min-h-11 w-11 flex-none items-center justify-center">
       <input
         type="checkbox"
+        data-card-select=""
         className="m-0 size-[17px] accent-accent"
         aria-label={`Select ${card.lemma}`}
         checked={selected}
         onChange={() => onToggle(card.id)}
+        onKeyDown={(event) => {
+          if (isSelectEnter(event)) {
+            event.preventDefault();
+            onToggle(card.id);
+          }
+        }}
       />
     </label>
   );
@@ -243,6 +260,7 @@ export function WordCard(props: WordCardProps) {
   return (
     <article
       data-card-id={card.id}
+      data-word-card=""
       className="relative cursor-pointer touch-pan-y overflow-hidden border-b border-line bg-surface select-none [-webkit-touch-callout:none]"
       onClick={onClick}
       {...handlers}

@@ -6,10 +6,10 @@
 // the count; a round filter for each mode and the sort; and in selection mode the bar with
 // `Loaded`, the count of chosen words, Delete and Cancel.
 import { useRouter } from 'next/navigation';
-import { useRef, type KeyboardEvent } from 'react';
+import { useRef, type KeyboardEvent, type RefObject } from 'react';
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
-import { hasModifier } from '../../../lib/ui/keyboard.ts';
+import { hasModifier, hasOpenOverlay, moveFocusInList } from '../../../lib/ui/keyboard.ts';
 import { FilterControl, SortControl } from '../../../lib/ui/list-controls.tsx';
 import { useReviewCounts, type ModeCounts } from '../../../lib/ui/review-counts.ts';
 import { SearchBox } from '../../../lib/ui/search-box.tsx';
@@ -67,16 +67,57 @@ function Badges({ counts }: { counts: ModeCounts }) {
   );
 }
 
-export function ModeButtons({ disabled }: { disabled: boolean }) {
+function horizontalDirection(event: KeyboardEvent<HTMLDivElement>): -1 | 1 | null {
+  if (event.defaultPrevented || hasModifier(event) || event.shiftKey || hasOpenOverlay()) {
+    return null;
+  }
+  if (event.key === 'ArrowRight') {
+    return 1;
+  }
+  if (event.key === 'ArrowLeft') {
+    return -1;
+  }
+  return null;
+}
+
+function handleHorizontalGroupKeyDown(
+  event: KeyboardEvent<HTMLDivElement>,
+  selector: string,
+): void {
+  const direction = horizontalDirection(event);
+  const target = event.target;
+  if (direction === null || !(target instanceof Node) || !event.currentTarget.contains(target)) {
+    return;
+  }
+  const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(selector));
+  if (buttons.length > 0) {
+    event.preventDefault();
+    moveFocusInList(buttons, direction);
+  }
+}
+
+export type ModeButtonsProps = {
+  disabled: boolean;
+  /** Optional ref to the first review mode button so page shortcuts can focus the group. */
+  firstButtonRef?: RefObject<HTMLButtonElement | null>;
+};
+
+export function ModeButtons({ disabled, firstButtonRef }: ModeButtonsProps) {
   const router = useRouter();
   const counts = useReviewCounts();
   return (
-    <div className="mt-[15px] mb-[17px] flex flex-nowrap gap-[15px] px-1 pt-1.5">
-      {REVIEW_MODES.map((mode) => {
+    <div
+      className="mt-[15px] mb-[17px] flex flex-nowrap gap-[15px] px-1 pt-1.5"
+      onKeyDown={(event) =>
+        handleHorizontalGroupKeyDown(event, 'button[data-review-mode]:not(:disabled)')
+      }
+    >
+      {REVIEW_MODES.map((mode, index) => {
         const modeCounts = counts?.[mode];
         return (
           <div key={mode} className="relative inline-flex min-w-0 flex-1">
             <Button
+              ref={index === 0 ? firstButtonRef : undefined}
               className="w-full min-w-0 p-1.5"
               data-review-mode={mode}
               disabled={disabled}
@@ -172,10 +213,23 @@ export type QueryControlsProps = {
   query: VocabularyQuery;
   total: number | undefined;
   onChange: (change: Partial<VocabularyQuery>) => void;
+  /** Optional ref to the search input so `/` can focus it. */
+  searchInputRef?: RefObject<HTMLInputElement | null>;
+  /** Optional ref to the first round filter trigger so `f` can focus the filter/sort bar. */
+  firstFilterTriggerRef?: RefObject<HTMLButtonElement | null>;
+  /** Optional ref to the sort trigger so `s` can open the sort popover directly. */
+  sortTriggerRef?: RefObject<HTMLButtonElement | null>;
 };
 
 /** The tabs, the search with the count, the round filters and the sort. */
-export function QueryControls({ query, total, onChange }: QueryControlsProps) {
+export function QueryControls({
+  query,
+  total,
+  onChange,
+  searchInputRef,
+  firstFilterTriggerRef,
+  sortTriggerRef,
+}: QueryControlsProps) {
   return (
     <>
       <Tabs state={query.state} onChange={(state) => onChange({ state })} />
@@ -186,13 +240,17 @@ export function QueryControls({ query, total, onChange }: QueryControlsProps) {
           maxLength={VOCABULARY_SEARCH_MAX_LENGTH}
           value={query.q}
           onSearch={(q) => onChange({ q })}
+          inputRef={searchInputRef}
         />
         <span className="ml-auto text-xs whitespace-nowrap text-muted">
           {total === undefined ? '' : countText(total)}
         </span>
       </div>
-      <div className="my-[11px] flex flex-nowrap items-center gap-1.5">
-        {REVIEW_MODES.map((mode) => (
+      <div
+        className="my-[11px] flex flex-nowrap items-center gap-1.5"
+        onKeyDown={(event) => handleHorizontalGroupKeyDown(event, 'button:not(:disabled)')}
+      >
+        {REVIEW_MODES.map((mode, index) => (
           <FilterControl
             key={mode}
             title={`${MODE_NAMES[mode]} round`}
@@ -202,6 +260,7 @@ export function QueryControls({ query, total, onChange }: QueryControlsProps) {
             onApply={(values) =>
               onChange({ rounds: { ...query.rounds, [mode]: effectiveRounds(values) } })
             }
+            triggerRef={index === 0 ? firstFilterTriggerRef : undefined}
           />
         ))}
         <SortControl
@@ -210,6 +269,7 @@ export function QueryControls({ query, total, onChange }: QueryControlsProps) {
           direction={query.direction}
           onField={(sort) => onChange({ sort })}
           onDirection={(direction) => onChange({ direction })}
+          triggerRef={sortTriggerRef}
         />
       </div>
     </>
