@@ -1,5 +1,5 @@
-// Helpers for component tests that drive browser text selection. Only test files import this
-// module.
+// Shared helpers for component tests (browser text selection and navigator.audioSession stubs).
+// Only test files import this module.
 import { within } from '@testing-library/react';
 
 /** Creates a non-collapsed drag selection from the first word through the last word and releases. */
@@ -17,4 +17,37 @@ export function waitSelectionTurn(): Promise<void> {
   return new Promise<void>((resolve) => {
     setTimeout(resolve, 50);
   });
+}
+
+export type FakeAudioSessionHandle = {
+  session: { type: string };
+  restore(): void;
+};
+
+/** Installs a configurable stand-in for `navigator.audioSession` and returns a restore handle. */
+export function installFakeAudioSession(initialType = 'auto'): FakeAudioSessionHandle {
+  const original = Object.getOwnPropertyDescriptor(navigator, 'audioSession');
+  let currentType = initialType;
+  const session = {
+    get type() {
+      return currentType;
+    },
+    set type(next: string) {
+      currentType = next;
+    },
+  };
+  Object.defineProperty(navigator, 'audioSession', {
+    value: session,
+    configurable: true,
+  });
+  return {
+    session,
+    restore() {
+      if (original) {
+        Object.defineProperty(navigator, 'audioSession', original);
+      } else {
+        Reflect.deleteProperty(navigator, 'audioSession');
+      }
+    },
+  };
 }

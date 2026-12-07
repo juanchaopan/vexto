@@ -10,7 +10,11 @@ import { formatFullDateTime } from '../../../lib/format/time-text.ts';
 import { reportArticleGone } from '../../../lib/ui/article-gone.ts';
 import { provideGrammar } from '../../../lib/ui/grammar-bridge.ts';
 import { provideLookup } from '../../../lib/ui/lookup-bridge.ts';
-import { dragSelectWords, waitSelectionTurn } from '../../../lib/ui/testing.ts';
+import {
+  dragSelectWords,
+  installFakeAudioSession,
+  waitSelectionTurn,
+} from '../../../lib/ui/testing.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import { DEFAULT_ARTICLE_QUERY } from '../domain/article-query.ts';
 import { articleListKey } from './article-api.ts';
@@ -1390,20 +1394,7 @@ describe('sentence grammar entry', () => {
 
 describe('article player audioSession routing', () => {
   it('sets navigator.audioSession.type to playback when preparing and starting article audio', async () => {
-    const original = Object.getOwnPropertyDescriptor(navigator, 'audioSession');
-    let currentType = 'play-and-record';
-    const session = {
-      get type() {
-        return currentType;
-      },
-      set type(next: string) {
-        currentType = next;
-      },
-    };
-    Object.defineProperty(navigator, 'audioSession', {
-      value: session,
-      configurable: true,
-    });
+    const fakeSession = installFakeAudioSession('play-and-record');
 
     let resolvePlayback!: (response: Response) => void;
     try {
@@ -1417,19 +1408,15 @@ describe('article player audioSession routing', () => {
 
       await userEvent.click(topButton('Play article'));
       await waitFor(() => expect(usePlayerStore.getState().status).toBe('loading'));
-      expect(session.type).toBe('playback');
+      expect(fakeSession.session.type).toBe('playback');
 
       // Re-asserts playback right before audio.play() even if changed while fetching the URL.
-      session.type = 'auto';
+      fakeSession.session.type = 'auto';
       resolvePlayback(playbackAddress('a'));
       await waitFor(() => expect(usePlayerStore.getState().status).toBe('playing'));
-      expect(session.type).toBe('playback');
+      expect(fakeSession.session.type).toBe('playback');
     } finally {
-      if (original) {
-        Object.defineProperty(navigator, 'audioSession', original);
-      } else {
-        Reflect.deleteProperty(navigator, 'audioSession');
-      }
+      fakeSession.restore();
     }
   });
 });

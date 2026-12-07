@@ -21,8 +21,10 @@ import {
   type Speech,
   type SpeechElement,
   type SpeechLocator,
+  type UseSpeechOptions,
 } from './speech-audio.ts';
 import { SpeechFailureRow } from './speech-controls.tsx';
+import { installFakeAudioSession } from './testing.ts';
 
 const WORD_LOCATOR: SpeechLocator = { kind: 'lookup-word', lookupId: 'lookup-1' };
 const EXAMPLE_1_LOCATOR: SpeechLocator = {
@@ -79,8 +81,8 @@ class FakeSpeech extends EventTarget implements SpeechElement {
 
 let latestSpeech: Speech | null = null;
 
-function Harness({ onEnded }: { onEnded?: () => void }) {
-  const speech = useSpeech(onEnded ? { onEnded } : undefined);
+function Harness({ onBeforePlay, onEnded }: UseSpeechOptions) {
+  const speech = useSpeech(onBeforePlay || onEnded ? { onBeforePlay, onEnded } : undefined);
   useEffect(() => {
     latestSpeech = speech;
   }, [speech]);
@@ -121,10 +123,10 @@ function createQueryClient() {
   });
 }
 
-function renderHarness(client = queryClient, onEnded?: () => void) {
+function renderHarness(client = queryClient, options: UseSpeechOptions = {}) {
   return render(
     <QueryClientProvider client={client}>
-      <Harness onEnded={onEnded} />
+      <Harness {...options} />
     </QueryClientProvider>,
   );
 }
@@ -814,37 +816,74 @@ describe('speech access error handling', () => {
   });
 });
 
-function installFakeAudioSession(initialType = 'auto') {
-  const original = Object.getOwnPropertyDescriptor(navigator, 'audioSession');
-  const history: string[] = [];
-  let currentType = initialType;
-  const session = {
-    get type() {
-      return currentType;
-    },
-    set type(next: string) {
-      currentType = next;
-      history.push(next);
-    },
-  };
-  Object.defineProperty(navigator, 'audioSession', {
-    value: session,
-    configurable: true,
-  });
-  return {
-    session,
-    history,
-    restore() {
-      if (original) {
-        Object.defineProperty(navigator, 'audioSession', original);
-      } else {
-        Reflect.deleteProperty(navigator, 'audioSession');
-      }
-    },
-  };
-}
-
 describe('speech audioSession and onEnded lifecycle', () => {
+  it('calls onBeforePlay before unlock() and playback on both play() and retry(), using the latest callback', async () => {
+    const fakeSession = installFakeAudioSession('auto');
+    try {
+      mockPlayback((_locator, n) =>
+        n === 1
+          ? errorResponse(503, 'UNAVAILABLE', true)
+          : json(200, {
+              data: {
+                url: 'https://audio.test/word-retried.mp3',
+                expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+              },
+            }),
+      );
+      const observed: Array<{
+        phase: string;
+        sessionType: string;
+        unlockedYet: boolean;
+        requestsSent: number;
+        plays: number;
+      }> = [];
+      const firstBeforePlay = vi.fn(() => {
+        observed.push({
+          phase: 'first',
+          sessionType: fakeSession.session.type,
+          unlockedYet: speech.pauses > 0,
+          requestsSent: sentLocators.length,
+          plays: speech.plays.length,
+        });
+      });
+      const latestBeforePlay = vi.fn(() => {
+        observed.push({
+          phase: 'latest',
+          sessionType: fakeSession.session.type,
+          unlockedYet: speech.pauses > 0,
+          requestsSent: sentLocators.length,
+          plays: speech.plays.length,
+        });
+      });
+      const rendered = renderHarness(queryClient, { onBeforePlay: firstBeforePlay });
+
+      await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+      await waitFor(() => expect(screen.getByRole('alert')).toBeVisible());
+      expect(firstBeforePlay).toHaveBeenCalledOnce();
+      expect(fakeSession.session.type).toBe('playback');
+      expect(speech.pauses).toBeGreaterThan(0);
+
+      rendered.rerender(
+        <QueryClientProvider client={queryClient}>
+          <Harness onBeforePlay={latestBeforePlay} />
+        </QueryClientProvider>,
+      );
+
+      fakeSession.session.type = 'auto';
+      await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-retried.mp3']));
+      expect(firstBeforePlay).toHaveBeenCalledOnce();
+      expect(latestBeforePlay).toHaveBeenCalledOnce();
+      expect(fakeSession.session.type).toBe('playback');
+      expect(observed).toEqual([
+        { phase: 'first', sessionType: 'auto', unlockedYet: false, requestsSent: 0, plays: 0 },
+        { phase: 'latest', sessionType: 'auto', unlockedYet: true, requestsSent: 1, plays: 0 },
+      ]);
+    } finally {
+      fakeSession.restore();
+    }
+  });
+
   it('sets navigator.audioSession.type to playback on tap and right before target.play()', async () => {
     const fakeSession = installFakeAudioSession('play-and-record');
     let resolveFetch!: (response: Response) => void;
@@ -883,7 +922,7 @@ describe('speech audioSession and onEnded lifecycle', () => {
     mockWordPlayback();
     const firstEnded = vi.fn();
     const latestEnded = vi.fn();
-    const rendered = renderHarness(queryClient, firstEnded);
+    const rendered = renderHarness(queryClient, { onEnded: firstEnded });
 
     await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
     await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
@@ -905,7 +944,7 @@ describe('speech audioSession and onEnded lifecycle', () => {
   it('does not call onEnded when stopped, interrupted by audio focus, failed, or unmounted', async () => {
     mockWordPlayback();
     const onEnded = vi.fn();
-    const rendered = renderHarness(queryClient, onEnded);
+    const rendered = renderHarness(queryClient, { onEnded });
 
     // Stopped explicitly via speech.stop().
     await userEvent.click(screen.getByRole('button', { name: 'Play word' }));

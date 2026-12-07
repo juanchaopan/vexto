@@ -11,6 +11,7 @@ import { userEvent } from 'vitest/browser';
 import { takeAudioFocus } from '../../../lib/ui/audio-focus.ts';
 import { runSignOutCleanups } from '../../../lib/ui/sign-out-cleanup.ts';
 import { setSpeechElementFactory, type SpeechElement } from '../../../lib/ui/speech-audio.ts';
+import { installFakeAudioSession } from '../../../lib/ui/testing.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import { clearVocabularyReturn, peekVocabularyReturn } from '../../../lib/ui/vocabulary-return.ts';
 import {
@@ -127,36 +128,6 @@ function restoreDocumentVisibility(): void {
   if (Object.prototype.hasOwnProperty.call(document, 'visibilityState')) {
     Reflect.deleteProperty(document, 'visibilityState');
   }
-}
-
-function installFakeAudioSession(initialType = 'play-and-record') {
-  const original = Object.getOwnPropertyDescriptor(navigator, 'audioSession');
-  let currentType = initialType;
-  const history: string[] = [];
-  const session = {
-    get type() {
-      return currentType;
-    },
-    set type(next: string) {
-      currentType = next;
-      history.push(next);
-    },
-  };
-  Object.defineProperty(navigator, 'audioSession', {
-    value: session,
-    configurable: true,
-  });
-  return {
-    session,
-    history,
-    restore() {
-      if (original) {
-        Object.defineProperty(navigator, 'audioSession', original);
-      } else {
-        Reflect.deleteProperty(navigator, 'audioSession');
-      }
-    },
-  };
 }
 
 function playbackRoute(url = 'https://audio.test/ex1.mp3'): Route {

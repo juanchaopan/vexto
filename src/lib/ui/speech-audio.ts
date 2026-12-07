@@ -288,6 +288,8 @@ function playbackFailure(key: string, locator: SpeechLocator, error?: unknown): 
 }
 
 export type UseSpeechOptions = {
+  /** Called synchronously at the start of `play()` and `retry()`, before unlocking audio. */
+  onBeforePlay?: () => void;
   /** Called when active playback initiated by this hook finishes naturally via `ended`. */
   onEnded?: () => void;
 };
@@ -298,11 +300,13 @@ export function useSpeech(options?: UseSpeechOptions): Speech {
   const [pending, setPending] = useState<string | null>(null);
   const [failure, setFailure] = useState<SpeechFailure | null>(null);
   const seqRef = useRef(0);
+  const onBeforePlayRef = useRef(options?.onBeforePlay);
   const onEndedRef = useRef(options?.onEnded);
 
   useEffect(() => {
+    onBeforePlayRef.current = options?.onBeforePlay;
     onEndedRef.current = options?.onEnded;
-  }, [options?.onEnded]);
+  }, [options?.onBeforePlay, options?.onEnded]);
 
   useEffect(() => {
     const removeSignOut = onSignOut(() => {
@@ -337,6 +341,7 @@ export function useSpeech(options?: UseSpeechOptions): Speech {
           setPending(null);
         }
       };
+      onBeforePlayRef.current?.();
       unlock();
       setPending(key);
       setFailure(null);

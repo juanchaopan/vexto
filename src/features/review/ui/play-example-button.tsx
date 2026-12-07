@@ -11,7 +11,6 @@ export type PlayExampleButtonProps = {
   cardId: string;
   exampleId?: string;
   disabled?: boolean;
-  onBeforePlay?: () => void;
 };
 
 export function PlayExampleButton({
@@ -19,7 +18,6 @@ export function PlayExampleButton({
   cardId,
   exampleId,
   disabled = false,
-  onBeforePlay,
 }: PlayExampleButtonProps) {
   const generating = speech.pending !== null;
   return (
@@ -29,7 +27,6 @@ export function PlayExampleButton({
       aria-busy={generating || undefined}
       onClick={() => {
         if (!generating && !disabled && exampleId) {
-          onBeforePlay?.();
           speech.play('example', { kind: 'card-example', cardId, exampleId });
         }
       }}

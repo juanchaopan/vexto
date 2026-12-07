@@ -64,18 +64,8 @@ type EnvironmentOptions = {
 
 function installBrowserEnvironment(options: EnvironmentOptions = {}) {
   const events: string[] = [];
-  const audioSessionHistory: string[] = [];
   const audioSessionTypeAtCapture: string[] = [];
-  let currentAudioSessionType = options.audioSessionType ?? 'auto';
-  const audioSession = {
-    get type() {
-      return currentAudioSessionType;
-    },
-    set type(next: string) {
-      currentAudioSessionType = next;
-      audioSessionHistory.push(next);
-    },
-  };
+  const audioSession = { type: options.audioSessionType ?? 'auto' };
   const { stream, track } = createFakeStream();
   const sampleValue = options.sampleValue ?? 0;
 
@@ -179,7 +169,6 @@ function installBrowserEnvironment(options: EnvironmentOptions = {}) {
   return {
     events,
     audioSession,
-    audioSessionHistory,
     audioSessionTypeAtCapture,
     track,
     stream,
