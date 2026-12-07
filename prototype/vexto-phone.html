@@ -1245,10 +1245,21 @@
         user-select: none;
         -webkit-user-select: none;
       }
+      .record-button.is-starting {
+        border-color: var(--line);
+        background: color-mix(in srgb, var(--muted) 10%, var(--surface));
+        color: var(--muted);
+      }
       .record-button.is-recording {
         border-color: var(--red);
         background: color-mix(in srgb, var(--red) 10%, var(--surface));
         color: var(--red);
+      }
+      .record-button.is-cancelling {
+        border-style: dashed;
+        border-color: var(--muted);
+        background: color-mix(in srgb, var(--muted) 10%, var(--surface));
+        color: var(--muted);
       }
       .record-dot {
         width: 8px;
@@ -3233,7 +3244,9 @@
             example: 0,
             answer: '',
             option: null,
+            starting: false,
             recording: false,
+            cancelling: false,
             recordElapsed: 0,
             recordedSeconds: null,
             localError: null,
@@ -3243,25 +3256,41 @@
         }
         function speakExamplePanel(r, w) {
           const index = Math.min(r.example, w.examples.length - 1);
+          const busy = r.starting || r.recording;
           const data = 'data-example-context="review" data-example-layer="0"';
-          return `<section class="speak-example" ${data} role="group" aria-label="Example audio"><button class="speak-example-play" data-action="play-review-example" aria-label="Play the full example" ${r.recording ? 'disabled' : ''}>${icon('volume-2')}Play example</button><button class="icon flat example-arrow example-prev" data-action="example-prev" ${data} aria-label="Previous example" ${index === 0 || r.recording ? 'disabled' : ''}>${icon('chevron-left')}</button><span class="example-count" role="status" aria-live="polite">${index + 1} / ${w.examples.length}</span><button class="icon flat example-arrow example-next" data-action="example-next" ${data} aria-label="Next example" ${index === w.examples.length - 1 || r.recording ? 'disabled' : ''}>${icon('chevron-right')}</button></section>`;
+          return `<section class="speak-example" ${data} role="group" aria-label="Example audio"><button class="speak-example-play" data-action="play-review-example" aria-label="Play the full example" ${busy ? 'disabled' : ''}>${icon('volume-2')}Play example</button><button class="icon flat example-arrow example-prev" data-action="example-prev" ${data} aria-label="Previous example" ${index === 0 || busy ? 'disabled' : ''}>${icon('chevron-left')}</button><span class="example-count" role="status" aria-live="polite">${index + 1} / ${w.examples.length}</span><button class="icon flat example-arrow example-next" data-action="example-next" ${data} aria-label="Next example" ${index === w.examples.length - 1 || busy ? 'disabled' : ''}>${icon('chevron-right')}</button></section>`;
         }
         function speakRecorder(r, locked) {
+          const busy = r.starting || r.recording;
           const secs = Math.max(0, Math.floor(r.recordElapsed || 0));
           const timerText = `0:${String(secs).padStart(2, '0')}`;
-          const btnContent = r.recording
-            ? `<span class="record-dot" aria-hidden="true"></span>${icon('mic')}Recording… ${timerText}`
-            : r.recordedSeconds != null
-              ? `${icon('mic')}Hold to re-record`
-              : `${icon('mic')}Hold to speak`;
+          const btnStateClass =
+            busy && r.cancelling
+              ? ' is-cancelling'
+              : r.starting
+                ? ' is-starting'
+                : r.recording
+                  ? ' is-recording'
+                  : '';
+          const btnContent =
+            busy && r.cancelling
+              ? `${icon('x')}Release to cancel`
+              : r.starting
+                ? `${icon('loader-circle', 'spin')}Starting…`
+                : r.recording
+                  ? `<span class="record-dot" aria-hidden="true"></span>${icon('mic')}Recording… ${timerText}`
+                  : r.recordedSeconds != null
+                    ? `${icon('mic')}Hold to re-record`
+                    : `${icon('mic')}Hold to speak`;
           const recordedBar =
-            !r.recording && r.recordedSeconds != null
+            !busy && r.recordedSeconds != null
               ? `<div class="recorded-bar"><span>Recorded · ${r.recordedSeconds.toFixed(1)}s</span><button class="flat" data-action="play-recording" aria-label="Play your recording" ${locked ? 'disabled' : ''}>${icon('play')}Play recording</button></div>`
               : '';
           const localError = r.localError
             ? `<div class="inline-status error" role="alert">${icon('circle-alert')}<span>${esc(r.localError)}</span></div>`
             : '';
-          return `<div class="speak-recorder"><button class="record-button${r.recording ? ' is-recording' : ''}" data-action="hold-record" ${locked ? 'disabled' : ''}>${btnContent}</button>${recordedBar}${localError}</div>`;
+          const busyAttr = r.starting && !r.cancelling ? ' aria-busy="true"' : '';
+          return `<div class="speak-recorder"><button class="record-button${btnStateClass}" data-action="hold-record"${busyAttr} ${locked ? 'disabled' : ''}>${btnContent}</button>${recordedBar}${localError}</div>`;
         }
         // After a wrong Translate answer the chosen option is marked wrong; the feedback names the right one.
         function reviewPage() {
@@ -3302,7 +3331,7 @@
           const button =
             r.feedback === 'offline'
               ? `<button class="primary" data-action="retry-submit">${icon('refresh-cw')}Retry</button>`
-              : `<button class="primary" data-action="${locked ? 'next-question' : 'submit-answer'}" ${r.recording ? 'disabled' : ''}>${locked ? 'Next' : 'Submit'}${icon('arrow-right')}</button>`;
+              : `<button class="primary" data-action="${locked ? 'next-question' : 'submit-answer'}" ${r.starting || r.recording ? 'disabled' : ''}>${locked ? 'Next' : 'Submit'}${icon('arrow-right')}</button>`;
           return `<section class="review">${top}<div class="prompt">${target}<p class="pos">${esc(w.pos)}</p>${examples}${input}${feedback ? `<div class="feedback ${feedback[0]}" role="status">${feedback[1]}</div>` : ''}</div><div class="submit-row"><span class="review-counter">Round ${r.nextRound}</span>${button}</div></section>`;
         }
 
@@ -5174,6 +5203,16 @@
             'grammar-nested-lookup',
             'Sentence grammar with a lookup on top',
             grammarState({}, [lookupLayer('flexible')]),
+          ],
+          [
+            'review-speak-starting',
+            'Speak: starting microphone',
+            review('Speak', { starting: true }),
+          ],
+          [
+            'review-speak-cancel',
+            'Speak: release outside to cancel',
+            review('Speak', { recording: true, cancelling: true, recordElapsed: 2 }),
           ],
         ].map(([name, title, apply, after]) => ({ name, title, apply, after }));
 
