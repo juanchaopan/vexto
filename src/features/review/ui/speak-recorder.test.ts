@@ -56,6 +56,7 @@ function createFakeStream(): { stream: MediaStream; track: FakeTrack } {
 
 type EnvironmentOptions = {
   audioContextState?: AudioContextState;
+  audioSessionType?: string;
   getUserMedia?: () => Promise<MediaStream>;
   sampleValue?: number;
   throwOnRecorderStart?: boolean | ((attempt: number) => boolean);
@@ -63,6 +64,18 @@ type EnvironmentOptions = {
 
 function installBrowserEnvironment(options: EnvironmentOptions = {}) {
   const events: string[] = [];
+  const audioSessionHistory: string[] = [];
+  const audioSessionTypeAtCapture: string[] = [];
+  let currentAudioSessionType = options.audioSessionType ?? 'auto';
+  const audioSession = {
+    get type() {
+      return currentAudioSessionType;
+    },
+    set type(next: string) {
+      currentAudioSessionType = next;
+      audioSessionHistory.push(next);
+    },
+  };
   const { stream, track } = createFakeStream();
   const sampleValue = options.sampleValue ?? 0;
 
@@ -154,16 +167,20 @@ function installBrowserEnvironment(options: EnvironmentOptions = {}) {
 
   const getUserMedia = vi.fn(() => {
     events.push('getUserMedia');
+    audioSessionTypeAtCapture.push(audioSession.type);
     return options.getUserMedia ? options.getUserMedia() : Promise.resolve(stream);
   });
 
-  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+  vi.stubGlobal('navigator', { audioSession, mediaDevices: { getUserMedia } });
   vi.stubGlobal('AudioContext', FakeAudioContext);
   vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:speak-clip');
 
   return {
     events,
+    audioSession,
+    audioSessionHistory,
+    audioSessionTypeAtCapture,
     track,
     stream,
     getUserMedia,
@@ -833,5 +850,39 @@ describe('Speak microphone pre-warming and session reuse', () => {
 
     unsubscribe();
     unsubscribeStates();
+  });
+});
+
+describe('Speak navigator.audioSession management', () => {
+  it('switches navigator.audioSession.type to auto before calling getUserMedia', async () => {
+    const env = installBrowserEnvironment({
+      audioContextState: 'running',
+      audioSessionType: 'playback',
+      sampleValue: 0.25,
+    });
+
+    await warmSpeakMicrophone();
+
+    expect(env.getUserMedia).toHaveBeenCalledOnce();
+    expect(env.audioSessionTypeAtCapture).toEqual(['auto']);
+    expect(env.audioSession.type).toBe('auto');
+  });
+
+  it('restores navigator.audioSession.type to playback when releaseSpeakMicrophone stops a warmed stream', async () => {
+    const env = installBrowserEnvironment({ audioSessionType: 'play-and-record' });
+
+    await warmSpeakMicrophone();
+    releaseSpeakMicrophone();
+
+    expect(env.track.stop).toHaveBeenCalledOnce();
+    expect(env.audioSession.type).toBe('playback');
+  });
+
+  it('restores navigator.audioSession.type to playback on releaseSpeakMicrophone even without a cached stream', () => {
+    const env = installBrowserEnvironment({ audioSessionType: 'play-and-record' });
+
+    releaseSpeakMicrophone();
+
+    expect(env.audioSession.type).toBe('playback');
   });
 });
