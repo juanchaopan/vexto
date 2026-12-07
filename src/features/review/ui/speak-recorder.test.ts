@@ -1,16 +1,58 @@
-// Unit tests for browser audio capture and local prechecks in Speak review: synchronous
-// AudioContext activation before getUserMedia, cleanup on failures and cancel, minimum duration
-// enforcement, silence detection when running, and avoiding false silence while suspended.
+// Unit tests for browser audio capture, session microphone pre-warming/reuse, lifecycle release,
+// and local prechecks in Speak review: synchronous AudioContext activation before getUserMedia,
+// cleanup on failures and cancel, minimum duration enforcement, silence detection when running,
+// avoiding false silence while suspended, and zero track leaks across races and test controllers.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  hasWarmSpeakMicrophone,
+  isSpeakMicrophoneWarming,
   MIC_ACCESS_ERROR,
   NO_SPEECH_ERROR,
+  releaseSpeakMicrophone,
   startSpeakRecording,
+  subscribeSpeakMicrophoneWarming,
   TOO_SHORT_ERROR,
+  warmSpeakMicrophone,
   type SpeakRecorderWindow,
 } from './speak-recorder.ts';
 
 type RecorderListener = (event: { data?: Blob }) => void;
+
+type FakeTrack = {
+  readyState: MediaStreamTrackState;
+  stop: ReturnType<typeof vi.fn>;
+  addEventListener: ReturnType<typeof vi.fn>;
+  removeEventListener: ReturnType<typeof vi.fn>;
+  emitEnded: () => void;
+};
+
+function createFakeStream(): { stream: MediaStream; track: FakeTrack } {
+  const endedListeners = new Set<() => void>();
+  const track: FakeTrack = {
+    readyState: 'live',
+    stop: vi.fn(() => {
+      track.readyState = 'ended';
+    }),
+    addEventListener: vi.fn((type: string, listener: () => void) => {
+      if (type === 'ended') {
+        endedListeners.add(listener);
+      }
+    }),
+    removeEventListener: vi.fn((type: string, listener: () => void) => {
+      if (type === 'ended') {
+        endedListeners.delete(listener);
+      }
+    }),
+    emitEnded() {
+      track.readyState = 'ended';
+      for (const listener of [...endedListeners]) {
+        listener();
+      }
+    },
+  };
+  const stream = { getTracks: () => [track] } as unknown as MediaStream;
+  return { stream, track };
+}
 
 type EnvironmentOptions = {
   audioContextState?: AudioContextState;
@@ -21,27 +63,30 @@ type EnvironmentOptions = {
 
 function installBrowserEnvironment(options: EnvironmentOptions = {}) {
   const events: string[] = [];
-  const track = { stop: vi.fn() };
-  const stream = { getTracks: () => [track] } as unknown as MediaStream;
+  const { stream, track } = createFakeStream();
   const sampleValue = options.sampleValue ?? 0;
 
-  let audioContextState: AudioContextState = options.audioContextState ?? 'running';
+  const initialAudioContextState: AudioContextState = options.audioContextState ?? 'running';
   const getFloatTimeDomainData = vi.fn();
+  const construct = vi.fn();
   const resume = vi.fn(() => {
     events.push('audioContext.resume');
     return Promise.resolve();
   });
-  const close = vi.fn(() => {
-    audioContextState = 'closed';
-    return Promise.resolve();
-  });
+  const close = vi.fn(() => Promise.resolve());
 
   class FakeAudioContext {
+    private currentState: AudioContextState = initialAudioContextState;
+
     get state(): AudioContextState {
-      return audioContextState;
+      return this.currentState;
     }
+
     resume = resume;
-    close = close;
+    close = () => {
+      this.currentState = 'closed';
+      return close();
+    };
     createMediaStreamSource = vi.fn(() => ({ connect: vi.fn() }));
     createAnalyser = vi.fn(() => ({
       fftSize: 2048,
@@ -52,6 +97,7 @@ function installBrowserEnvironment(options: EnvironmentOptions = {}) {
     }));
 
     constructor() {
+      construct();
       events.push('audioContext.construct');
     }
   }
@@ -112,7 +158,8 @@ function installBrowserEnvironment(options: EnvironmentOptions = {}) {
     events,
     track,
     stream,
-    audioContext: { resume, close },
+    getUserMedia,
+    audioContext: { construct, resume, close },
     getFloatTimeDomainData,
   };
 }
@@ -120,10 +167,12 @@ function installBrowserEnvironment(options: EnvironmentOptions = {}) {
 beforeEach(() => {
   vi.useFakeTimers();
   delete (globalThis as SpeakRecorderWindow).__vextoSpeakRecorder;
+  releaseSpeakMicrophone();
 });
 
 afterEach(() => {
   delete (globalThis as SpeakRecorderWindow).__vextoSpeakRecorder;
+  releaseSpeakMicrophone();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -238,5 +287,401 @@ describe('startSpeakRecording (browser capture)', () => {
 
     expect(env.track.stop).toHaveBeenCalledOnce();
     expect(env.audioContext.close).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Speak microphone pre-warming and session reuse', () => {
+  it('acquires once on warmSpeakMicrophone, notifies warming subscribers, and reuses the stream across stop and cancel', async () => {
+    let resolveStream!: (stream: MediaStream) => void;
+    const env = installBrowserEnvironment({
+      audioContextState: 'running',
+      sampleValue: 0.25,
+      getUserMedia: () =>
+        new Promise<MediaStream>((resolve) => {
+          resolveStream = resolve;
+        }),
+    });
+
+    const warmingStates: boolean[] = [];
+    const unsubscribe = subscribeSpeakMicrophoneWarming(() => {
+      warmingStates.push(isSpeakMicrophoneWarming());
+    });
+
+    expect(isSpeakMicrophoneWarming()).toBe(false);
+    expect(hasWarmSpeakMicrophone()).toBe(false);
+
+    const warmPromise = warmSpeakMicrophone();
+    expect(isSpeakMicrophoneWarming()).toBe(true);
+    expect(warmingStates).toEqual([true]);
+    expect(env.getUserMedia).toHaveBeenCalledOnce();
+
+    // Concurrent warm calls reuse the in-flight promise without duplicate getUserMedia calls.
+    expect(warmSpeakMicrophone()).toBe(warmPromise);
+    expect(env.getUserMedia).toHaveBeenCalledOnce();
+
+    resolveStream(env.stream);
+    await warmPromise;
+
+    expect(isSpeakMicrophoneWarming()).toBe(false);
+    expect(hasWarmSpeakMicrophone()).toBe(true);
+    expect(warmingStates).toEqual([true, false]);
+
+    // Calling warmSpeakMicrophone again while already live is a no-op with no warming flash.
+    await warmSpeakMicrophone();
+    expect(env.getUserMedia).toHaveBeenCalledOnce();
+    expect(warmingStates).toEqual([true, false]);
+
+    // First recording reuses the warmed stream and opens/closes a fresh AudioContext.
+    const first = await startSpeakRecording(vi.fn());
+    vi.advanceTimersByTime(500);
+    const firstOutcome = await first.stop();
+    expect(firstOutcome.ok).toBe(true);
+    expect(env.getUserMedia).toHaveBeenCalledOnce();
+    expect(env.track.stop).not.toHaveBeenCalled();
+    expect(env.audioContext.construct).toHaveBeenCalledTimes(1);
+    expect(env.audioContext.resume).toHaveBeenCalledTimes(1);
+    expect(env.audioContext.close).toHaveBeenCalledTimes(1);
+
+    // Second recording cancels without stopping the shared warm stream.
+    const second = await startSpeakRecording(vi.fn());
+    second.cancel();
+    expect(env.getUserMedia).toHaveBeenCalledOnce();
+    expect(env.track.stop).not.toHaveBeenCalled();
+    expect(env.audioContext.construct).toHaveBeenCalledTimes(2);
+    expect(env.audioContext.resume).toHaveBeenCalledTimes(2);
+    expect(env.audioContext.close).toHaveBeenCalledTimes(2);
+
+    // Third recording still reuses the same warmed stream with a fresh AudioContext.
+    const third = await startSpeakRecording(vi.fn());
+    vi.advanceTimersByTime(600);
+    const thirdOutcome = await third.stop();
+    expect(thirdOutcome.ok).toBe(true);
+    expect(env.getUserMedia).toHaveBeenCalledOnce();
+    expect(env.track.stop).not.toHaveBeenCalled();
+    expect(env.audioContext.construct).toHaveBeenCalledTimes(3);
+    expect(env.audioContext.close).toHaveBeenCalledTimes(3);
+
+    releaseSpeakMicrophone();
+    expect(env.track.stop).toHaveBeenCalledOnce();
+    expect(hasWarmSpeakMicrophone()).toBe(false);
+    unsubscribe();
+  });
+
+  it('swallows warm rejection silently and retries on startSpeakRecording (failing if still denied, caching if later granted)', async () => {
+    const recovered = createFakeStream();
+    let attempt = 0;
+    const env = installBrowserEnvironment({
+      audioContextState: 'running',
+      sampleValue: 0.25,
+      getUserMedia: () => {
+        attempt += 1;
+        if (attempt <= 2) {
+          return Promise.reject(new Error('Permission denied'));
+        }
+        return Promise.resolve(recovered.stream);
+      },
+    });
+
+    const warmingStates: boolean[] = [];
+    const unsubscribe = subscribeSpeakMicrophoneWarming(() => {
+      warmingStates.push(isSpeakMicrophoneWarming());
+    });
+
+    await expect(warmSpeakMicrophone()).resolves.toBeUndefined();
+    expect(isSpeakMicrophoneWarming()).toBe(false);
+    expect(hasWarmSpeakMicrophone()).toBe(false);
+    expect(warmingStates).toEqual([true, false]);
+
+    // Still denied when the user actively holds the button.
+    await expect(startSpeakRecording(vi.fn())).rejects.toThrow(MIC_ACCESS_ERROR);
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(env.audioContext.close).toHaveBeenCalledTimes(1);
+
+    // Later granted under user gesture: succeeds and adopts the stream for the active session.
+    const first = await startSpeakRecording(vi.fn());
+    vi.advanceTimersByTime(500);
+    const firstOutcome = await first.stop();
+    expect(firstOutcome.ok).toBe(true);
+    expect(env.getUserMedia).toHaveBeenCalledTimes(3);
+    expect(hasWarmSpeakMicrophone()).toBe(true);
+    expect(recovered.track.stop).not.toHaveBeenCalled();
+
+    // Next recording reuses the newly adopted stream without calling getUserMedia again.
+    const second = await startSpeakRecording(vi.fn());
+    second.cancel();
+    expect(env.getUserMedia).toHaveBeenCalledTimes(3);
+    expect(recovered.track.stop).not.toHaveBeenCalled();
+
+    releaseSpeakMicrophone();
+    expect(recovered.track.stop).toHaveBeenCalledOnce();
+    unsubscribe();
+  });
+
+  it('immediately stops tracks when a pending warmSpeakMicrophone resolves after releaseSpeakMicrophone', async () => {
+    let resolveStream!: (stream: MediaStream) => void;
+    const env = installBrowserEnvironment({
+      getUserMedia: () =>
+        new Promise<MediaStream>((resolve) => {
+          resolveStream = resolve;
+        }),
+    });
+
+    const warmPromise = warmSpeakMicrophone();
+    expect(isSpeakMicrophoneWarming()).toBe(true);
+
+    releaseSpeakMicrophone();
+    expect(isSpeakMicrophoneWarming()).toBe(false);
+    expect(hasWarmSpeakMicrophone()).toBe(false);
+
+    resolveStream(env.stream);
+    await warmPromise;
+
+    expect(env.track.stop).toHaveBeenCalledOnce();
+    expect(hasWarmSpeakMicrophone()).toBe(false);
+    expect(isSpeakMicrophoneWarming()).toBe(false);
+  });
+
+  it('immediately stops tracks and closes AudioContext when a pending startSpeakRecording resolves after releaseSpeakMicrophone', async () => {
+    let resolveWarmFailed!: () => void;
+    let resolveCapture!: (stream: MediaStream) => void;
+    let attempt = 0;
+    const lateStream = createFakeStream();
+    const env = installBrowserEnvironment({
+      getUserMedia: () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return new Promise<MediaStream>((_resolve, reject) => {
+            resolveWarmFailed = () => reject(new Error('non-gesture blocked'));
+          });
+        }
+        return new Promise<MediaStream>((resolve) => {
+          resolveCapture = resolve;
+        });
+      },
+    });
+
+    const warmPromise = warmSpeakMicrophone();
+    resolveWarmFailed();
+    await warmPromise;
+
+    const startPromise = startSpeakRecording(vi.fn());
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+
+    releaseSpeakMicrophone();
+    resolveCapture(lateStream.stream);
+
+    await expect(startPromise).rejects.toThrow(MIC_ACCESS_ERROR);
+    expect(lateStream.track.stop).toHaveBeenCalledOnce();
+    expect(env.audioContext.close).toHaveBeenCalledOnce();
+    expect(hasWarmSpeakMicrophone()).toBe(false);
+  });
+
+  it('discards ended cached tracks and acquires a fresh stream on the next startSpeakRecording', async () => {
+    const first = createFakeStream();
+    const second = createFakeStream();
+    const third = createFakeStream();
+    const streams = [first.stream, second.stream, third.stream];
+    const env = installBrowserEnvironment({
+      audioContextState: 'running',
+      sampleValue: 0.25,
+      getUserMedia: () => Promise.resolve(streams.shift()!),
+    });
+
+    await warmSpeakMicrophone();
+    expect(hasWarmSpeakMicrophone()).toBe(true);
+
+    // Case 1: track readyState transitions to ended without firing an event.
+    first.track.readyState = 'ended';
+    expect(hasWarmSpeakMicrophone()).toBe(false);
+
+    const rec1 = await startSpeakRecording(vi.fn());
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(first.track.stop).toHaveBeenCalledOnce();
+    rec1.cancel();
+    expect(second.track.stop).not.toHaveBeenCalled();
+    expect(hasWarmSpeakMicrophone()).toBe(true);
+
+    // Case 2: track dispatches the ended event while idle in cache.
+    second.track.emitEnded();
+    expect(hasWarmSpeakMicrophone()).toBe(false);
+    expect(second.track.stop).toHaveBeenCalledOnce();
+
+    const rec2 = await startSpeakRecording(vi.fn());
+    expect(env.getUserMedia).toHaveBeenCalledTimes(3);
+    rec2.cancel();
+    expect(third.track.stop).not.toHaveBeenCalled();
+    expect(hasWarmSpeakMicrophone()).toBe(true);
+
+    releaseSpeakMicrophone();
+    expect(third.track.stop).toHaveBeenCalledOnce();
+  });
+
+  it('shares an in-flight warm getUserMedia when startSpeakRecording is called before warm completes', async () => {
+    let resolveWarm!: (stream: MediaStream) => void;
+    const env = installBrowserEnvironment({
+      audioContextState: 'running',
+      sampleValue: 0.25,
+      getUserMedia: () =>
+        new Promise<MediaStream>((resolve) => {
+          resolveWarm = resolve;
+        }),
+    });
+
+    const warmPromise = warmSpeakMicrophone();
+    const startPromise = startSpeakRecording(vi.fn());
+
+    // Only one getUserMedia request is issued while AudioContext is still activated synchronously.
+    expect(env.getUserMedia).toHaveBeenCalledOnce();
+    expect(env.audioContext.construct).toHaveBeenCalledOnce();
+    expect(env.audioContext.resume).toHaveBeenCalledOnce();
+
+    resolveWarm(env.stream);
+    await warmPromise;
+    const active = await startPromise;
+    vi.advanceTimersByTime(500);
+    const outcome = await active.stop();
+
+    expect(outcome.ok).toBe(true);
+    expect(env.getUserMedia).toHaveBeenCalledOnce();
+    expect(env.track.stop).not.toHaveBeenCalled();
+    expect(hasWarmSpeakMicrophone()).toBe(true);
+  });
+
+  it('falls back to a fresh getUserMedia under user gesture when a shared in-flight warm fails', async () => {
+    let rejectWarm!: (error: Error) => void;
+    const fresh = createFakeStream();
+    let attempt = 0;
+    const env = installBrowserEnvironment({
+      audioContextState: 'running',
+      sampleValue: 0.25,
+      getUserMedia: () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return new Promise<MediaStream>((_resolve, reject) => {
+            rejectWarm = reject;
+          });
+        }
+        return Promise.resolve(fresh.stream);
+      },
+    });
+
+    const warmPromise = warmSpeakMicrophone();
+    const startPromise = startSpeakRecording(vi.fn());
+    expect(env.getUserMedia).toHaveBeenCalledOnce();
+
+    rejectWarm(new Error('gesture required'));
+    await warmPromise;
+
+    const active = await startPromise;
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(isSpeakMicrophoneWarming()).toBe(false);
+    expect(hasWarmSpeakMicrophone()).toBe(true);
+
+    active.cancel();
+    expect(fresh.track.stop).not.toHaveBeenCalled();
+
+    releaseSpeakMicrophone();
+    expect(fresh.track.stop).toHaveBeenCalledOnce();
+  });
+
+  it('evicts and stops a cached warm stream when MediaRecorder fails to start', async () => {
+    const env = installBrowserEnvironment({ throwOnRecorderStart: true });
+
+    await warmSpeakMicrophone();
+    expect(hasWarmSpeakMicrophone()).toBe(true);
+
+    await expect(startSpeakRecording(vi.fn())).rejects.toThrow(MIC_ACCESS_ERROR);
+    expect(env.track.stop).toHaveBeenCalledOnce();
+    expect(env.audioContext.close).toHaveBeenCalledOnce();
+    expect(hasWarmSpeakMicrophone()).toBe(false);
+  });
+
+  it('resolves warmSpeakMicrophone silently when browser media APIs are unavailable', async () => {
+    vi.stubGlobal('navigator', {});
+    vi.stubGlobal('MediaRecorder', undefined);
+
+    const listener = vi.fn();
+    const unsubscribe = subscribeSpeakMicrophoneWarming(listener);
+
+    await expect(warmSpeakMicrophone()).resolves.toBeUndefined();
+    expect(isSpeakMicrophoneWarming()).toBe(false);
+    expect(hasWarmSpeakMicrophone()).toBe(false);
+    expect(listener).not.toHaveBeenCalled();
+
+    unsubscribe();
+  });
+
+  it('supports test controllers without warm/release hooks and with optional warm/release hooks', async () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeSpeakMicrophoneWarming(listener);
+
+    // Controller without warm/release resolves immediately without toggling warming state.
+    (globalThis as SpeakRecorderWindow).__vextoSpeakRecorder = {
+      start: vi.fn(),
+    };
+    await expect(warmSpeakMicrophone()).resolves.toBeUndefined();
+    expect(isSpeakMicrophoneWarming()).toBe(false);
+    expect(listener).not.toHaveBeenCalled();
+    releaseSpeakMicrophone();
+
+    // Controller with warm/release toggles warming state, swallows rejections, and invokes release.
+    let resolveWarm!: () => void;
+    const warm = vi
+      .fn<() => Promise<void>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveWarm = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(new Error('warm failed'));
+    const release = vi.fn();
+
+    (globalThis as SpeakRecorderWindow).__vextoSpeakRecorder = {
+      warm,
+      release,
+      start: vi.fn(),
+    };
+
+    const states: boolean[] = [];
+    const unsubscribeStates = subscribeSpeakMicrophoneWarming(() => {
+      states.push(isSpeakMicrophoneWarming());
+    });
+
+    const firstWarm = warmSpeakMicrophone();
+    expect(isSpeakMicrophoneWarming()).toBe(true);
+    expect(warm).toHaveBeenCalledTimes(1);
+    expect(warmSpeakMicrophone()).toBe(firstWarm);
+
+    resolveWarm();
+    await firstWarm;
+    expect(isSpeakMicrophoneWarming()).toBe(false);
+    expect(states).toEqual([true, false]);
+
+    // Rejected controller.warm() is silently swallowed and clears warming.
+    await expect(warmSpeakMicrophone()).resolves.toBeUndefined();
+    expect(isSpeakMicrophoneWarming()).toBe(false);
+    expect(states).toEqual([true, false, true, false]);
+
+    // Releasing during an in-flight controller.warm() clears warming immediately and calls release().
+    let resolveLateWarm!: () => void;
+    warm.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveLateWarm = resolve;
+        }),
+    );
+    const lateWarm = warmSpeakMicrophone();
+    expect(isSpeakMicrophoneWarming()).toBe(true);
+    releaseSpeakMicrophone();
+    expect(isSpeakMicrophoneWarming()).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+
+    resolveLateWarm();
+    await lateWarm;
+    expect(isSpeakMicrophoneWarming()).toBe(false);
+
+    unsubscribe();
+    unsubscribeStates();
   });
 });
