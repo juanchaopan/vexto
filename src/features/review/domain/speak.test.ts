@@ -66,6 +66,7 @@ describe('spoken text normalization and matching', () => {
   it('normalizes NFC, curly apostrophes, case, hyphens, punctuation and whitespace', () => {
     expect(normalizeSpokenText('  Resilient!  ')).toBe('resilient');
     expect(normalizeSpokenText('Well-known,  really?')).toBe('well known really');
+    expect(normalizeSpokenText('Phishing-resistant.')).toBe('phishing resistant');
     expect(normalizeSpokenText('Don\u2019t \u2018stop\u2019.')).toBe("don't stop");
     expect(normalizeSpokenText("'resilient'")).toBe('resilient');
     expect(normalizeSpokenText('\u2018resilient\u2019')).toBe('resilient');
@@ -79,6 +80,10 @@ describe('spoken text normalization and matching', () => {
   it('matches any normalized accepted form and refuses empty transcripts', () => {
     expect(isExactSpokenMatch('Resilient.', ['resilient'])).toBe(true);
     expect(isExactSpokenMatch('well known!', ['well-known'])).toBe(true);
+    expect(isExactSpokenMatch('Phishing resistant!', ['phishing-resistant'])).toBe(true);
+    expect(isExactSpokenMatch('Fishing resistant.', ['phishing-resistant'])).toBe(false);
+    expect(isExactSpokenMatch('Obligation.', ['obligation', 'obligations'])).toBe(true);
+    expect(isExactSpokenMatch('Application.', ['obligation', 'obligations'])).toBe(false);
     expect(isExactSpokenMatch("Don't.", ['don\u2019t'])).toBe(true);
     expect(isExactSpokenMatch('running', ['run', 'ran', 'running'])).toBe(true);
     expect(isExactSpokenMatch('current', ['currant'])).toBe(false);

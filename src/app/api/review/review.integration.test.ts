@@ -39,7 +39,20 @@ vi.mock('next/server', async () =>
 
 const openai = openAiDouble({
   defaults: {
-    homophone_check: () => ({ match: false, reason: 'different pronunciation' }),
+    homophone_check: (data) => {
+      const acceptable = Array.isArray(data.acceptable) ? (data.acceptable as unknown[]) : [];
+      const bestCandidate =
+        acceptable
+          .find((form): form is string => typeof form === 'string' && form.trim().length > 0)
+          ?.trim() ?? 'target';
+      return {
+        heardIpa: '/ˈdɪfrənt/',
+        bestCandidate,
+        candidateIpa: '/ˈtɑːrɡɪt/',
+        reason: 'different pronunciation',
+        match: false,
+      };
+    },
   },
 });
 
@@ -460,7 +473,15 @@ describe('submitting a Speak recording', () => {
       progress: { speak: { round: 0, dueAt: null } },
     });
     openai.answerNextTranscription({ text: 'Current.', languages: ['en'], seconds: 1.2 });
-    openai.answerNext({ output: { match: true, reason: 'Exact homophone in US and UK English.' } });
+    openai.answerNext({
+      output: {
+        heardIpa: '/ˈkɜːrənt/',
+        bestCandidate: 'currant',
+        candidateIpa: '/ˈkɜːrənt/',
+        reason: 'Exact homophone in US and UK English.',
+        match: true,
+      },
+    });
 
     const result = await readSpeak(speakMultipart(card.id));
 
@@ -480,7 +501,15 @@ describe('submitting a Speak recording', () => {
       progress: { speak: { round: 2, dueAt: minutesFromNow(-HOUR) } },
     });
     openai.answerNextTranscription({ text: 'Ship.', languages: ['en'], seconds: 1 });
-    openai.answerNext({ output: { match: false, reason: 'Minimal pair with different vowel.' } });
+    openai.answerNext({
+      output: {
+        heardIpa: '/ʃɪp/',
+        bestCandidate: 'sheep',
+        candidateIpa: '/ʃiːp/',
+        reason: 'Minimal pair with different vowel.',
+        match: false,
+      },
+    });
 
     const result = await readSpeak(speakMultipart(card.id));
 
@@ -611,6 +640,303 @@ describe('submitting a Speak recording', () => {
     await expectApiError(await speakUploadRequest(speakMultipart(card.id)), 'UNAVAILABLE');
     expect(await progressOf(card.id, 'speak')).toEqual({ round: 2, dueAt });
     expect(await receiptCount(member.id)).toBe(0);
+  });
+
+  it('uses blind transcription and an IPA-first strict homophone schema with multi-form matching rules', async () => {
+    const member = await signInAsMember();
+    const phishingCard = await insertReviewCard(member.id, {
+      lemma: 'phishing-resistant',
+      acceptedForms: ['phishing-resistant'],
+      progress: { speak: { round: 0, dueAt: null } },
+    });
+    const currantCard = await insertReviewCard(member.id, {
+      lemma: 'currant',
+      acceptedForms: ['currant', 'currants'],
+      progress: { speak: { round: 0, dueAt: null } },
+    });
+    openai.answerNextTranscription(
+      { text: 'Fishing resistant.', languages: ['en'], seconds: 1.4 },
+      { text: 'Current.', languages: ['en'], seconds: 1.1 },
+    );
+    openai.answerNext(
+      {
+        output: {
+          heardIpa: '/ˈfɪʃɪŋ rɪˈzɪstənt/',
+          bestCandidate: 'phishing-resistant',
+          candidateIpa: '/ˈfɪʃɪŋ rɪˈzɪstənt/',
+          reason: 'ph is pronounced /f/, so both phrases share the exact same pronunciation.',
+          match: true,
+        },
+      },
+      {
+        output: {
+          heardIpa: '/ˈkɜːrənt/',
+          bestCandidate: 'currant',
+          candidateIpa: '/ˈkɜːrənt/',
+          reason: 'Matches the singular acceptable form currant identically.',
+          match: true,
+        },
+      },
+    );
+
+    const phishingResult = await readSpeak(speakMultipart(phishingCard.id));
+    const currantResult = await readSpeak(speakMultipart(currantCard.id));
+
+    expect(phishingResult).toMatchObject({ result: 'correct', answer: 'phishing-resistant' });
+    expect(currantResult).toMatchObject({ result: 'correct', answer: 'currant' });
+    expect(openai.transcriptionRequests).toHaveLength(2);
+    for (const transcriptionRequest of openai.transcriptionRequests) {
+      expect(transcriptionRequest.fieldNames).toEqual([
+        'file',
+        'language',
+        'model',
+        'response_format',
+      ]);
+    }
+
+    const homophoneRequest = openai.requests[0];
+    expect(homophoneRequest).toBeDefined();
+    expect(homophoneRequest.model).toBe('gpt-6-luna');
+    expect(homophoneRequest.reasoning).toEqual({ effort: 'low' });
+    expect(homophoneRequest.store).toBe(false);
+    expect(homophoneRequest.text.format.strict).toBe(true);
+    expect(homophoneRequest.text.format.name).toBe('homophone_check');
+
+    const schema = homophoneRequest.text.format.schema as {
+      properties: Record<string, unknown>;
+      required: string[];
+      additionalProperties: boolean;
+    };
+    const expectedFieldOrder = ['heardIpa', 'bestCandidate', 'candidateIpa', 'reason', 'match'];
+    expect(Object.keys(schema.properties)).toEqual(expectedFieldOrder);
+    expect(schema.required).toEqual(expectedFieldOrder);
+    expect(schema.additionalProperties).toBe(false);
+
+    const instructions = homophoneRequest.instructions.toLowerCase();
+    expect(instructions).toContain('ipa');
+    expect(instructions).toContain('heardipa');
+    expect(instructions).toContain('bestcandidate');
+    expect(instructions).toContain('candidateipa');
+    expect(instructions).toMatch(/any one|single|at least one/);
+    expect(instructions).toMatch(/other entries|other forms|another entry|another form/);
+  });
+
+  it('rejects a 2-field homophone answer missing IPA fields and triggers semantic repair', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'phishing-resistant',
+      acceptedForms: ['phishing-resistant'],
+      progress: { speak: { round: 0, dueAt: null } },
+    });
+    openai.answerNextTranscription({
+      text: 'Fishing resistant.',
+      languages: ['en'],
+      seconds: 1.4,
+    });
+    openai.answerNext(
+      { output: { match: false, reason: 'different pronunciation' } },
+      {
+        output: {
+          heardIpa: '/ˈfɪʃɪŋ rɪˈzɪstənt/',
+          bestCandidate: 'phishing-resistant',
+          candidateIpa: '/ˈfɪʃɪŋ rɪˈzɪstənt/',
+          reason: 'Same pronunciation.',
+          match: true,
+        },
+      },
+    );
+
+    const result = await readSpeak(speakMultipart(card.id));
+
+    expect(result).toMatchObject({ result: 'correct', answer: 'phishing-resistant' });
+    expect(openai.requests).toHaveLength(2);
+  });
+
+  it('passes exact Obligation match without Stage 2 and rejects Application via Stage 2', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'obligation',
+      pos: 'noun',
+      meaningZh: '义务；责任',
+      acceptedForms: ['obligation', 'obligations'],
+      progress: { speak: { round: 0, dueAt: null } },
+    });
+    openai.answerNextTranscription(
+      { text: 'Obligation.', languages: ['en'], seconds: 1.2 },
+      { text: 'Application.', languages: ['en'], seconds: 1.3 },
+    );
+    openai.answerNext({
+      output: {
+        heardIpa: '/ˌæplɪˈkeɪʃən/',
+        bestCandidate: 'obligation',
+        candidateIpa: '/ˌɑːblɪˈɡeɪʃən/',
+        reason: 'Different initial vowel and medial consonants.',
+        match: false,
+      },
+    });
+
+    const exactResult = await readSpeak(speakMultipart(card.id));
+
+    expect(exactResult).toMatchObject({ result: 'correct', answer: 'obligation', round: 1 });
+    expect(openai.transcriptionRequests).toHaveLength(1);
+    expect(openai.requests).toHaveLength(0);
+
+    await setProgress(member.id, card.id, 'speak', 2, minutesFromNow(-HOUR));
+    const mismatchResult = await readSpeak(speakMultipart(card.id));
+
+    expect(mismatchResult).toMatchObject({ result: 'incorrect', answer: 'obligation', round: 1 });
+    expect(openai.transcriptionRequests).toHaveLength(2);
+    expect(openai.requests).toHaveLength(1);
+  });
+
+  it('rejects minimal pairs with blind transcription', async () => {
+    const member = await signInAsMember();
+    const phishingCard = await insertReviewCard(member.id, {
+      lemma: 'phishing-resistant',
+      acceptedForms: ['phishing-resistant'],
+      progress: { speak: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+    const dessertCard = await insertReviewCard(member.id, {
+      lemma: 'dessert',
+      pos: 'noun',
+      meaningZh: '甜点；餐后甜食',
+      acceptedForms: ['dessert'],
+      progress: { speak: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+    openai.answerNextTranscription(
+      { text: 'Fission resistant.', languages: ['en'], seconds: 1.5 },
+      { text: 'Desert.', languages: ['en'], seconds: 1.0 },
+    );
+    openai.answerNext(
+      {
+        output: {
+          heardIpa: '/ˈfɪʃən rɪˈzɪstənt/',
+          bestCandidate: 'phishing-resistant',
+          candidateIpa: '/ˈfɪʃɪŋ rɪˈzɪstənt/',
+          reason: 'Ends in /ən/ instead of /ɪŋ/.',
+          match: false,
+        },
+      },
+      {
+        output: {
+          heardIpa: '/ˈdezərt/',
+          bestCandidate: 'dessert',
+          candidateIpa: '/dɪˈzɜːrt/',
+          reason: 'Stress and vowel quality differ.',
+          match: false,
+        },
+      },
+    );
+
+    const phishingResult = await readSpeak(speakMultipart(phishingCard.id));
+    const dessertResult = await readSpeak(speakMultipart(dessertCard.id));
+
+    expect(phishingResult).toMatchObject({
+      result: 'incorrect',
+      answer: 'phishing-resistant',
+      round: 1,
+    });
+    expect(dessertResult).toMatchObject({ result: 'incorrect', answer: 'dessert', round: 1 });
+    expect(openai.transcriptionRequests).toHaveLength(2);
+    for (const transcriptionRequest of openai.transcriptionRequests) {
+      expect(transcriptionRequest.fieldNames).toEqual([
+        'file',
+        'language',
+        'model',
+        'response_format',
+      ]);
+    }
+    expect(openai.requests).toHaveLength(2);
+  });
+
+  it('fails with 503 UNAVAILABLE and records invalid_output when blank IPA or reason fields fail repair', async () => {
+    const member = await signInAsMember();
+    const dueAt = minutesFromNow(-HOUR);
+    const card = await insertReviewCard(member.id, {
+      lemma: 'phishing-resistant',
+      acceptedForms: ['phishing-resistant'],
+      progress: { speak: { round: 2, dueAt } },
+    });
+    openai.answerNextTranscription({
+      text: 'Fishing resistant.',
+      languages: ['en'],
+      seconds: 1.4,
+    });
+    openai.answerNext(
+      {
+        output: {
+          heardIpa: '   ',
+          bestCandidate: 'phishing-resistant',
+          candidateIpa: '/ˈfɪʃɪŋ rɪˈzɪstənt/',
+          reason: 'Same pronunciation.',
+          match: true,
+        },
+      },
+      {
+        output: {
+          heardIpa: '/ˈfɪʃɪŋ rɪˈzɪstənt/',
+          bestCandidate: 'phishing-resistant',
+          candidateIpa: '/ˈfɪʃɪŋ rɪˈzɪstənt/',
+          reason: '   ',
+          match: true,
+        },
+      },
+    );
+
+    await expectApiError(await speakUploadRequest(speakMultipart(card.id)), 'UNAVAILABLE');
+    expect(openai.requests).toHaveLength(2);
+    expect(openai.requests[1].input.at(-1)?.content).toContain('heardIpa must be non-empty');
+    expect(await progressOf(card.id, 'speak')).toEqual({ round: 2, dueAt });
+    expect(await receiptCount(member.id)).toBe(0);
+    const homophoneUsage = (await cardUsage(card.id)).filter(
+      (row) => row.kind === 'speak_homophone',
+    );
+    expect(homophoneUsage.map((row) => [row.status, row.errorCode])).toEqual([
+      ['failed', 'invalid_output'],
+      ['failed', 'invalid_output'],
+    ]);
+  });
+
+  it('triggers semantic repair when bestCandidate is not in acceptedForms and uses the repaired answer', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'phishing-resistant',
+      acceptedForms: ['phishing-resistant'],
+      progress: { speak: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+    openai.answerNextTranscription({
+      text: 'Fishing.',
+      languages: ['en'],
+      seconds: 1.2,
+    });
+    openai.answerNext(
+      {
+        output: {
+          heardIpa: '/ˈfɪʃɪŋ/',
+          bestCandidate: 'phishing',
+          candidateIpa: '/ˈfɪʃɪŋ/',
+          reason: 'Same pronunciation.',
+          match: true,
+        },
+      },
+      {
+        output: {
+          heardIpa: '/ˈfɪʃɪŋ/',
+          bestCandidate: 'phishing-resistant',
+          candidateIpa: '/ˈfɪʃɪŋ rɪˈzɪstənt/',
+          reason: 'Missing the second word resistant.',
+          match: false,
+        },
+      },
+    );
+
+    const result = await readSpeak(speakMultipart(card.id));
+
+    expect(result).toMatchObject({ result: 'incorrect', answer: 'phishing-resistant', round: 1 });
+    expect(openai.requests).toHaveLength(2);
+    expect(openai.requests[1].input.at(-1)?.content).toContain(
+      'bestCandidate must be one of the entries in acceptable',
+    );
   });
 });
 

@@ -10,6 +10,7 @@ import {
   runTranscription,
   SHAPE_PROBLEM,
   strictObject,
+  verdict,
   type ModelServices,
   type ModelTask,
 } from '../../lookup/index.ts';
@@ -32,24 +33,52 @@ export type SpeakJudgmentInput = {
 };
 
 const homophoneInstructions = [
-  'You judge whether an English speech transcription is an exact homophone of an acceptable target word or phrase.',
+  'You judge whether an English speech transcription is an exact homophone of at least one acceptable target word or phrase.',
   'The user message is a JSON object: "heard" is the raw speech-to-text transcript of a learner speaking one target word or phrase, and "acceptable" is the list of acceptable target forms.',
   DATA_RULE,
-  'Answer with "match" (boolean) and "reason" (brief English explanation):',
-  '- Set "match" to true ONLY when "heard" has the exact same pronunciation in standard American or British English as at least one entry in "acceptable" (ignoring punctuation, capitalization, and spacing differences).',
-  '- Accept true homophones and homophonous phrases (for example "current"/"currant", "sea"/"see", "flour"/"flower", "night"/"knight", "in vein"/"in vain") as well as spoken single-letter or digit homophones (for example "c"/"see", "4"/"four", "2"/"to").',
-  '- Strictly set "match" to false for minimal pairs and near-homophones that differ in any vowel or consonant sound (for example "ship"/"sheep", "see"/"seed", "seed"/"seat", "desert"/"dessert"), for truncated or incomplete words, for extra words, and for mispronunciations.',
+  'Follow these steps in order before setting "match":',
+  '1. Write the standard American or British English IPA pronunciation of "heard" in "heardIpa".',
+  '2. Pick the single closest entry from "acceptable" as "bestCandidate" and write its standard American or British English IPA in "candidateIpa". Do not penalize "heard" because other entries in "acceptable" (such as plural or past-tense variants) have extra sounds; matching any one entry in "acceptable" is sufficient.',
+  '3. Compare "heardIpa" and "candidateIpa" sound by sound in "reason". Remember English spelling-to-sound rules (for example "ph" = /f/ as in "phishing"/"fishing", and silent letters like "kn" = /n/ in "knight"/"night").',
+  '4. Set "match" to true ONLY if "heard" has the exact same pronunciation in standard American or British English as "bestCandidate" (ignoring punctuation, capitalization, hyphens, and spacing). Accept true homophones, homophonous phrases (for example "current"/"currant", "sea"/"see", "flour"/"flower", "night"/"knight", "in vein"/"in vain", "fishing resistant"/"phishing-resistant"), and spoken single-letter or digit homophones (for example "c"/"see", "4"/"four", "2"/"to"). Strictly set "match" to false for minimal pairs or near-homophones differing in any vowel or consonant sound (for example "ship"/"sheep", "see"/"seed", "seed"/"seat", "fission"/"phishing", "resistance"/"resistant", "desert"/"dessert", "advise"/"advice", "lose"/"loose"), truncated words, extra words, or mispronunciations.',
 ].join('\n');
 
 const homophoneSchema = strictObject({
-  match: { type: 'boolean' },
+  heardIpa: { type: 'string' },
+  bestCandidate: { type: 'string' },
+  candidateIpa: { type: 'string' },
   reason: { type: 'string' },
+  match: { type: 'boolean' },
 });
 
 const homophoneAnswer = z.strictObject({
+  heardIpa: z.string(),
+  bestCandidate: z.string(),
+  candidateIpa: z.string(),
+  reason: z.string(),
   match: z.boolean(),
-  reason: z.string().trim().min(1),
 });
+
+const HOMOPHONE_TEXT_FIELDS = ['heardIpa', 'bestCandidate', 'candidateIpa', 'reason'] as const;
+
+function homophoneProblems(
+  answer: z.infer<typeof homophoneAnswer>,
+  acceptedForms: readonly string[],
+): string[] {
+  const problems: string[] = [];
+  for (const field of HOMOPHONE_TEXT_FIELDS) {
+    if (answer[field].trim().length === 0) {
+      problems.push(`${field} must be non-empty`);
+    }
+  }
+  if (
+    answer.bestCandidate.trim().length > 0 &&
+    !isExactSpokenMatch(answer.bestCandidate, acceptedForms)
+  ) {
+    problems.push('bestCandidate must be one of the entries in acceptable');
+  }
+  return problems;
+}
 
 function homophoneTask(input: {
   ownerId: string;
@@ -72,7 +101,7 @@ function homophoneTask(input: {
       if (!parsed.success) {
         return { ok: false, problems: [SHAPE_PROBLEM] };
       }
-      return { ok: true, value: parsed.data.match };
+      return verdict(homophoneProblems(parsed.data, input.acceptedForms), () => parsed.data.match);
     },
   };
 }
