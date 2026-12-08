@@ -101,32 +101,39 @@ async function playExampleStep(
 
 async function runSpeakAutoAdvance(token: number, options: SpeakAutoAdvanceOptions): Promise<void> {
   const isRunCurrent = () => active && activeToken === token && options.isCurrent();
-  if (!isRunCurrent()) {
-    finishRun(token);
-    return;
-  }
+  let shouldAdvance = false;
+  try {
+    if (!isRunCurrent()) {
+      return;
+    }
 
-  const wordStatus = await playStep(
-    options.queryClient,
-    { kind: 'card-word', cardId: options.cardId },
-    isRunCurrent,
-  );
-  if (wordStatus === 'stop') {
-    finishRun(token);
-    return;
-  }
+    const wordStatus = await playStep(
+      options.queryClient,
+      { kind: 'card-word', cardId: options.cardId },
+      isRunCurrent,
+    );
+    if (wordStatus === 'stop') {
+      return;
+    }
 
-  const exampleStatus = await playExampleStep(token, options, wordStatus === 'ended', isRunCurrent);
-  if (exampleStatus === 'stop') {
-    finishRun(token);
-    return;
-  }
+    const exampleStatus = await playExampleStep(
+      token,
+      options,
+      wordStatus === 'ended',
+      isRunCurrent,
+    );
+    if (exampleStatus === 'stop') {
+      return;
+    }
 
-  const anyPlayed = wordStatus === 'ended' || exampleStatus === 'ended';
-  const delay = anyPlayed ? SPEAK_AUTO_STEP_DELAY_MS : SPEAK_AUTO_FALLBACK_DELAY_MS;
-  const waited = await waitForDelay(delay, token);
-  finishRun(token);
-  if (waited && options.isCurrent()) {
+    const anyPlayed = wordStatus === 'ended' || exampleStatus === 'ended';
+    const delay = anyPlayed ? SPEAK_AUTO_STEP_DELAY_MS : SPEAK_AUTO_FALLBACK_DELAY_MS;
+    const waited = await waitForDelay(delay, token);
+    shouldAdvance = waited && options.isCurrent();
+  } finally {
+    finishRun(token);
+  }
+  if (shouldAdvance) {
     options.onAdvance();
   }
 }

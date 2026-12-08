@@ -286,21 +286,12 @@ export function playSpeechSilently(
   locator: SpeechLocator,
 ): Promise<SilentSpeechOutcome> {
   return new Promise<SilentSpeechOutcome>((resolve) => {
-    let settled = false;
-    const settle = (outcome: SilentSpeechOutcome) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      resolve(outcome);
-    };
-
     void fetchAndPlay(queryClient, locator, {
-      onCancelled: () => settle('cancelled'),
-      onPlaybackError: () => settle('failed'),
-      onEnded: () => settle('ended'),
+      onCancelled: () => resolve('cancelled'),
+      onPlaybackError: () => resolve('failed'),
+      onEnded: () => resolve('ended'),
     }).catch((error: unknown) => {
-      settle(isAccessError(error) ? 'access-error' : 'failed');
+      resolve(isAccessError(error) ? 'access-error' : 'failed');
     });
   });
 }

@@ -93,19 +93,14 @@ function useSpeakAudioSession(mode: ReviewableMode): void {
       releaseSpeakMicrophone();
       stopSpeech();
     };
-    const offSignOut = onSignOut(() => {
-      cancelSpeakAutoAdvance({ stopAudio: false });
-      releaseSpeakMicrophone();
-    });
+    const offSignOut = onSignOut(releaseSpeakMicrophone);
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', onPageHide);
     return () => {
       offSignOut();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', onPageHide);
-      cancelSpeakAutoAdvance({ stopAudio: false });
       releaseSpeakMicrophone();
-      stopSpeech();
     };
   }, [mode]);
 }
@@ -120,10 +115,6 @@ export function ReviewScreen({ mode }: { mode: ReviewableMode }) {
   useSpeakAudioSession(mode);
 
   const returnToList = useCallback(() => {
-    if (mode === 'speak') {
-      cancelSpeakAutoAdvance({ stopAudio: false });
-      stopSpeech();
-    }
     leaveReview(mode);
     returnToVocabulary(modeButtonSelector(mode));
     close();

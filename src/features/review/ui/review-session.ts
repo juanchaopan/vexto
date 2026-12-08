@@ -90,7 +90,8 @@ export function beginReview(mode: ReviewableMode): void {
 /** The screen is hidden or gone. */
 export function leaveReview(mode: ReviewableMode): void {
   if (mode === 'speak') {
-    cancelSpeakAutoAdvance({ stopAudio: true });
+    cancelSpeakAutoAdvance();
+    stopSpeech();
   }
   revokeClip(sessions[mode].getState().recorded);
   sessions[mode].setState({ active: false, ...unanswered });
