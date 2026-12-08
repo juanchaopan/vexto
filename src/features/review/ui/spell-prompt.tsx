@@ -8,7 +8,13 @@
 // at most 80 characters and is read-only once the answer is sent. Words on either side of a blank
 // can be looked up; a selection that reaches into a blank says
 // `Select words on one side of the blank.` and asks nothing.
-import { useCallback, useEffect, useRef, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+} from 'react';
 import { ExampleCarousel } from '../../../lib/ui/example-carousel.tsx';
 import {
   blurEditableOnEscape,
@@ -59,6 +65,35 @@ type AnswerFieldProps = {
   onPlayExample: () => void;
 };
 
+function handleAnswerEnterKey(
+  event: ReactKeyboardEvent<HTMLInputElement>,
+  onPlayExample: () => void,
+): void {
+  const overlayOpen = hasOpenOverlay();
+  if (event.shiftKey || overlayOpen) {
+    event.preventDefault();
+  }
+  if (event.shiftKey && !overlayOpen && !event.repeat) {
+    onPlayExample();
+  }
+}
+
+function handleAnswerFieldKeyDown(
+  event: ReactKeyboardEvent<HTMLInputElement>,
+  onPlayExample: () => void,
+): void {
+  if (event.defaultPrevented || hasModifier(event) || isComposingEvent(event)) {
+    return;
+  }
+  if (event.key === 'Enter') {
+    handleAnswerEnterKey(event, onPlayExample);
+    return;
+  }
+  if (!event.shiftKey && event.key === 'Escape' && !hasOpenOverlay()) {
+    blurEditableOnEscape(event.nativeEvent);
+  }
+}
+
 function AnswerField({ inputRef, onPlayExample }: AnswerFieldProps) {
   const text = useSession('spell', (session) => session.text);
   const locked = useSession('spell', isLocked);
@@ -89,26 +124,7 @@ function AnswerField({ inputRef, onPlayExample }: AnswerFieldProps) {
         spellCheck={false}
         enterKeyHint="send"
         onChange={(event) => writeAnswer('spell', event.target.value)}
-        onKeyDown={(event) => {
-          if (
-            event.defaultPrevented ||
-            hasModifier(event) ||
-            hasOpenOverlay() ||
-            isComposingEvent(event)
-          ) {
-            return;
-          }
-          if (event.shiftKey && event.key === 'Enter') {
-            event.preventDefault();
-            if (!event.repeat) {
-              onPlayExample();
-            }
-            return;
-          }
-          if (!event.shiftKey && event.key === 'Escape') {
-            blurEditableOnEscape(event.nativeEvent);
-          }
-        }}
+        onKeyDown={(event) => handleAnswerFieldKeyDown(event, onPlayExample)}
       />
     </label>
   );

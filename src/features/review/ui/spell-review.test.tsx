@@ -1666,4 +1666,230 @@ describe('the Spell review', () => {
       await verifyCleanup('post-example-wait', trigger);
     }
   });
+
+  it('preserves manual Play example and suppresses auto-advance when triggered while submit is in flight', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const pendingSubmit = deferredResponse();
+    const sent = await openSpell(
+      spellDeck(['card-1', '提交中重听'], ['card-2', '下一题']),
+      submitRoute(() => pendingSubmit.promise),
+      cardWordUrlRoute(),
+    );
+    await screen.findByText('提交中重听');
+
+    await answer('resilient');
+    await waitFor(() => expect(submits(sent)).toHaveLength(1));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-card-1-example-1.mp3'));
+    const pausesBefore = speech.pauseCount;
+    const playbacksBefore = playbackRequests(sent).length;
+
+    await act(async () => {
+      pendingSubmit.resolve(resultAnswer({ round: 3 }));
+      await Promise.resolve();
+    });
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(speech.src).toBe('https://audio.test/ex-card-1-example-1.mp3');
+    expect(speech.pauseCount).toBe(pausesBefore);
+    expect(playbackRequests(sent)).toHaveLength(playbacksBefore);
+
+    act(() => speech.dispatchEvent(new Event('ended')));
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
+    });
+    expect(screen.getByText('提交中重听')).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(1);
+  });
+
+  it('suppresses auto-playback and auto-advance when word lookup or Select words happens while submit is in flight', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const pendingLookupSubmit = deferredResponse();
+    const pendingSelectionSubmit = deferredResponse();
+    let submitCount = 0;
+    const sent = await openSpell(
+      spellDeck(['card-1', '提交中查词'], ['card-2', '提交中选词']),
+      submitRoute(() => {
+        submitCount += 1;
+        return submitCount === 1 ? pendingLookupSubmit.promise : pendingSelectionSubmit.promise;
+      }),
+      cardWordUrlRoute(),
+    );
+
+    const resolveAndExpectSuppressed = async (
+      pending: ReturnType<typeof deferredResponse>,
+      meaning: string,
+      expectedNextCount: number,
+    ) => {
+      await act(async () => {
+        pending.resolve(resultAnswer({ round: 3 }));
+        await Promise.resolve();
+      });
+      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      await act(async () => {
+        await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
+      });
+      expect(playbackRequests(sent)).toHaveLength(0);
+      expect(speech.src).toBe('');
+      expect(screen.getByText(meaning)).toBeVisible();
+      expect(nextRequests(sent)).toHaveLength(expectedNextCount);
+    };
+
+    // 1. Word lookup while submit is in flight suppresses auto-playback and auto-advance.
+    await screen.findByText('提交中查词');
+    await answer('resilient');
+    await waitFor(() => expect(submits(sent)).toHaveLength(1));
+    await userEvent.click(
+      within(screen.getByRole('group', { name: 'Examples' })).getByText('city'),
+    );
+    expect(lookUp).toHaveBeenCalledOnce();
+    await resolveAndExpectSuppressed(pendingLookupSubmit, '提交中查词', 1);
+
+    // 2. Opening Select words while submit is in flight suppresses auto-playback and auto-advance.
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('提交中选词');
+    await answer('resilient');
+    await waitFor(() => expect(submits(sent)).toHaveLength(2));
+    await userEvent.click(screen.getByRole('button', { name: 'Select words for lookup' }));
+    expect(openSelectionTool).toHaveBeenCalledOnce();
+    await resolveAndExpectSuppressed(pendingSelectionSubmit, '提交中选词', 2);
+  });
+
+  it('cancels auto-advance on in-flight example switch and plays the example selected at submit time when uninterrupted', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const pendingFirst = deferredResponse();
+    const pendingSecond = deferredResponse();
+    let submitCount = 0;
+    const sent = await openSpell(
+      spellDeck(['card-1', '先切例句再提交'], ['card-2', '提交中切例句']),
+      submitRoute(() => {
+        submitCount += 1;
+        return submitCount === 1 ? pendingFirst.promise : pendingSecond.promise;
+      }),
+      cardWordUrlRoute(),
+    );
+
+    // 1. Switching example BEFORE submit plays the selected example (example-2) when resolved.
+    await screen.findByText('先切例句再提交');
+    await userEvent.click(screen.getByRole('button', { name: 'Next example' }));
+    expect(screen.getByText('2 / 2')).toBeVisible();
+    await answer('resilient');
+    await waitFor(() => expect(submits(sent)).toHaveLength(1));
+    await act(async () => {
+      pendingFirst.resolve(resultAnswer({ round: 3 }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+    act(() => speech.dispatchEvent(new Event('ended')));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-card-1-example-2.mp3'), {
+      timeout: 1500,
+    });
+    act(() => speech.dispatchEvent(new Event('ended')));
+    expect(await screen.findByText('提交中切例句', {}, { timeout: 1500 })).toBeVisible();
+
+    // 2. Switching example WHILE submit is in flight cancels auto-playback and auto-advance.
+    const playbacksAfterFirst = playbackRequests(sent).length;
+    await answer('resilient');
+    await waitFor(() => expect(submits(sent)).toHaveLength(2));
+    await userEvent.click(screen.getByRole('button', { name: 'Next example' }));
+    expect(screen.getByText('2 / 2')).toBeVisible();
+    await act(async () => {
+      pendingSecond.resolve(resultAnswer({ round: 3 }));
+      await Promise.resolve();
+    });
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
+    });
+    expect(playbackRequests(sent)).toHaveLength(playbacksAfterFirst);
+    expect(screen.getByText('提交中切例句')).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(2);
+  });
+
+  it('suppresses auto-playback and auto-advance while an overlay is already open or opens before advancing', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const sent = await openSpell(
+      spellDeck(['card-1', '浮层已开提交'], ['card-2', '浮层中途打开']),
+      submitRoute(() => resultAnswer({ round: 3 })),
+      cardWordUrlRoute(),
+    );
+
+    // 1. Submitting while a lookup layer is already open displays the result without auto-play/advance.
+    await screen.findByText('浮层已开提交');
+    const lookupLayer = document.createElement('div');
+    lookupLayer.setAttribute('data-lookup-layer', '');
+    document.body.append(lookupLayer);
+    try {
+      await answer('resilient');
+      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      await act(async () => {
+        await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
+      });
+      expect(playbackRequests(sent)).toHaveLength(0);
+      expect(speech.src).toBe('');
+      expect(screen.getByText('浮层已开提交')).toBeVisible();
+      expect(nextRequests(sent)).toHaveLength(1);
+    } finally {
+      lookupLayer.remove();
+    }
+
+    // 2. Opening a dialog overlay before auto-advance fires prevents advancing underneath the overlay.
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('浮层中途打开');
+    await answer('resilient');
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-2.mp3'));
+    act(() => speech.dispatchEvent(new Event('ended')));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-card-2-example-1.mp3'), {
+      timeout: 1500,
+    });
+
+    const dialog = document.createElement('dialog');
+    dialog.setAttribute('open', '');
+    document.body.append(dialog);
+    try {
+      act(() => speech.dispatchEvent(new Event('ended')));
+      await act(async () => {
+        await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
+      });
+      expect(screen.getByText('浮层中途打开')).toBeVisible();
+      expect(nextRequests(sent)).toHaveLength(2);
+    } finally {
+      dialog.remove();
+    }
+  });
+
+  it('does not submit or play example on Shift+Enter or Enter inside editable Your answer while a lookup layer is open', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const sent = await openQuestion(
+      submitRoute(() => resultAnswer({ round: 3 })),
+      cardWordUrlRoute(),
+    );
+
+    const input = field();
+    await userEvent.fill(input, 'resil');
+    input.focus();
+
+    const lookupLayer = document.createElement('div');
+    lookupLayer.setAttribute('data-lookup-layer', '');
+    document.body.append(lookupLayer);
+    try {
+      await userEvent.keyboard('{Shift>}{Enter}{/Shift}');
+      expect(submits(sent)).toHaveLength(0);
+      expect(playbackRequests(sent)).toHaveLength(0);
+      expect(speech.src).toBe('');
+
+      await userEvent.keyboard('{Enter}');
+      expect(submits(sent)).toHaveLength(0);
+      expect(playbackRequests(sent)).toHaveLength(0);
+      expect(input).toHaveValue('resil');
+      expect(input).not.toHaveAttribute('readonly');
+    } finally {
+      lookupLayer.remove();
+    }
+  });
 });

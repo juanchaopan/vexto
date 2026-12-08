@@ -148,6 +148,20 @@ async function runReviewAutoAdvance(
   }
 }
 
+/**
+ * Reserves an epoch for a pending post-judgment auto-advance run before a submit request resolves.
+ * Any subsequent cancellation or new run advances the epoch and invalidates this reservation.
+ */
+export function reserveReviewAutoAdvance(): number {
+  cancelReviewAutoAdvance({ stopAudio: false });
+  return activeToken;
+}
+
+/** Whether a reservation from `reserveReviewAutoAdvance()` has not been invalidated. */
+export function isReviewAutoAdvanceReserved(epoch: number): boolean {
+  return !active && activeToken === epoch;
+}
+
 /** Starts a post-judgment review auto-playback and auto-advance sequence, replacing any prior run. */
 export function startReviewAutoAdvance(options: ReviewAutoAdvanceOptions): void {
   cancelReviewAutoAdvance({ stopAudio: false });
