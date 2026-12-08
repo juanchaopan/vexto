@@ -64,20 +64,20 @@ Cache-Control: no-store
 - `requestId` 和日志里的请求对应。
 - `details` 只在下表写了的代码里出现。
 
-| 状态 | 代码                 | 什么时候                                                                                                       | `retryable` |
-| ---- | -------------------- | -------------------------------------------------------------------------------------------------------------- | ----------- |
-| 401  | `UNAUTHENTICATED`    | 没登录或会话过期                                                                                               | 否          |
-| 403  | `NOT_A_MEMBER`       | 不在名单里或已被取消                                                                                           | 否          |
-| 403  | `TERMS_REQUIRED`     | 没确认当前版本的条款                                                                                           | 否          |
-| 404  | `NOT_FOUND`          | 资源不存在、不属于当前用户，或文章还没准备好、已被淘汰                                                         | 否          |
-| 409  | `CONFLICT`           | 资源在别处被改动或删除、复习题还没到期或已完成、确认的条款版本不是当前版本                                     | 否          |
-| 409  | `OPERATION_MISMATCH` | 同一个 `operationId` 对应了不同的请求                                                                          | 否          |
-| 409  | `DUPLICATE_WORD`     | 保存时已有同一个意思的词卡；`details.savedCard` 是 `{ id, lemma, pos, meaningZh, examples, updatedAt }`        | 否          |
-| 409  | `SELECTION_CHANGED`  | 批量删除时所选的词有的已经不存在；`details.missingIds` 列出它们                                                | 否          |
-| 422  | `INVALID_INPUT`      | 输入格式或含义无效，例如参数不在取值范围、选区为空或超过 8 个词或 80 个字符、录音为空/超 1 MB/不在 MIME 白名单 | 否          |
-| 422  | `HIDDEN_RANGE`       | 查词的选区和 Spell 题挖空的目标词重叠                                                                          | 否          |
-| 500  | `INTERNAL`           | 没有预料到的错误                                                                                               | 是          |
-| 503  | `UNAVAILABLE`        | AI、语音转写、朗读服务或对象存储不可用、超时，或 AI 的输出重做后仍不合格                                       | 是          |
+| 状态 | 代码                 | 什么时候                                                                                                               | `retryable` |
+| ---- | -------------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------- |
+| 401  | `UNAUTHENTICATED`    | 没登录或会话过期                                                                                                       | 否          |
+| 403  | `NOT_A_MEMBER`       | 不在名单里或已被取消                                                                                                   | 否          |
+| 403  | `TERMS_REQUIRED`     | 没确认当前版本的条款                                                                                                   | 否          |
+| 404  | `NOT_FOUND`          | 资源不存在、不属于当前用户，或文章还没准备好、已被淘汰                                                                 | 否          |
+| 409  | `CONFLICT`           | 资源在别处被改动或删除、复习题还没到期或已完成、确认的条款版本不是当前版本                                             | 否          |
+| 409  | `OPERATION_MISMATCH` | 同一个 `operationId` 对应了不同的请求                                                                                  | 否          |
+| 409  | `DUPLICATE_WORD`     | 保存时已有同一个意思的词卡；`details.savedCard` 是 `{ id, lemma, pos, meaningZh, examples, updatedAt }`                | 否          |
+| 409  | `SELECTION_CHANGED`  | 批量删除时所选的词有的已经不存在；`details.missingIds` 列出它们                                                        | 否          |
+| 422  | `INVALID_INPUT`      | 输入格式或含义无效，例如参数不在取值范围、选区为空或超过 8 个词或 80 个字符、已上传的录音为空/超 1 MB/不在 MIME 白名单 | 否          |
+| 422  | `HIDDEN_RANGE`       | 查词的选区和 Spell 题挖空的目标词重叠                                                                                  | 否          |
+| 500  | `INTERNAL`           | 没有预料到的错误                                                                                                       | 是          |
+| 503  | `UNAVAILABLE`        | AI、语音转写、朗读服务或对象存储不可用、超时，或 AI 的输出重做后仍不合格                                               | 是          |
 
 下面每个接口的“错误”一栏只列 401、403 以外的代码；500 每个接口都可能有。
 
@@ -329,14 +329,14 @@ Cache-Control: no-store
 | 响应 | 200 `{ result, answer, round, dueAt }`；`result` 是 `correct` 或 `incorrect`；`answer` 是可以公开的正确答案（Spell 是词条，Translate 是正确选项的中文）                                                                |
 | 错误 | 404（词卡不存在或不属于当前用户）、409 `CONFLICT`（还没到期、已完成、被另一台设备先答了，或者选项不在这张卡现有的选项里：出题后词卡被替换过）、422（正文无效：答案为空、太长，`optionId` 不是 UUID，模式和答案对不上） |
 
-### 提交 Speak 录音
+### 提交 Speak 答案
 
-| 项   | 内容                                                                                                                                                                                                                                                                               |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 路径 | `POST /api/review/speak`                                                                                                                                                                                                                                                           |
-| 请求 | `multipart/form-data`，只能包含三个字段：`operationId`（UUID）、`cardId`（UUID）、`audio`（非空文件，大小不超过 1 MB，主 MIME 类型在 `audio/webm`、`audio/mp4`、`audio/m4a`、`audio/mpeg`、`audio/wav`、`audio/ogg` 白名单内，忽略 `;codecs=...` 参数）                            |
-| 响应 | 200：判为有效时 `{ result: 'correct' \| 'incorrect', answer, round, dueAt }`（`answer` 是词条，和 Spell 相同）；判为无效录音时 `{ result: 'invalid' }`（复习进度不变，不写去重回执）                                                                                               |
-| 错误 | 404（词卡不存在或不属于当前用户）、409 `CONFLICT`（还没到期、已完成或被另一台设备先答了）、409 `OPERATION_MISMATCH`、422 `INVALID_INPUT`（字段缺失/多余、ID 不是 UUID、音频为空、超过 1 MB 或 MIME 不在白名单）、503 `UNAVAILABLE`（转写或同音词判定不可用、超时或重做后仍不合格） |
+| 项   | 内容                                                                                                                                                                                                                                                                                                                                         |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 路径 | `POST /api/review/speak`                                                                                                                                                                                                                                                                                                                     |
+| 请求 | `multipart/form-data`，包含 `operationId`（UUID）、`cardId`（UUID）和可选的 `audio` 字段（不传 `audio` 即空答案提交，直接判错；传入 `audio` 时必须是非空文件，大小不超过 1 MB，主 MIME 类型在 `audio/webm`、`audio/mp4`、`audio/m4a`、`audio/mpeg`、`audio/wav`、`audio/ogg` 白名单内，忽略 `;codecs=...` 参数；不允许额外或重复字段）       |
+| 响应 | 200：空答案提交直接返回 `{ result: 'incorrect', answer, round, dueAt }`（跳过 OpenAI 转写与同音词判定，不产生 AI 用量）；带录音提交判为有效时返回 `{ result: 'correct' \| 'incorrect', answer, round, dueAt }`（`answer` 是词条，和 Spell 相同），判为无效录音时返回 `{ result: 'invalid' }`（复习进度不变，不写去重回执）                   |
+| 错误 | 404（词卡不存在或不属于当前用户）、409 `CONFLICT`（还没到期、已完成或被另一台设备先答了）、409 `OPERATION_MISMATCH`、422 `INVALID_INPUT`（`operationId`/`cardId` 缺失、字段多余或重复、ID 不是 UUID，或传入 `audio` 时非文件/为空/超过 1 MB/MIME 不在白名单）、503 `UNAVAILABLE`（带录音提交时转写或同音词判定不可用、超时或重做后仍不合格） |
 
 原始录音只在请求内存中流转，判定完成后立即丢弃，不落盘、不入库、不传对象存储。
 
@@ -474,4 +474,4 @@ Loaded Supertonic 3 model from .models/supertonic-3/aafc6e32416a594460b32413efc4
 Summary: total=120 synthesized=45 missing=0 skipped_ready=75 skipped_invalid=0 failed=0
 ```
 
-Last changed: #53 (2026-12-06)
+Last changed: #65 (2026-12-07)

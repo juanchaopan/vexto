@@ -308,7 +308,7 @@ CHECK：`state = 'ready'` 时 `byte_size` 和 `duration_ms` 非空。`retiring` 
 
 主键：`(owner_id, operation_id)`。索引：`(created_at)`，用于清理。
 
-`kind` 的取值：`lookup.create`、`lookup.refresh-example`、`grammar.refresh`、`vocabulary.save`、`vocabulary.replace`、`vocabulary.refresh-example`、`vocabulary.delete`、`vocabulary.bulk-delete`、`review.submit`。Speak 判定为 `correct` 或 `incorrect` 时也复用 `review.submit`，其 `request_digest` 由 `{ cardId, mode: 'speak', audioSha256 }` 计算，不保存原始录音；判为 `invalid` 时不写回执。
+`kind` 的取值：`lookup.create`、`lookup.refresh-example`、`grammar.refresh`、`vocabulary.save`、`vocabulary.replace`、`vocabulary.refresh-example`、`vocabulary.delete`、`vocabulary.bulk-delete`、`review.submit`。Speak 判定为 `correct` 或 `incorrect` 时（含空答案直接判错）也复用 `review.submit`，其 `request_digest` 由 `{ cardId, mode: 'speak', audioSha256 }` 计算（带录音时为录音的 SHA-256 十六进制字符串，空答案提交时为 `null`），不保存原始录音；判为 `invalid` 时不写回执。
 
 ### usage_records
 
@@ -352,4 +352,4 @@ CHECK：`state = 'ready'` 时 `byte_size` 和 `duration_ms` 非空。`retiring` 
 | 回执超过 24 小时       | 删除这一行                                                                                                                                                                                                                                                           |                                                         |
 | 条目超过 180 天        | 删除 `seen_items` 的这一行                                                                                                                                                                                                                                           | 文章本身                                                |
 
-Last changed: #46 (2026-12-05)
+Last changed: #65 (2026-12-07)
