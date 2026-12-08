@@ -1,9 +1,10 @@
 // The requests of the review endpoints (.docs/design/interfaces.md, 复习): the mode of
 // `GET /api/review/next`, the JSON body of `POST /api/review/submit` (Spell and Translate), and
-// the multipart form of `POST /api/review/speak` (Speak). A Spell answer is text of at most 80
-// characters with something in it; a Translate answer names an option by its ID; a Speak
-// submission carries operationId, cardId and an optional non-empty whitelisted audio file up to
-// 1 MiB (omitting audio submits an empty answer). Extra or repeated fields are invalid input.
+// the multipart form of `POST /api/review/speak` (Speak). A Spell answer is text of 0–80
+// characters (empty or blank text is judged incorrect); a Translate answer names an option by its
+// ID; a Speak submission carries operationId, cardId and an optional non-empty whitelisted audio
+// file up to 1 MiB (omitting audio submits an empty answer). Extra or repeated fields are invalid
+// input.
 import { z } from 'zod';
 import { ApiError } from '../../../lib/api/errors.ts';
 import { databaseText, parseInput, queryObject } from '../../../lib/api/route.ts';
@@ -20,11 +21,7 @@ export function nextQuestionRequest(params: URLSearchParams): ReviewableMode {
   return parseInput(modeParams, queryObject(params)).mode;
 }
 
-// An answer of only spaces is no answer.
-const spelling = databaseText(SPELL_ANSWER_MAX_LENGTH).refine(
-  (text) => text.trim() !== '',
-  'must not be empty',
-);
+const spelling = databaseText(SPELL_ANSWER_MAX_LENGTH);
 
 export const submitRequest = z.discriminatedUnion('mode', [
   z.strictObject({

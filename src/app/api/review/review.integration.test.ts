@@ -419,6 +419,103 @@ describe('submitting an answer', () => {
     await expectApiError(await submitRequest(choice(card.id, randomUUID())), 'CONFLICT');
     expect(await progressOf(card.id, 'translate')).toEqual({ round: 0, dueAt: null });
   });
+
+  it('marks an empty or blank Spell submission incorrect and reschedules in 10 minutes', async () => {
+    const member = await signInAsMember();
+    const dueCard = await insertReviewCard(member.id, {
+      lemma: 'resilient',
+      progress: { spell: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+    const blankCard = await insertReviewCard(member.id, {
+      lemma: 'currant',
+      progress: { spell: { round: 3, dueAt: minutesFromNow(-HOUR) } },
+    });
+    const newCard = await insertReviewCard(member.id, {
+      lemma: 'ephemeral',
+      progress: { spell: { round: 0, dueAt: null } },
+    });
+
+    const emptyResult = await readSubmit(spelling(dueCard.id, ''));
+    expect(emptyResult).toMatchObject({ result: 'incorrect', answer: 'resilient', round: 1 });
+    expect(offFrom(emptyResult.dueAt, 10 * 60_000)).toBeLessThan(60_000);
+    const dueProgress = await progressOf(dueCard.id, 'spell');
+    expect(dueProgress.round).toBe(1);
+    expect(dueProgress.dueAt?.toISOString()).toBe(emptyResult.dueAt);
+
+    const blankResult = await readSubmit(spelling(blankCard.id, '   '));
+    expect(blankResult).toMatchObject({ result: 'incorrect', answer: 'currant', round: 2 });
+    expect(offFrom(blankResult.dueAt, 10 * 60_000)).toBeLessThan(60_000);
+    const blankProgress = await progressOf(blankCard.id, 'spell');
+    expect(blankProgress.round).toBe(2);
+    expect(blankProgress.dueAt?.toISOString()).toBe(blankResult.dueAt);
+
+    const newResult = await readSubmit(spelling(newCard.id, ''));
+    expect(newResult).toMatchObject({ result: 'incorrect', answer: 'ephemeral', round: 0 });
+    expect(offFrom(newResult.dueAt, 10 * 60_000)).toBeLessThan(60_000);
+    const newProgress = await progressOf(newCard.id, 'spell');
+    expect(newProgress.round).toBe(0);
+    expect(newProgress.dueAt?.toISOString()).toBe(newResult.dueAt);
+    expect(await readCounts()).toMatchObject({ spell: { due: 0, new: 0 } });
+    expect(await stateOf(newCard.id, newCard.lemma)).toEqual(['ongoing']);
+  });
+
+  it('replays an empty or blank Spell submission by operationId and rejects mismatched reuse', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'resilient',
+      progress: { spell: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+    const blankCard = await insertReviewCard(member.id, {
+      lemma: 'currant',
+      progress: { spell: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+
+    const emptyBody = spelling(card.id, '');
+    const firstEmpty = await readSubmit(emptyBody);
+    const replayEmpty = await readSubmit(emptyBody);
+
+    expect(replayEmpty).toEqual(firstEmpty);
+    expect((await progressOf(card.id, 'spell')).round).toBe(1);
+    await expectApiError(
+      await submitRequest({ ...emptyBody, answer: { text: 'resilient' } }),
+      'OPERATION_MISMATCH',
+    );
+    await expectApiError(
+      await submitRequest({ ...emptyBody, answer: { text: '   ' } }),
+      'OPERATION_MISMATCH',
+    );
+
+    const blankBody = spelling(blankCard.id, '   ');
+    const firstBlank = await readSubmit(blankBody);
+    const replayBlank = await readSubmit(blankBody);
+
+    expect(replayBlank).toEqual(firstBlank);
+    expect((await progressOf(blankCard.id, 'spell')).round).toBe(1);
+    await expectApiError(
+      await submitRequest({ ...blankBody, answer: { text: '' } }),
+      'OPERATION_MISMATCH',
+    );
+  });
+
+  it('refuses an empty or blank Spell submission for a missing, not-due or complete card', async () => {
+    const member = await signInAsMember();
+    const later = minutesFromNow(HOUR);
+    const notDue = await insertReviewCard(member.id, {
+      progress: { spell: { round: 3, dueAt: later } },
+    });
+    const complete = await insertReviewCard(member.id, {
+      progress: { spell: { round: 7, dueAt: null } },
+    });
+
+    await expectApiError(await submitRequest(spelling(randomUUID(), '')), 'NOT_FOUND');
+    await expectApiError(await submitRequest(spelling(randomUUID(), '   ')), 'NOT_FOUND');
+    await expectApiError(await submitRequest(spelling(notDue.id, '')), 'CONFLICT');
+    await expectApiError(await submitRequest(spelling(notDue.id, '   ')), 'CONFLICT');
+    await expectApiError(await submitRequest(spelling(complete.id, '')), 'CONFLICT');
+    await expectApiError(await submitRequest(spelling(complete.id, '   ')), 'CONFLICT');
+    expect(await progressOf(notDue.id, 'spell')).toEqual({ round: 3, dueAt: later });
+    expect(await progressOf(complete.id, 'spell')).toEqual({ round: 7, dueAt: null });
+  });
 });
 
 describe('submitting a Speak recording', () => {

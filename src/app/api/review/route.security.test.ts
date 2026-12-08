@@ -83,6 +83,7 @@ async function everyEndpointAnswers(code: 'UNAUTHENTICATED' | 'TERMS_REQUIRED' |
   await expectApiError(await nextRequest('mode=speak'), code);
   await expectApiError(await nextRequest('mode=spell'), code);
   await expectApiError(await submitRequest(spelling(randomUUID(), 'resilient')), code);
+  await expectApiError(await submitRequest(spelling(randomUUID(), '')), code);
   await expectApiError(await speakUploadRequest(speakMultipart(randomUUID())), code);
   await expectApiError(
     await speakUploadRequest(speakMultipart(randomUUID(), { omitAudio: true })),
@@ -104,6 +105,7 @@ describe('the review endpoints', () => {
 
     await everyEndpointAnswers('TERMS_REQUIRED');
     await expectApiError(await submitRequest(spelling(card.id, card.lemma)), 'TERMS_REQUIRED');
+    await expectApiError(await submitRequest(spelling(card.id, '')), 'TERMS_REQUIRED');
     await expectApiError(
       await speakUploadRequest(speakMultipart(card.id, { omitAudio: true })),
       'TERMS_REQUIRED',
@@ -116,9 +118,13 @@ describe('the review endpoints', () => {
 
     await everyEndpointAnswers('NOT_A_MEMBER');
 
-    await signInAsMember({ status: 'revoked' });
+    const revoked = await signInAsMember({ status: 'revoked' });
+    const card = await insertReviewCard(revoked.id, { progress: { spell: due() } });
+    const before = await progressRows(card.id);
 
     await everyEndpointAnswers('NOT_A_MEMBER');
+    await expectApiError(await submitRequest(spelling(card.id, '')), 'NOT_A_MEMBER');
+    expect(await progressRows(card.id)).toEqual(before);
     expect(openai.transcriptionRequests).toHaveLength(0);
   });
 
@@ -140,6 +146,7 @@ describe('the review endpoints', () => {
     const before = await progressRows(card.id);
 
     await expectNotFound(await submitRequest(spelling(card.id, card.lemma)));
+    await expectNotFound(await submitRequest(spelling(card.id, '')));
     await expectNotFound(await submitRequest(choice(card.id, card.correctOptionId)));
     await expectNotFound(await speakUploadRequest(speakMultipart(card.id)));
     await expectNotFound(await speakUploadRequest(speakMultipart(card.id, { omitAudio: true })));
@@ -186,6 +193,14 @@ describe('the review endpoints', () => {
     );
     await expectApiError(
       await submitRequest({ ...body, answer: { text: 'x'.repeat(81) } }),
+      'INVALID_INPUT',
+    );
+    await expectApiError(
+      await submitRequest({ ...spelling(card.id, ''), round: 6 }),
+      'INVALID_INPUT',
+    );
+    await expectApiError(
+      await submitRequest({ ...spelling(card.id, ''), answer: { text: '', correct: true } }),
       'INVALID_INPUT',
     );
     expect(await progressRows(card.id)).toEqual(before);

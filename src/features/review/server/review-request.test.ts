@@ -1,7 +1,8 @@
 // The review requests (.docs/design/interfaces.md, 复习): Speak, Spell and Translate all have
-// next questions, a Spell answer is 1–80 characters of text, a Translate answer an option ID, a
-// Speak submission carries operationId, cardId and an optional whitelisted audio file up to 1 MiB
-// (omitting audio submits an empty answer), and extra or invalid fields are refused.
+// next questions, a Spell answer is 0–80 characters of text (empty or blank text is allowed), a
+// Translate answer an option ID, a Speak submission carries operationId, cardId and an optional
+// whitelisted audio file up to 1 MiB (omitting audio submits an empty answer), and extra or
+// invalid fields are refused.
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../../lib/api/errors.ts';
@@ -77,16 +78,25 @@ describe('the next question request', () => {
 });
 
 describe('the submit request', () => {
-  it('takes a Spell answer of up to 80 characters', () => {
+  it('takes a Spell answer of 0 to 80 characters, including empty and blank text', () => {
+    expect(parseInput(submitRequest, spell({ text: '' }))).toMatchObject({
+      mode: 'spell',
+      answer: { text: '' },
+    });
+    expect(parseInput(submitRequest, spell({ text: '   ' }))).toMatchObject({
+      mode: 'spell',
+      answer: { text: '   ' },
+    });
     expect(parseInput(submitRequest, spell({ text: 'resilient' })).mode).toBe('spell');
     expect(parseInput(submitRequest, spell({ text: 'x'.repeat(80) })).mode).toBe('spell');
   });
 
-  it('refuses an empty, blank or longer Spell answer', () => {
-    invalid(() => parseInput(submitRequest, spell({ text: '' })));
-    invalid(() => parseInput(submitRequest, spell({ text: '   ' })));
+  it('refuses a longer, NUL-containing or non-string Spell answer', () => {
     invalid(() => parseInput(submitRequest, spell({ text: 'x'.repeat(81) })));
     invalid(() => parseInput(submitRequest, spell({ text: 'a\u0000b' })));
+    invalid(() => parseInput(submitRequest, spell({ text: null })));
+    invalid(() => parseInput(submitRequest, spell({ text: 123 })));
+    invalid(() => parseInput(submitRequest, spell({})));
   });
 
   it('takes a Translate answer by option ID only', () => {
