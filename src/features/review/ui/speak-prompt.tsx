@@ -1026,7 +1026,7 @@ function useSpeakPromptMicrophone() {
   }, []);
 
   useEffect(() => {
-    if (outcome !== null && outcome.kind !== 'invalid') {
+    if (outcome?.kind === 'changed' || outcome?.kind === 'offline') {
       suspendSpeakMicrophoneForPlayback();
     }
   }, [outcome]);
@@ -1080,11 +1080,6 @@ export function SpeakPrompt({ question }: { question: SpeakQuestion }) {
     onBeforePlay: prepareForExamplePlay,
     onEnded: warmInBackgroundIfReady,
   });
-  const { stop: stopSpeechPlayback } = speech;
-  useEffect(() => {
-    window.addEventListener('pagehide', stopSpeechPlayback);
-    return () => window.removeEventListener('pagehide', stopSpeechPlayback);
-  }, [stopSpeechPlayback]);
   const hold = useHoldRecorder(locked, speech);
   const holdButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
