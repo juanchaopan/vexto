@@ -204,7 +204,7 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
         });
         if (submission.mode === 'speak') {
           suspendSpeakMicrophoneForPlayback();
-          playSpeechSilently(queryClient, { kind: 'card-word', cardId: submission.cardId });
+          void playSpeechSilently(queryClient, { kind: 'card-word', cardId: submission.cardId });
         }
       }
     } catch (error) {

@@ -60,11 +60,15 @@ type CachedSpeech = {
   validUntil: number;
 };
 
+/** Terminal outcome of a `playSpeechSilently` call. */
+export type SilentSpeechOutcome = 'ended' | 'failed' | 'cancelled' | 'access-error';
+
 type ActivePlayback = {
   queryClient: QueryClient;
   locator: SpeechLocator;
   onError: () => void;
   onEnded?: () => void;
+  onCancelled?: () => void;
 };
 
 /** Query key for a cached word or example presigned URL. */
@@ -129,10 +133,12 @@ export function clearSpeechCache(queryClient: QueryClient): void {
 
 function cancelSpeech(): number {
   playToken += 1;
+  const current = activePlayback;
   activePlayback = null;
   const cancel = cancelInFlight;
   cancelInFlight = null;
   cancel?.();
+  current?.onCancelled?.();
   element?.pause();
   return playToken;
 }
@@ -244,6 +250,7 @@ async function fetchAndPlay(
       locator,
       onError: callbacks.onPlaybackError,
       onEnded: callbacks.onEnded,
+      onCancelled: callbacks.onCancelled,
     };
     setAudioSessionType('playback');
     target.src = url;
@@ -271,13 +278,31 @@ async function fetchAndPlay(
 
 /**
  * Fetches and plays a word or example once without updating hook state or reporting errors.
- * Shares the singleton audio element, audio focus, cancellation, and URL cache with `useSpeech`.
+ * Shares the singleton audio element, audio focus, cancellation, and URL cache with `useSpeech`,
+ * and always settles with a deterministic terminal outcome.
  */
-export function playSpeechSilently(queryClient: QueryClient, locator: SpeechLocator): void {
-  void fetchAndPlay(queryClient, locator, {
-    onCancelled: () => undefined,
-    onPlaybackError: () => undefined,
-  }).catch(() => undefined);
+export function playSpeechSilently(
+  queryClient: QueryClient,
+  locator: SpeechLocator,
+): Promise<SilentSpeechOutcome> {
+  return new Promise<SilentSpeechOutcome>((resolve) => {
+    let settled = false;
+    const settle = (outcome: SilentSpeechOutcome) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve(outcome);
+    };
+
+    void fetchAndPlay(queryClient, locator, {
+      onCancelled: () => settle('cancelled'),
+      onPlaybackError: () => settle('failed'),
+      onEnded: () => settle('ended'),
+    }).catch((error: unknown) => {
+      settle(isAccessError(error) ? 'access-error' : 'failed');
+    });
+  });
 }
 
 /** Stops the word or example audio and cancels any in-flight request, as logging out does. */

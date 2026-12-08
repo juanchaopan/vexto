@@ -3292,4 +3292,137 @@ describe('the Speak review', () => {
     expect(speech.playCalls).toEqual(['']);
     expect(screen.queryByText('Correct · Next review in 4 days')).toBeNull();
   });
+
+  it('blurs Play example on pointer click so Space immediately interrupts loading or playing audio to record, while keyboard activation keeps focus', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const warm = vi.fn(() => Promise.resolve());
+    let startCalls = 0;
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm,
+      start() {
+        startCalls += 1;
+        return Promise.resolve({
+          stop: () => Promise.resolve({ ok: true, clip: makeClip(1.5) }),
+          cancel() {},
+        });
+      },
+    };
+    let resolvePendingExample!: (response: Response) => void;
+    let playbackCount = 0;
+    await openQuestion((request) => {
+      if (request.path !== '/api/media/playback') {
+        return undefined;
+      }
+      playbackCount += 1;
+      if (playbackCount === 1) {
+        return new Promise<Response>((resolve) => {
+          resolvePendingExample = resolve;
+        });
+      }
+      return json(200, {
+        data: {
+          url: `https://audio.test/ex-${playbackCount}.mp3`,
+          expiresAt: futureExpiry(),
+          durationMs: 1,
+        },
+      });
+    });
+
+    // 1. Pointer click on Play example while fetch is in flight blurs the button so Space records immediately.
+    const playExample = screen.getByRole('button', { name: 'Play the full example' });
+    await userEvent.click(playExample);
+    await waitFor(() => expect(resolvePendingExample).toBeDefined());
+    expect(document.activeElement).not.toBe(playExample);
+    const firstSignal = lastPlaybackSignal();
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: ' ' });
+    expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+    expect(firstSignal?.aborted).toBe(true);
+    expect(startCalls).toBe(1);
+    expect(warm).not.toHaveBeenCalled();
+
+    // Late resolution of the cancelled fetch does not play or trigger errors.
+    await act(async () => {
+      resolvePendingExample(
+        json(200, {
+          data: { url: 'https://audio.test/stale.mp3', expiresAt: futureExpiry(), durationMs: 1 },
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(speech.src).toBe('');
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    fireEvent.keyUp(document.activeElement ?? document.body, { key: ' ' });
+    expect(await screen.findByText('Recorded · 1.5s')).toBeVisible();
+
+    // 2. Pointer click on Play example while playing blurs the button so Space pauses playback and records cleanly.
+    await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-2.mp3'));
+    expect(document.activeElement).not.toBe(playExample);
+    const pausesBeforeRecord = speech.pauseCount;
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: ' ' });
+    expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+    expect(speech.pauseCount).toBeGreaterThan(pausesBeforeRecord);
+    expect(startCalls).toBe(2);
+    expect(warm).not.toHaveBeenCalled();
+
+    // Stray ended event after interruption does not trigger background warm-up.
+    act(() => {
+      speech.dispatchEvent(new Event('ended'));
+    });
+    expect(warm).not.toHaveBeenCalled();
+
+    fireEvent.keyUp(document.activeElement ?? document.body, { key: ' ' });
+    expect(await screen.findByText('Recorded · 1.5s')).toBeVisible();
+
+    // 3. Keyboard activation (detail === 0) retains focus on Play example.
+    playExample.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(document.activeElement).toBe(playExample);
+  });
+
+  it('blurs example carousel buttons and Play recording on pointer click so Space immediately starts recording', async () => {
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    try {
+      installRecorder(() => ({ ok: true, clip: makeClip(1.4) }));
+      await openSpeak(
+        nextRoute(() =>
+          questionAnswer(speakQuestion({ exampleIds: ['example-1', 'example-2', 'example-3'] })),
+        ),
+      );
+      await screen.findByText(MEANING);
+
+      const nextButton = screen.getByRole('button', { name: 'Next example' });
+      await userEvent.click(nextButton);
+      expect(screen.getByText('2 / 3')).toBeVisible();
+      expect(document.activeElement).not.toBe(nextButton);
+
+      const prevButton = screen.getByRole('button', { name: 'Previous example' });
+      await userEvent.click(prevButton);
+      expect(screen.getByText('1 / 3')).toBeVisible();
+      expect(document.activeElement).not.toBe(prevButton);
+
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: ' ' });
+      expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+      fireEvent.keyUp(document.activeElement ?? document.body, { key: ' ' });
+      expect(await screen.findByText('Recorded · 1.4s')).toBeVisible();
+
+      const playRecording = screen.getByRole('button', { name: 'Play your recording' });
+      await userEvent.click(playRecording);
+      const stopRecording = await screen.findByRole('button', { name: 'Stop recording' });
+      expect(document.activeElement).not.toBe(stopRecording);
+
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: ' ' });
+      expect(await screen.findByText('Recording… 0:00')).toBeVisible();
+      fireEvent.keyUp(document.activeElement ?? document.body, { key: ' ' });
+      expect(await screen.findByText('Recorded · 1.4s')).toBeVisible();
+    } finally {
+      playSpy.mockRestore();
+      pauseSpy.mockRestore();
+    }
+  });
 });

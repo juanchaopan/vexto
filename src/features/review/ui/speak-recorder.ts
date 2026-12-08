@@ -3,12 +3,13 @@
 // Browser audio capture, audio session routing, session-scoped microphone pre-warming, playback
 // suspension, and local prechecks for Speak review (.docs/design/rules.md, Speak, and
 // .docs/design/screens.md, Speak): records natively with MediaRecorder without transcoding, sets
-// `navigator.audioSession.type` to `'auto'` before `getUserMedia` or reusing a cached stream and
-// restores `'playback'` when entering a session, suspending for playback, or releasing the
-// microphone, reuses a warmed MediaStream across recordings within an active Speak session, monitors peak and RMS levels with
-// AudioContext + AnalyserNode, enforces the 10-second maximum and 250-millisecond minimum, rejects
-// silent clips locally, and keeps audio only in memory. Automated tests can supply a deterministic
-// controller via `globalThis.__vextoSpeakRecorder`.
+// `navigator.audioSession.type` to `'auto'` before opening AudioContext, calling `getUserMedia`, or
+// reusing a cached stream, restores `'playback'` when entering a session, suspending for playback,
+// or releasing the microphone, reuses a warmed MediaStream across recordings within an active Speak
+// session, monitors peak and RMS levels with AudioContext + AnalyserNode (resuming if a route
+// transition suspends the context), enforces the 10-second maximum and 250-millisecond minimum,
+// rejects silent clips locally, and keeps audio only in memory. Automated tests can supply a
+// deterministic controller via `globalThis.__vextoSpeakRecorder`.
 import { setAudioSessionType } from '../../../lib/ui/audio-session.ts';
 
 export const MAX_RECORD_MS = 10_000;
@@ -414,6 +415,17 @@ function openAudioContext(): AudioContext | null {
   }
 }
 
+function resumeAudioContextIfNeeded(context: AudioContext | null): void {
+  if (!context || context.state === 'running' || context.state === 'closed') {
+    return;
+  }
+  try {
+    void context.resume().catch(() => undefined);
+  } catch {
+    // Ignore resume errors; a still-suspended meter skips silence sampling.
+  }
+}
+
 function createAudioMeter(stream: MediaStream, context: AudioContext | null): AudioMeter {
   if (!context) {
     return noopMeter;
@@ -635,12 +647,14 @@ async function startBrowserRecording(
   if (signal?.aborted || !hasBrowserCaptureSupport()) {
     throw new Error(MIC_ACCESS_ERROR);
   }
+  setAudioSessionType('auto');
   const audioContext = openAudioContext();
   const { stream, remainingWaiters } = await obtainRecordingStream(
     sessionGeneration,
     audioContext,
     signal,
   );
+  resumeAudioContextIfNeeded(audioContext);
   let recording: ReturnType<typeof openRecorder>;
   try {
     recording = openRecorder(stream);
