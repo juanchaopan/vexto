@@ -16,7 +16,6 @@ import {
   setSpeechElementFactory,
   speechQueryKey,
   stopSpeech,
-  type SpeechElement,
 } from '../../../lib/ui/speech-audio.ts';
 import { installFakeAudioSession } from '../../../lib/ui/testing.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
@@ -29,10 +28,10 @@ import {
   type Route,
 } from '../../vocabulary/ui/testing.tsx';
 import {
-  cancelSpeakAutoAdvance,
-  SPEAK_AUTO_FALLBACK_DELAY_MS,
-  SPEAK_AUTO_STEP_DELAY_MS,
-} from './speak-auto-advance.ts';
+  cancelReviewAutoAdvance,
+  REVIEW_AUTO_FALLBACK_DELAY_MS,
+  REVIEW_AUTO_STEP_DELAY_MS,
+} from './review-auto-advance.ts';
 import {
   MIC_ACCESS_ERROR,
   NO_SPEECH_ERROR,
@@ -45,8 +44,12 @@ import {
   type SpeakRecorderWindow,
 } from './speak-recorder.ts';
 import {
+  cardWordUrlRoute,
   countRequests,
   deferredResponse,
+  FakeSpeech,
+  futureExpiry,
+  lastPlaybackSignal as lastPlaybackSignalFrom,
   leaveableReviewPage,
   leaveAndSettle,
   MEANING,
@@ -54,6 +57,7 @@ import {
   nextRoute,
   noQuestionAnswer,
   noResponse,
+  playbackRequests,
   questionAnswer,
   resultAnswer,
   reviewPage,
@@ -61,7 +65,6 @@ import {
   speakQuestion,
   speakSubmitRoute,
   speakSubmits,
-  spellQuestion,
   submitRoute,
   translateQuestion,
 } from './testing.tsx';
@@ -73,68 +76,8 @@ vi.mock('next/navigation', () => ({
   useRouter: () => router,
 }));
 
-class FakeSpeech extends EventTarget implements SpeechElement {
-  src = '';
-  playCalls: string[] = [];
-  pauseCount = 0;
-  nextPlayError: Error | null = null;
-
-  play(): Promise<void> {
-    this.playCalls.push(this.src);
-    if (this.src !== '' && this.nextPlayError) {
-      const error = this.nextPlayError;
-      this.nextPlayError = null;
-      return Promise.reject(error);
-    }
-    return Promise.resolve();
-  }
-
-  pause(): void {
-    this.pauseCount += 1;
-  }
-}
-
-function futureExpiry(): string {
-  return new Date(Date.now() + 10 * 60 * 1000).toISOString();
-}
-
-function playbackRequests(sent: Array<{ path: string; body: unknown }>) {
-  return sent.filter((request) => request.path === '/api/media/playback');
-}
-
-function lastPlaybackSignal(): AbortSignal | undefined {
-  const calls = fetchMock.mock.calls.filter(
-    ([input]) => new URL(String(input), window.location.href).pathname === '/api/media/playback',
-  );
-  return calls[calls.length - 1]?.[1]?.signal ?? undefined;
-}
-
-function cardWordUrlRoute(): Route {
-  return (request) => {
-    if (request.path !== '/api/media/playback') {
-      return undefined;
-    }
-    const body = request.body as { kind?: string; cardId?: string; exampleId?: string } | undefined;
-    if (body?.kind === 'card-word') {
-      return json(200, {
-        data: {
-          url: `https://audio.test/word-${body.cardId ?? 'unknown'}.mp3`,
-          expiresAt: futureExpiry(),
-          durationMs: 1,
-        },
-      });
-    }
-    return json(200, {
-      data: {
-        url: `https://audio.test/ex-${body?.cardId ?? 'unknown'}-${body?.exampleId ?? '1'}.mp3`,
-        expiresAt: futureExpiry(),
-        durationMs: 1,
-      },
-    });
-  };
-}
-
 const fetchMock = vi.spyOn(window, 'fetch');
+const lastPlaybackSignal = () => lastPlaybackSignalFrom(fetchMock);
 const recorderGlobal = globalThis as SpeakRecorderWindow;
 
 function makeClip(durationSeconds = 1.8, mimeType = 'audio/webm;codecs=opus'): RecordedClip {
@@ -219,7 +162,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  cancelSpeakAutoAdvance({ stopAudio: true });
+  cancelReviewAutoAdvance({ stopAudio: true });
   stopSpeech();
   releaseSpeakMicrophone();
   delete recorderGlobal.__vextoSpeakRecorder;
@@ -2523,7 +2466,7 @@ describe('the Speak review', () => {
     expect(stopCount).toBe(2);
   });
 
-  it('synchronously unlocks speech audio and sets playback audioSession on Speak Submit, Enter, offline Retry, and 503 Retry (and not for Spell or Translate)', async () => {
+  it('synchronously unlocks speech audio and sets playback audioSession on Speak Submit, Enter, offline Retry, and 503 Retry (and not for Translate)', async () => {
     const fakeSession = installFakeAudioSession('auto');
     try {
       installRecorder(() => ({ ok: true, clip: makeClip(1.6) }));
@@ -2686,26 +2629,7 @@ describe('the Speak review', () => {
       await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
       cleanup();
 
-      // 5. Spell and Translate submits do not unlock speech audio or request card-word playback.
-      speech = new FakeSpeech();
-      setSpeechElementFactory(() => speech);
-      fakeSession.session.type = 'auto';
-      const spellSent = standIn(
-        fetchMock,
-        nextRoute(() => questionAnswer(spellQuestion())),
-        submitRoute(() => resultAnswer({ round: 3 })),
-        cardWordUrlRoute(),
-      );
-      renderWithCache(reviewPage('spell'));
-      await screen.findByText(MEANING);
-      await userEvent.fill(screen.getByRole('textbox', { name: 'Your answer' }), 'resilient');
-      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
-      expect(speech.playCalls).toEqual([]);
-      expect(fakeSession.session.type).toBe('auto');
-      expect(playbackRequests(spellSent)).toHaveLength(0);
-      cleanup();
-
+      // 5. Translate submits do not unlock speech audio or request card-word playback.
       speech = new FakeSpeech();
       setSpeechElementFactory(() => speech);
       fakeSession.session.type = 'auto';
@@ -2943,7 +2867,7 @@ describe('the Speak review', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
     expect(await screen.findByText('Not saved. Reconnect to check the result.')).toBeVisible();
     await act(async () => {
-      await new Promise((done) => setTimeout(done, SPEAK_AUTO_STEP_DELAY_MS + 100));
+      await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 100));
     });
     expect(nextRequests(sent)).toHaveLength(1);
 
@@ -2958,7 +2882,7 @@ describe('the Speak review', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
     expect(await screen.findByText('This word changed on another device.')).toBeVisible();
     await act(async () => {
-      await new Promise((done) => setTimeout(done, SPEAK_AUTO_STEP_DELAY_MS + 100));
+      await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 100));
     });
     expect(nextRequests(sentConflict)).toHaveLength(1);
 
@@ -3146,7 +3070,7 @@ describe('the Speak review', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
     expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
     await act(async () => {
-      await new Promise((done) => setTimeout(done, SPEAK_AUTO_STEP_DELAY_MS + 200));
+      await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 200));
     });
     expect(screen.getByText('两段均失败')).toBeVisible();
     expect(screen.queryByText("Audio isn't available right now.")).toBeNull();
@@ -3155,7 +3079,7 @@ describe('the Speak review', () => {
       await screen.findByText(
         'No reviews due.',
         {},
-        { timeout: SPEAK_AUTO_FALLBACK_DELAY_MS + 1000 },
+        { timeout: REVIEW_AUTO_FALLBACK_DELAY_MS + 1000 },
       ),
     ).toBeVisible();
     expect(
@@ -3191,7 +3115,7 @@ describe('the Speak review', () => {
     expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
     await waitFor(() => expect(access1.openSignIn).toHaveBeenCalledOnce());
     await act(async () => {
-      await new Promise((done) => setTimeout(done, SPEAK_AUTO_FALLBACK_DELAY_MS + 150));
+      await new Promise((done) => setTimeout(done, REVIEW_AUTO_FALLBACK_DELAY_MS + 150));
     });
     expect(screen.getByText('未登录')).toBeVisible();
     expect(nextRequests(sent401)).toHaveLength(1);
@@ -3236,7 +3160,7 @@ describe('the Speak review', () => {
     act(() => speechAccess2.dispatchEvent(new Event('ended')));
     await waitFor(() => expect(access2.accessChanged).toHaveBeenCalledOnce(), { timeout: 1500 });
     await act(async () => {
-      await new Promise((done) => setTimeout(done, SPEAK_AUTO_STEP_DELAY_MS + 150));
+      await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
     });
     expect(screen.getByText('无资格')).toBeVisible();
     expect(nextRequests(sent403)).toHaveLength(1);
@@ -3331,7 +3255,7 @@ describe('the Speak review', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
     await screen.findByText('打断4-例句播中');
     await act(async () => {
-      await new Promise((done) => setTimeout(done, SPEAK_AUTO_STEP_DELAY_MS + 100));
+      await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 100));
     });
     expect(
       playbackRequests(sent).filter(
@@ -3457,7 +3381,7 @@ describe('the Speak review', () => {
       await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-example-1-card-1.mp3'));
       act(() => speech.dispatchEvent(new Event('ended')));
       await act(async () => {
-        await new Promise((done) => setTimeout(done, SPEAK_AUTO_STEP_DELAY_MS + 150));
+        await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
       });
       expect(screen.getByText('重听按钮取消')).toBeVisible();
       expect(nextRequests(sent)).toHaveLength(1);
@@ -3473,7 +3397,7 @@ describe('the Speak review', () => {
       await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-example-1-card-2.mp3'));
       act(() => speech.dispatchEvent(new Event('ended')));
       await act(async () => {
-        await new Promise((done) => setTimeout(done, SPEAK_AUTO_STEP_DELAY_MS + 150));
+        await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
       });
       expect(screen.getByText('e键取消')).toBeVisible();
       expect(nextRequests(sent)).toHaveLength(2);
@@ -3492,7 +3416,7 @@ describe('the Speak review', () => {
       expect(speech.pauseCount).toBeGreaterThan(pausesBeforeSwitch);
       expect(screen.getByText('2 / 2')).toBeVisible();
       await act(async () => {
-        await new Promise((done) => setTimeout(done, SPEAK_AUTO_STEP_DELAY_MS + 150));
+        await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
       });
       expect(screen.getByText('箭头切例句取消')).toBeVisible();
       expect(nextRequests(sent)).toHaveLength(3);
@@ -3518,7 +3442,7 @@ describe('the Speak review', () => {
             data: { url: 'https://audio.test/word-card-4.mp3', expiresAt: futureExpiry() },
           }),
         );
-        await new Promise((done) => setTimeout(done, SPEAK_AUTO_STEP_DELAY_MS + 150));
+        await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
       });
       expect(screen.getByText('方向键切例句取消')).toBeVisible();
       expect(nextRequests(sent)).toHaveLength(4);
@@ -3538,7 +3462,7 @@ describe('the Speak review', () => {
       fireEvent.pointerUp(exampleGroup, { clientX: 100, clientY: 105 });
       expect(screen.getByText('2 / 2')).toBeVisible();
       await act(async () => {
-        await new Promise((done) => setTimeout(done, SPEAK_AUTO_FALLBACK_DELAY_MS + 150));
+        await new Promise((done) => setTimeout(done, REVIEW_AUTO_FALLBACK_DELAY_MS + 150));
       });
       expect(screen.getByText('横滑取消1.5s')).toBeVisible();
       expect(nextRequests(sent)).toHaveLength(5);
@@ -3698,7 +3622,7 @@ describe('the Speak review', () => {
 
       if (phase === 'gap' || phase === 'post-example-wait') {
         await act(async () => {
-          await new Promise((done) => setTimeout(done, SPEAK_AUTO_STEP_DELAY_MS + 120));
+          await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 120));
         });
         expect(playbackRequests(sent)).toHaveLength(playbackCountBefore);
         expect(nextRequests(sent)).toHaveLength(1);

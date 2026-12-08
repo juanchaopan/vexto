@@ -1,12 +1,12 @@
 'use client';
 
-// Submitting an answer (.docs/design/screens.md, 复习 and 错误的显示). Empty Spell and Translate
-// answers are not sent: `Enter your answer.` or `Select an option.` says what is missing. Speak
-// submits directly even without a recording, sending an empty submission that is judged incorrect.
+// Submitting an answer (.docs/design/screens.md, 复习 and 错误的显示). Empty Translate answers
+// are not sent: `Select an option.` says what is missing. Speak and Spell submit directly even
+// without a recording or typed text, sending an empty submission that is judged incorrect.
 // A sent answer gets a new operationId; then:
-//   - judged: the result row, and the answer stays read-only (Speak also suspends any cached
-//     microphone stream and runs the post-judgment word -> current example -> auto-advance chain,
-//     unlocked synchronously on submit/retry);
+//   - judged: the result row, and the answer stays read-only (Speak and Spell run the
+//     post-judgment word -> current example -> auto-advance chain, unlocked synchronously on
+//     submit/retry; Speak also suspends any cached microphone stream);
 //   - invalid (Speak): yellow `Couldn't hear a word. Try again.`, progress and counts unchanged,
 //     controls unlocked for re-recording;
 //   - no response: the answer stays read-only with `Not saved. Reconnect to check the result.`,
@@ -47,10 +47,9 @@ import {
   sessionOf,
   type ReviewSession,
 } from './review-session.ts';
-import { startSpeakAutoAdvance } from './speak-auto-advance.ts';
+import { startReviewAutoAdvance } from './review-auto-advance.ts';
 import { suspendSpeakMicrophoneForPlayback } from './speak-recorder.ts';
 
-export const ENTER_ANSWER = 'Enter your answer.';
 export const SELECT_OPTION = 'Select an option.';
 export const SUBMIT_FAILED = "Couldn't save your answer.";
 export const DELETED = 'This word was deleted.';
@@ -87,9 +86,6 @@ function buildSubmission(
     return { submission: buildSpeakSubmission(state, question) };
   }
   if (question.mode === 'spell') {
-    if (state.text.trim() === '') {
-      return { missing: ENTER_ANSWER };
-    }
     return {
       submission: {
         operationId: crypto.randomUUID(),
@@ -129,6 +125,18 @@ function lockedFailureKind(error: unknown): 'offline' | 'changed' | null {
   return null;
 }
 
+function shownExampleId(question: Question, exampleIndex: number): string | null {
+  if (question.mode === 'speak') {
+    const shownIndex = Math.min(exampleIndex, Math.max(0, question.exampleIds.length - 1));
+    return question.exampleIds[shownIndex] ?? null;
+  }
+  if (question.mode === 'spell') {
+    const shownIndex = Math.min(exampleIndex, Math.max(0, question.examples.length - 1));
+    return question.examples[shownIndex]?.id ?? null;
+  }
+  return null;
+}
+
 function applyJudgedOutcome(
   mode: ReviewableMode,
   queryClient: QueryClient,
@@ -142,20 +150,22 @@ function applyJudgedOutcome(
     sending: false,
     outcome: { kind: 'answered', result },
   });
-  if (submission.mode !== 'speak' || question.mode !== 'speak') {
+  if (
+    (submission.mode !== 'speak' && submission.mode !== 'spell') ||
+    question.mode !== submission.mode
+  ) {
     return;
   }
-  const shownIndex = Math.min(
-    session.getState().exampleIndex,
-    Math.max(0, question.exampleIds.length - 1),
-  );
-  suspendSpeakMicrophoneForPlayback();
-  startSpeakAutoAdvance({
+  if (submission.mode === 'speak') {
+    suspendSpeakMicrophoneForPlayback();
+  }
+  const targetMode = submission.mode;
+  startReviewAutoAdvance({
     queryClient,
     cardId: submission.cardId,
-    exampleId: question.exampleIds[shownIndex] ?? null,
+    exampleId: shownExampleId(question, session.getState().exampleIndex),
     isCurrent: current,
-    onAdvance: () => askNext('speak'),
+    onAdvance: () => askNext(targetMode),
   });
 }
 
@@ -210,7 +220,7 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
     };
     dismissToast();
     pauseAllAudio();
-    if (submission.mode === 'speak') {
+    if (submission.mode === 'speak' || submission.mode === 'spell') {
       unlockSpeechAudio();
     }
     session.setState({

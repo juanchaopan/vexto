@@ -3,7 +3,9 @@
 // as the vocabulary tests' standIn(). Only test files import this module.
 import { act, fireEvent, screen } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
+import type { MockInstance } from 'vitest';
 import { useReviewCounts } from '../../../lib/ui/review-counts.ts';
+import type { SpeechElement } from '../../../lib/ui/speech-audio.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import type {
   Question,
@@ -216,4 +218,68 @@ export async function leaveAndSettle(
     resolve(response);
     await new Promise((done) => setTimeout(done, 20));
   });
+}
+
+/** Deterministic stand-in for HTMLAudioElement used by review speech tests. */
+export class FakeSpeech extends EventTarget implements SpeechElement {
+  src = '';
+  playCalls: string[] = [];
+  pauseCount = 0;
+  nextPlayError: Error | null = null;
+
+  play(): Promise<void> {
+    this.playCalls.push(this.src);
+    if (this.src !== '' && this.nextPlayError) {
+      const error = this.nextPlayError;
+      this.nextPlayError = null;
+      return Promise.reject(error);
+    }
+    return Promise.resolve();
+  }
+
+  pause(): void {
+    this.pauseCount += 1;
+  }
+}
+
+export function futureExpiry(): string {
+  return new Date(Date.now() + 10 * 60 * 1000).toISOString();
+}
+
+export function playbackRequests(sent: Array<{ path: string; body: unknown }>) {
+  return sent.filter((request) => request.path === '/api/media/playback');
+}
+
+export function lastPlaybackSignal(
+  fetchMock: MockInstance<typeof window.fetch>,
+): AbortSignal | undefined {
+  const calls = fetchMock.mock.calls.filter(
+    ([input]) => new URL(String(input), window.location.href).pathname === '/api/media/playback',
+  );
+  return calls[calls.length - 1]?.[1]?.signal ?? undefined;
+}
+
+export function cardWordUrlRoute(): ReviewRoute {
+  return (request) => {
+    if (request.path !== '/api/media/playback') {
+      return undefined;
+    }
+    const body = request.body as { kind?: string; cardId?: string; exampleId?: string } | undefined;
+    if (body?.kind === 'card-word') {
+      return answerJson(200, {
+        data: {
+          url: `https://audio.test/word-${body.cardId ?? 'unknown'}.mp3`,
+          expiresAt: futureExpiry(),
+          durationMs: 1,
+        },
+      });
+    }
+    return answerJson(200, {
+      data: {
+        url: `https://audio.test/ex-${body?.cardId ?? 'unknown'}-${body?.exampleId ?? '1'}.mp3`,
+        expiresAt: futureExpiry(),
+        durationMs: 1,
+      },
+    });
+  };
 }

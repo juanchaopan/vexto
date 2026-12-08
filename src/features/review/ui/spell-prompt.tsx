@@ -27,6 +27,7 @@ import { isShown, standInText, touchesGap, type ClozeSegment } from '../domain/c
 import { SPELL_ANSWER_MAX_LENGTH } from '../domain/spelling.ts';
 import { PlayExampleButton } from './play-example-button.tsx';
 import type { SpellQuestion } from './review-api.ts';
+import { cancelReviewAutoAdvance } from './review-auto-advance.ts';
 import { isLocked, sessionOf, showExample, useSession, writeAnswer } from './review-session.ts';
 import { handleExampleNavigationKey, playExampleAudio } from './review-shortcuts.ts';
 import { SelectWordsButton } from './select-words-button.tsx';
@@ -38,6 +39,19 @@ const WORD = /[\p{L}\p{N}]/u;
 /** The parts of an example a person can choose words from: the text around its blanks. */
 function choosableParts(segments: readonly ClozeSegment[]) {
   return segments.filter(isShown).filter((segment) => WORD.test(segment.text));
+}
+
+function toCarouselExamples(examples: SpellQuestion['examples']) {
+  return examples.map((example) => ({
+    id: example.id,
+    text: standInText(example.segments),
+    targetRanges: [],
+    segments: example.segments,
+  }));
+}
+
+function cancelAutoAdvanceBeforePlay(): void {
+  cancelReviewAutoAdvance({ stopAudio: false });
 }
 
 type AnswerFieldProps = {
@@ -148,16 +162,11 @@ function useSpellShortcuts(ctx: SpellShortcutContext): void {
 
 export function SpellPrompt({ question }: { question: SpellQuestion }) {
   const bridge = useLookupBridge();
-  const speech = useSpeech();
+  const speech = useSpeech({ onBeforePlay: cancelAutoAdvanceBeforePlay });
   const inputRef = useRef<HTMLInputElement>(null);
   const selectWordsRef = useRef<HTMLButtonElement>(null);
   const index = useSession('spell', (session) => session.exampleIndex);
-  const examples = question.examples.map((example) => ({
-    id: example.id,
-    text: standInText(example.segments),
-    targetRanges: [],
-    segments: example.segments,
-  }));
+  const examples = toCarouselExamples(question.examples);
   const shownIndex = Math.min(index, Math.max(0, examples.length - 1));
   const shown = examples[shownIndex];
   const shownExample = question.examples[shownIndex];
@@ -177,6 +186,7 @@ export function SpellPrompt({ question }: { question: SpellQuestion }) {
       if (!shownExample) {
         return;
       }
+      cancelReviewAutoAdvance({ stopAudio: true });
       bridge?.openSelectionTool({
         anchor,
         context: {
@@ -214,6 +224,7 @@ export function SpellPrompt({ question }: { question: SpellQuestion }) {
         index={shown ? shownIndex : 0}
         onIndexChange={(next) => showExample('spell', next)}
         onLookUp={(example, range) => {
+          cancelReviewAutoAdvance({ stopAudio: true });
           if (touchesGap(example.segments ?? [], [range.start, range.end])) {
             showToast(HIDDEN_WORD);
             return;
