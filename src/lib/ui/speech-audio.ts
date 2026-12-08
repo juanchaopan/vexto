@@ -7,7 +7,7 @@
 // While a request runs, the tapped button spins; when a non-access failure occurs, the failure
 // shows with Retry when another try can help. The request goes through the query client, so access
 // errors keep their query entry for the client's renewal/redirect handling and show no local
-// failure row. Automatic playback (such as post-judgment word audio in Speak review) reuses the
+// failure row. Automatic playback (such as post-judgment word audio in Speak and Spell review) reuses the
 // same singleton element, audio focus, cancellation, and URL cache through `unlockSpeechAudio` and
 // `playSpeechSilently` without updating button state or reporting errors. One audio element plays
 // every word and example; it takes the audio focus before it plays, which pauses the article, and

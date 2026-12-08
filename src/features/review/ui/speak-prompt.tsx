@@ -54,7 +54,7 @@ import {
   playExampleAudio,
   stepReviewExample,
 } from './review-shortcuts.ts';
-import { cancelSpeakAutoAdvance } from './speak-auto-advance.ts';
+import { cancelReviewAutoAdvance } from './review-auto-advance.ts';
 import {
   isSpeakMicrophoneSessionActive,
   MIC_ACCESS_ERROR,
@@ -1077,7 +1077,7 @@ export function SpeakPrompt({ question }: { question: SpeakQuestion }) {
     if (!prepareForPlayback()) {
       return false;
     }
-    cancelSpeakAutoAdvance({ stopAudio: false });
+    cancelReviewAutoAdvance({ stopAudio: false });
     stopRecordingPlayback();
     return true;
   }, [prepareForPlayback, stopRecordingPlayback]);

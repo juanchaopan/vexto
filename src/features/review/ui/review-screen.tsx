@@ -28,7 +28,7 @@ import type { ReviewableMode } from '../domain/schedule.ts';
 import { nextQuestionKey, requestNextQuestion } from './review-api.ts';
 import { ReviewQuestion } from './review-question.tsx';
 import { beginReview, leaveReview, useSession } from './review-session.ts';
-import { cancelSpeakAutoAdvance } from './speak-auto-advance.ts';
+import { cancelReviewAutoAdvance, usesReviewAutoAdvance } from './review-auto-advance.ts';
 import { activateSpeakMicrophoneSession, releaseSpeakMicrophone } from './speak-recorder.ts';
 
 const VOCABULARY_PATH = '/vocabulary';
@@ -73,7 +73,23 @@ function NoReviews({ nextDueAt }: { nextDueAt: string | null }) {
   );
 }
 
-function useSpeakAudioSession(mode: ReviewableMode): void {
+function useReviewPageHide(mode: ReviewableMode): void {
+  useEffect(() => {
+    if (!usesReviewAutoAdvance(mode)) {
+      return;
+    }
+    const onPageHide = () => {
+      cancelReviewAutoAdvance({ stopAudio: false });
+      stopSpeech();
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [mode]);
+}
+
+function useSpeakMicrophoneSession(mode: ReviewableMode): void {
   useEffect(() => {
     if (mode !== 'speak') {
       return;
@@ -89,9 +105,7 @@ function useSpeakAudioSession(mode: ReviewableMode): void {
       }
     };
     const onPageHide = () => {
-      cancelSpeakAutoAdvance({ stopAudio: false });
       releaseSpeakMicrophone();
-      stopSpeech();
     };
     const offSignOut = onSignOut(releaseSpeakMicrophone);
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -112,7 +126,8 @@ function isShiftEscapeExit(event: KeyboardEvent): boolean {
 export function ReviewScreen({ mode }: { mode: ReviewableMode }) {
   const close = useCloseTo(VOCABULARY_PATH);
   const next = useNextQuestion(mode);
-  useSpeakAudioSession(mode);
+  useReviewPageHide(mode);
+  useSpeakMicrophoneSession(mode);
 
   const returnToList = useCallback(() => {
     leaveReview(mode);

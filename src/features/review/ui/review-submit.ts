@@ -1,12 +1,12 @@
 'use client';
 
-// Submitting an answer (.docs/design/screens.md, 复习 and 错误的显示). Empty Spell and Translate
-// answers are not sent: `Enter your answer.` or `Select an option.` says what is missing. Speak
-// submits directly even without a recording, sending an empty submission that is judged incorrect.
+// Submitting an answer (.docs/design/screens.md, 复习 and 错误的显示). Empty Translate answers
+// are not sent: `Select an option.` says what is missing. Speak and Spell submit directly even
+// without a recording or typed text, sending an empty submission that is judged incorrect.
 // A sent answer gets a new operationId; then:
-//   - judged: the result row, and the answer stays read-only (Speak also suspends any cached
-//     microphone stream and runs the post-judgment word -> current example -> auto-advance chain,
-//     unlocked synchronously on submit/retry);
+//   - judged: the result row, and the answer stays read-only (Speak and Spell run the
+//     post-judgment word -> current example -> auto-advance chain, unlocked synchronously on
+//     submit/retry; Speak also suspends any cached microphone stream);
 //   - invalid (Speak): yellow `Couldn't hear a word. Try again.`, progress and counts unchanged,
 //     controls unlocked for re-recording;
 //   - no response: the answer stays read-only with `Not saved. Reconnect to check the result.`,
@@ -26,6 +26,7 @@ import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-q
 import { leavesPage } from '../../../lib/api/access-handling.ts';
 import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
 import { pauseAllAudio } from '../../../lib/ui/audio-focus.ts';
+import { hasOpenOverlay } from '../../../lib/ui/keyboard.ts';
 import { refreshReviewCounts } from '../../../lib/ui/review-counts.ts';
 import { unlockSpeechAudio } from '../../../lib/ui/speech-audio.ts';
 import { dismissToast, showToast } from '../../../lib/ui/toast.tsx';
@@ -47,10 +48,14 @@ import {
   sessionOf,
   type ReviewSession,
 } from './review-session.ts';
-import { startSpeakAutoAdvance } from './speak-auto-advance.ts';
+import {
+  isReviewAutoAdvanceReserved,
+  reserveReviewAutoAdvance,
+  startReviewAutoAdvance,
+  usesReviewAutoAdvance,
+} from './review-auto-advance.ts';
 import { suspendSpeakMicrophoneForPlayback } from './speak-recorder.ts';
 
-export const ENTER_ANSWER = 'Enter your answer.';
 export const SELECT_OPTION = 'Select an option.';
 export const SUBMIT_FAILED = "Couldn't save your answer.";
 export const DELETED = 'This word was deleted.';
@@ -87,9 +92,6 @@ function buildSubmission(
     return { submission: buildSpeakSubmission(state, question) };
   }
   if (question.mode === 'spell') {
-    if (state.text.trim() === '') {
-      return { missing: ENTER_ANSWER };
-    }
     return {
       submission: {
         operationId: crypto.randomUUID(),
@@ -129,33 +131,65 @@ function lockedFailureKind(error: unknown): 'offline' | 'changed' | null {
   return null;
 }
 
-function applyJudgedOutcome(
-  mode: ReviewableMode,
-  queryClient: QueryClient,
-  question: Question,
-  submission: SentSubmission,
-  result: SubmitResult,
-  current: () => boolean,
-): void {
-  const session = sessionOf(mode);
+function shownExampleId(question: Question, exampleIndex: number): string | null {
+  if (question.mode === 'speak') {
+    const shownIndex = Math.max(
+      0,
+      Math.min(exampleIndex, Math.max(0, question.exampleIds.length - 1)),
+    );
+    return question.exampleIds[shownIndex] ?? null;
+  }
+  if (question.mode === 'spell') {
+    const shownIndex = Math.max(
+      0,
+      Math.min(exampleIndex, Math.max(0, question.examples.length - 1)),
+    );
+    return question.examples[shownIndex]?.id ?? null;
+  }
+  return null;
+}
+
+type JudgedOutcomeContext = {
+  mode: ReviewableMode;
+  queryClient: QueryClient;
+  question: Question;
+  submission: SentSubmission;
+  result: SubmitResult;
+  submittedExampleIndex: number;
+  autoAdvanceEpoch: number | null;
+  current: () => boolean;
+};
+
+function shouldStartAutoAdvance(
+  ctx: Pick<JudgedOutcomeContext, 'question' | 'submission' | 'autoAdvanceEpoch'>,
+): boolean {
+  return (
+    ctx.autoAdvanceEpoch !== null &&
+    usesReviewAutoAdvance(ctx.submission.mode) &&
+    ctx.question.mode === ctx.submission.mode &&
+    isReviewAutoAdvanceReserved(ctx.autoAdvanceEpoch) &&
+    !hasOpenOverlay()
+  );
+}
+
+function applyJudgedOutcome(ctx: JudgedOutcomeContext): void {
+  const session = sessionOf(ctx.mode);
   session.setState({
     sending: false,
-    outcome: { kind: 'answered', result },
+    outcome: { kind: 'answered', result: ctx.result },
   });
-  if (submission.mode !== 'speak' || question.mode !== 'speak') {
+  if (ctx.submission.mode === 'speak') {
+    suspendSpeakMicrophoneForPlayback();
+  }
+  if (!shouldStartAutoAdvance(ctx)) {
     return;
   }
-  const shownIndex = Math.min(
-    session.getState().exampleIndex,
-    Math.max(0, question.exampleIds.length - 1),
-  );
-  suspendSpeakMicrophoneForPlayback();
-  startSpeakAutoAdvance({
-    queryClient,
-    cardId: submission.cardId,
-    exampleId: question.exampleIds[shownIndex] ?? null,
-    isCurrent: current,
-    onAdvance: () => askNext('speak'),
+  startReviewAutoAdvance({
+    queryClient: ctx.queryClient,
+    cardId: ctx.submission.cardId,
+    exampleId: shownExampleId(ctx.question, ctx.submittedExampleIndex),
+    isCurrent: () => ctx.current() && !hasOpenOverlay(),
+    onAdvance: () => askNext(ctx.mode),
   });
 }
 
@@ -203,14 +237,17 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
   const session = sessionOf(mode);
 
   const send = async (submission: SentSubmission): Promise<void> => {
-    const visit = session.getState().visit;
+    const { visit, exampleIndex: submittedExampleIndex } = session.getState();
     const current = () => {
       const state = session.getState();
       return state.active && state.visit === visit;
     };
     dismissToast();
     pauseAllAudio();
-    if (submission.mode === 'speak') {
+    const autoAdvanceEpoch = usesReviewAutoAdvance(submission.mode)
+      ? reserveReviewAutoAdvance()
+      : null;
+    if (autoAdvanceEpoch !== null) {
       unlockSpeechAudio();
     }
     session.setState({
@@ -234,7 +271,16 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
       }
       progressChanged(queryClient);
       if (current()) {
-        applyJudgedOutcome(mode, queryClient, question, submission, result, current);
+        applyJudgedOutcome({
+          mode,
+          queryClient,
+          question,
+          submission,
+          result,
+          submittedExampleIndex,
+          autoAdvanceEpoch,
+          current,
+        });
       }
     } catch (error) {
       if (hasErrorCode(error, 'CONFLICT') || hasErrorCode(error, 'NOT_FOUND')) {

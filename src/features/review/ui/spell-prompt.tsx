@@ -8,7 +8,13 @@
 // at most 80 characters and is read-only once the answer is sent. Words on either side of a blank
 // can be looked up; a selection that reaches into a blank says
 // `Select words on one side of the blank.` and asks nothing.
-import { useCallback, useEffect, useRef, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+} from 'react';
 import { ExampleCarousel } from '../../../lib/ui/example-carousel.tsx';
 import {
   blurEditableOnEscape,
@@ -27,6 +33,7 @@ import { isShown, standInText, touchesGap, type ClozeSegment } from '../domain/c
 import { SPELL_ANSWER_MAX_LENGTH } from '../domain/spelling.ts';
 import { PlayExampleButton } from './play-example-button.tsx';
 import type { SpellQuestion } from './review-api.ts';
+import { cancelReviewAutoAdvance } from './review-auto-advance.ts';
 import { isLocked, sessionOf, showExample, useSession, writeAnswer } from './review-session.ts';
 import { handleExampleNavigationKey, playExampleAudio } from './review-shortcuts.ts';
 import { SelectWordsButton } from './select-words-button.tsx';
@@ -40,10 +47,52 @@ function choosableParts(segments: readonly ClozeSegment[]) {
   return segments.filter(isShown).filter((segment) => WORD.test(segment.text));
 }
 
+function toCarouselExamples(examples: SpellQuestion['examples']) {
+  return examples.map((example) => ({
+    id: example.id,
+    text: standInText(example.segments),
+    targetRanges: [],
+    segments: example.segments,
+  }));
+}
+
+function cancelAutoAdvanceBeforePlay(): void {
+  cancelReviewAutoAdvance({ stopAudio: false });
+}
+
 type AnswerFieldProps = {
   inputRef: RefObject<HTMLInputElement | null>;
   onPlayExample: () => void;
 };
+
+function handleAnswerEnterKey(
+  event: ReactKeyboardEvent<HTMLInputElement>,
+  onPlayExample: () => void,
+): void {
+  const overlayOpen = hasOpenOverlay();
+  if (event.shiftKey || overlayOpen) {
+    event.preventDefault();
+  }
+  if (event.shiftKey && !overlayOpen && !event.repeat) {
+    onPlayExample();
+  }
+}
+
+function handleAnswerFieldKeyDown(
+  event: ReactKeyboardEvent<HTMLInputElement>,
+  onPlayExample: () => void,
+): void {
+  if (event.defaultPrevented || hasModifier(event) || isComposingEvent(event)) {
+    return;
+  }
+  if (event.key === 'Enter') {
+    handleAnswerEnterKey(event, onPlayExample);
+    return;
+  }
+  if (!event.shiftKey && event.key === 'Escape' && !hasOpenOverlay()) {
+    blurEditableOnEscape(event.nativeEvent);
+  }
+}
 
 function AnswerField({ inputRef, onPlayExample }: AnswerFieldProps) {
   const text = useSession('spell', (session) => session.text);
@@ -75,26 +124,7 @@ function AnswerField({ inputRef, onPlayExample }: AnswerFieldProps) {
         spellCheck={false}
         enterKeyHint="send"
         onChange={(event) => writeAnswer('spell', event.target.value)}
-        onKeyDown={(event) => {
-          if (
-            event.defaultPrevented ||
-            hasModifier(event) ||
-            hasOpenOverlay() ||
-            isComposingEvent(event)
-          ) {
-            return;
-          }
-          if (event.shiftKey && event.key === 'Enter') {
-            event.preventDefault();
-            if (!event.repeat) {
-              onPlayExample();
-            }
-            return;
-          }
-          if (!event.shiftKey && event.key === 'Escape') {
-            blurEditableOnEscape(event.nativeEvent);
-          }
-        }}
+        onKeyDown={(event) => handleAnswerFieldKeyDown(event, onPlayExample)}
       />
     </label>
   );
@@ -148,16 +178,11 @@ function useSpellShortcuts(ctx: SpellShortcutContext): void {
 
 export function SpellPrompt({ question }: { question: SpellQuestion }) {
   const bridge = useLookupBridge();
-  const speech = useSpeech();
+  const speech = useSpeech({ onBeforePlay: cancelAutoAdvanceBeforePlay });
   const inputRef = useRef<HTMLInputElement>(null);
   const selectWordsRef = useRef<HTMLButtonElement>(null);
   const index = useSession('spell', (session) => session.exampleIndex);
-  const examples = question.examples.map((example) => ({
-    id: example.id,
-    text: standInText(example.segments),
-    targetRanges: [],
-    segments: example.segments,
-  }));
+  const examples = toCarouselExamples(question.examples);
   const shownIndex = Math.min(index, Math.max(0, examples.length - 1));
   const shown = examples[shownIndex];
   const shownExample = question.examples[shownIndex];
@@ -177,6 +202,7 @@ export function SpellPrompt({ question }: { question: SpellQuestion }) {
       if (!shownExample) {
         return;
       }
+      cancelReviewAutoAdvance({ stopAudio: true });
       bridge?.openSelectionTool({
         anchor,
         context: {
@@ -214,6 +240,7 @@ export function SpellPrompt({ question }: { question: SpellQuestion }) {
         index={shown ? shownIndex : 0}
         onIndexChange={(next) => showExample('spell', next)}
         onLookUp={(example, range) => {
+          cancelReviewAutoAdvance({ stopAudio: true });
           if (touchesGap(example.segments ?? [], [range.start, range.end])) {
             showToast(HIDDEN_WORD);
             return;

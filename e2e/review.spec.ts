@@ -1,7 +1,13 @@
 import { expect as baseExpect, test, type Page, type TestInfo } from '@playwright/test';
 import { ensureClerkUser, signInAndOpen, testEmail } from './support/clerk.ts';
 import { inviteMember } from './support/members.ts';
-import { RESILIENT, seedReviewCard, STICKY, type ReviewCardSeed } from './support/review-cards.ts';
+import {
+  DEMO_WORDS,
+  RESILIENT,
+  seedReviewCard,
+  STICKY,
+  type ReviewCardSeed,
+} from './support/review-cards.ts';
 import {
   beginSpeakHold,
   beginSpeakStarting,
@@ -80,10 +86,30 @@ const COATING: ReviewCardSeed = {
   progress: { speak: { round: 1, dueInMinutes: -15 }, spell: complete, translate: complete },
 };
 
+const ALLOCATE = DEMO_WORDS[1];
+const SUSTAIN = DEMO_WORDS[3];
+const GRADUALLY = DEMO_WORDS[5];
+
 const DEFAULT_CARDS: readonly ReviewCardSeed[] = [
   { ...RESILIENT, progress: { speak: due, spell: due, translate: due } },
   { ...STICKY, savedMinutesAgo: 30 },
 ];
+
+function cardDueOnlyIn(
+  card: ReviewCardSeed,
+  mode: 'speak' | 'spell',
+  round: number,
+  dueInMinutes: number,
+): ReviewCardSeed {
+  return {
+    ...card,
+    progress: {
+      speak: mode === 'speak' ? { round, dueInMinutes } : complete,
+      spell: mode === 'spell' ? { round, dueInMinutes } : complete,
+      translate: complete,
+    },
+  };
+}
 
 /** A signed-in member who accepted the terms, with `cards`, on the Vocabulary screen. */
 async function memberWithSeededCards(
@@ -418,16 +444,29 @@ async function recordFakeSpeakClip(page: Page): Promise<void> {
   await expect(shown(page).getByText(/Recorded · \d+\.\ds/)).toBeVisible();
 }
 
-async function expectNoExtraSpeakAudioUi(
-  page: Page,
-  options?: { recorded?: boolean },
-): Promise<void> {
-  const recorded = options?.recorded ?? true;
+const wordAudioUrl = (cardId: string) => `https://audio.test/word-${cardId}.wav`;
+const exampleAudioUrl = (cardId: string, exampleId: string) =>
+  `https://audio.test/example-${cardId}-${exampleId}.wav`;
+const exampleAudioPattern = (cardId: string) =>
+  new RegExp(`^https://audio\\.test/example-${cardId}-`);
+
+async function expectNoExtraAudioUi(page: Page, expectedButtons: readonly string[]): Promise<void> {
   const buttons = await shown(page)
     .getByRole('button')
     .evaluateAll((elements) =>
       elements.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim() ?? ''),
     );
+  expect(buttons).toEqual(expectedButtons);
+  await expect(shown(page).getByText("Audio isn't available right now.")).toHaveCount(0);
+  await expect(shown(page).getByRole('alert')).toHaveCount(0);
+  await expect(page.locator('div[role="status"][aria-live="polite"]')).toBeEmpty();
+}
+
+async function expectNoExtraSpeakAudioUi(
+  page: Page,
+  options?: { recorded?: boolean },
+): Promise<void> {
+  const recorded = options?.recorded ?? true;
   const expectedButtons = recorded
     ? [
         'Close review and return to Vocabulary',
@@ -446,13 +485,23 @@ async function expectNoExtraSpeakAudioUi(
         'Hold to speak',
         'Next',
       ];
-  expect(buttons).toEqual(expectedButtons);
-  await expect(shown(page).getByText("Audio isn't available right now.")).toHaveCount(0);
-  await expect(shown(page).getByRole('alert')).toHaveCount(0);
-  await expect(page.locator('div[role="status"][aria-live="polite"]')).toBeEmpty();
+  await expectNoExtraAudioUi(page, expectedButtons);
 }
 
-function deferred(): { promise: Promise<void>; resolve: () => void } {
+async function expectNoExtraSpellAudioUi(page: Page): Promise<void> {
+  await expectNoExtraAudioUi(page, [
+    'Close review and return to Vocabulary',
+    'Play the full example',
+    'Select words for lookup',
+    'Previous example',
+    'Next example',
+    'Next',
+  ]);
+}
+
+type Deferred = { promise: Promise<void>; resolve: () => void };
+
+function deferred(): Deferred {
   let resolve = () => {};
   const promise = new Promise<void>((done) => {
     resolve = done;
@@ -505,10 +554,49 @@ async function stubSilentAudio(page: Page, pattern = 'https://audio.test/**'): P
   );
 }
 
-async function captureNextSpeakQuestion(
+type PlaybackRouteOptions = {
+  unavailableWordCardIds?: ReadonlySet<string>;
+  unavailableCardIds?: ReadonlySet<string>;
+  holdWhen?: (body: PlaybackLocator) => { requested: Deferred; released: Deferred } | null;
+};
+
+/**
+ * Routes `/api/media/playback` to deterministic test audio URLs, recording every locator and
+ * supporting per-card 503 failures and deferred holds for in-flight abort checks.
+ */
+async function routeTestPlayback(
   page: Page,
-  trigger: () => Promise<void>,
-): Promise<{ cardId: string; exampleIds: string[] }> {
+  options: PlaybackRouteOptions = {},
+): Promise<PlaybackLocator[]> {
+  const requests: PlaybackLocator[] = [];
+  await page.route('**/api/media/playback', async (route) => {
+    const body = route.request().postDataJSON() as PlaybackLocator;
+    requests.push(body);
+    if (
+      options.unavailableCardIds?.has(body.cardId) ||
+      (body.kind === 'card-word' && options.unavailableWordCardIds?.has(body.cardId))
+    ) {
+      await route.fulfill(playbackUnavailable());
+      return;
+    }
+    const url =
+      body.kind === 'card-word'
+        ? wordAudioUrl(body.cardId)
+        : exampleAudioUrl(body.cardId, body.exampleId);
+    const held = options.holdWhen?.(body);
+    if (held) {
+      held.requested.resolve();
+      await held.released.promise;
+      await route.fulfill(playbackJson(url)).catch(() => undefined);
+      return;
+    }
+    await route.fulfill(playbackJson(url));
+  });
+  await stubSilentAudio(page);
+  return requests;
+}
+
+async function captureNextReviewQuestion<T>(page: Page, trigger: () => Promise<void>): Promise<T> {
   const responsePromise = page.waitForResponse(
     (response) =>
       response.url().includes('/api/review/next') &&
@@ -517,12 +605,174 @@ async function captureNextSpeakQuestion(
   );
   await trigger();
   const payload = (await (await responsePromise).json()) as {
-    data: { question: { cardId: string; exampleIds: string[] } | null };
+    data: { question: T | null };
   };
   if (!payload.data.question) {
-    throw new Error('Expected a Speak review question from /api/review/next.');
+    throw new Error('Expected a review question from /api/review/next.');
   }
   return payload.data.question;
+}
+
+async function expectActiveAudio(page: Page, expected: string | RegExp | null): Promise<void> {
+  const poll = expect.poll(async () => (await readFakeAudioStats(page)).activeSrc);
+  if (expected instanceof RegExp) {
+    await poll.toMatch(expected);
+  } else {
+    await poll.toBe(expected);
+  }
+}
+
+async function expectWordThenExampleAutoAdvance(
+  page: Page,
+  cardId: string,
+  expectedExample: string | RegExp,
+  nextText: string,
+): Promise<void> {
+  await expectActiveAudio(page, wordAudioUrl(cardId));
+  await finishLastAudioPlayback(page);
+  await expectActiveAudio(page, expectedExample);
+  await finishLastAudioPlayback(page);
+  await expect(shown(page).getByText(nextText, { exact: true })).toBeVisible();
+  expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
+}
+
+async function expectInterruptedAdvance(
+  page: Page,
+  cardId: string,
+  playbackRequests: readonly PlaybackLocator[],
+  interrupt: () => Promise<void>,
+  nextMeaningZh: string,
+): Promise<void> {
+  await expectActiveAudio(page, wordAudioUrl(cardId));
+  await interrupt();
+  await expect(shown(page).getByText(nextMeaningZh, { exact: true })).toBeVisible();
+  expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
+  expect((await readFakeAudioStats(page)).pausedSrcs).toContain(wordAudioUrl(cardId));
+  expect(
+    playbackRequests.some(
+      (request) => request.kind === 'card-example' && request.cardId === cardId,
+    ),
+  ).toBe(false);
+}
+
+async function expectPlayExampleCancelsAutoAdvance(
+  page: Page,
+  cardId: string,
+  meaningZh: string,
+  resultText: string,
+  nextMeaningZh: string,
+): Promise<void> {
+  await expectActiveAudio(page, wordAudioUrl(cardId));
+  await shown(page).getByRole('button', { name: 'Play the full example' }).click();
+  await expectActiveAudio(page, exampleAudioPattern(cardId));
+  expect((await readFakeAudioStats(page)).pausedSrcs).toContain(wordAudioUrl(cardId));
+  await finishLastAudioPlayback(page);
+  await page.waitForTimeout(600);
+  await expect(shown(page).getByText(meaningZh, { exact: true })).toBeVisible();
+  await expect(shown(page).getByText(resultText, { exact: true })).toBeVisible();
+  await button(page, 'Next').click();
+  await expect(shown(page).getByText(nextMeaningZh, { exact: true })).toBeVisible();
+}
+
+async function expectInteractionCancelsAutoAdvance(
+  page: Page,
+  cardId: string,
+  playbackRequests: readonly PlaybackLocator[],
+  meaningZh: string,
+  resultText: string,
+  interact: () => Promise<void>,
+  nextMeaningZh: string,
+): Promise<void> {
+  await expectActiveAudio(page, wordAudioUrl(cardId));
+  await interact();
+  expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
+  expect((await readFakeAudioStats(page)).pausedSrcs).toContain(wordAudioUrl(cardId));
+  await page.waitForTimeout(600);
+  await expect(shown(page).getByText(meaningZh, { exact: true })).toBeVisible();
+  await expect(shown(page).getByText(resultText, { exact: true })).toBeVisible();
+  expect(
+    playbackRequests.some(
+      (request) => request.kind === 'card-example' && request.cardId === cardId,
+    ),
+  ).toBe(false);
+  await button(page, 'Next').click();
+  await expect(shown(page).getByText(nextMeaningZh, { exact: true })).toBeVisible();
+}
+
+async function expectWordFailureSkipsToExample(
+  page: Page,
+  cardId: string,
+  playbackRequests: readonly PlaybackLocator[],
+  checkUi: () => Promise<void>,
+  nextMeaningZh: string,
+): Promise<void> {
+  await expectActiveAudio(page, exampleAudioPattern(cardId));
+  expect(
+    playbackRequests.some((request) => request.kind === 'card-word' && request.cardId === cardId),
+  ).toBe(true);
+  await checkUi();
+  await finishLastAudioPlayback(page);
+  await expect(shown(page).getByText(nextMeaningZh, { exact: true })).toBeVisible();
+}
+
+async function expectBothFailuresFallbackAdvance(
+  page: Page,
+  cardId: string,
+  playbackRequests: readonly PlaybackLocator[],
+  checkUi: () => Promise<void>,
+  nextMeaningZh: string,
+): Promise<void> {
+  await expect
+    .poll(() =>
+      playbackRequests
+        .filter((request) => request.cardId === cardId)
+        .map((request) => request.kind),
+    )
+    .toEqual(['card-word', 'card-example']);
+  const failedAt = Date.now();
+  await checkUi();
+  expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
+  await expect(shown(page).getByText(nextMeaningZh, { exact: true })).toBeVisible();
+  expect(Date.now() - failedAt).toBeGreaterThanOrEqual(1100);
+}
+
+async function expectCloseStopsActivePlayback(
+  page: Page,
+  cardId: string,
+  playbackRequests: readonly PlaybackLocator[],
+): Promise<void> {
+  await expectActiveAudio(page, wordAudioUrl(cardId));
+  await close(page);
+  expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
+  expect((await readFakeAudioStats(page)).pausedSrcs).toContain(wordAudioUrl(cardId));
+  await page.waitForTimeout(400);
+  await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
+  expect(
+    playbackRequests.some(
+      (request) => request.kind === 'card-example' && request.cardId === cardId,
+    ),
+  ).toBe(false);
+}
+
+async function expectCloseAbortsInFlightPlayback(
+  page: Page,
+  requested: Deferred,
+  released: Deferred,
+  submitAndVerify: () => Promise<void>,
+): Promise<void> {
+  const playedBefore = (await readFakeMicStats(page)).playedAudioCount;
+  const abortedBefore = (await readFakeAudioStats(page)).abortedPlaybackRequests;
+  await submitAndVerify();
+  await requested.promise;
+  expect((await readFakeAudioStats(page)).abortedPlaybackRequests).toBe(abortedBefore);
+  await close(page);
+  await expect
+    .poll(async () => (await readFakeAudioStats(page)).abortedPlaybackRequests)
+    .toBe(abortedBefore + 1);
+  released.resolve();
+  await page.waitForTimeout(100);
+  expect((await readFakeMicStats(page)).playedAudioCount).toBe(playedBefore);
+  expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
 }
 
 /**
@@ -582,31 +832,36 @@ test('a member spells a word right and one wrong, and goes back to Vocabulary', 
   const page = await memberWithCards(signInPage, 'review-spell', testInfo);
   await expect(topBar(page, 3, 3)).toBeVisible();
 
-  await page.getByRole('button', { name: 'Spell, 1 due, 1 new' }).click();
-  await expect(page.getByRole('heading', { name: 'Spell', level: 1 })).toBeVisible();
-  await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
-  await expect(shown(page).getByText('Round 3')).toBeVisible();
-  await expect(shown(page).getByRole('img', { name: 'Hidden word' })).toHaveCount(1);
-  const answer = shown(page).getByRole('textbox', { name: 'Your answer' });
-  await answer.fill('Resilient');
-  // Keyboard flow in Spell: Enter submits the answer and a second Enter advances to Next.
-  await page.keyboard.press('Enter');
-  await expect(
-    shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
-  ).toBeVisible();
-  await expect(topBar(page, 2, 3)).toBeVisible();
+  const releasePlayback = await holdPendingPlayback(page);
+  try {
+    await page.getByRole('button', { name: 'Spell, 1 due, 1 new' }).click();
+    await expect(page.getByRole('heading', { name: 'Spell', level: 1 })).toBeVisible();
+    await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
+    await expect(shown(page).getByText('Round 3')).toBeVisible();
+    await expect(shown(page).getByRole('img', { name: 'Hidden word' })).toHaveCount(1);
+    const answer = shown(page).getByRole('textbox', { name: 'Your answer' });
+    await answer.fill('Resilient');
+    // Keyboard flow in Spell: Enter submits the answer and a second Enter advances to Next.
+    await page.keyboard.press('Enter');
+    await expect(
+      shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+    ).toBeVisible();
+    await expect(topBar(page, 2, 3)).toBeVisible();
 
-  await page.keyboard.press('Enter');
-  await expect(shown(page).getByText(STICKY.meaningZh, { exact: true })).toBeVisible();
-  await expect(shown(page).getByText('Round 1')).toBeVisible();
-  await answer.fill('stiky');
-  await submitAndSee(page, 'sticky · Try again in 10 mins');
-  await expect(topBar(page, 2, 2)).toBeVisible();
-  await nextIsEmpty(page);
+    await page.keyboard.press('Enter');
+    await expect(shown(page).getByText(STICKY.meaningZh, { exact: true })).toBeVisible();
+    await expect(shown(page).getByText('Round 1')).toBeVisible();
+    await answer.fill('stiky');
+    await submitAndSee(page, 'sticky · Try again in 10 mins');
+    await expect(topBar(page, 2, 2)).toBeVisible();
+    await nextIsEmpty(page);
 
-  await close(page);
-  await expect(page.getByRole('button', { name: 'Spell, 0 due, 0 new' })).toBeFocused();
-  await expect(page.getByRole('group', { name: 'Spell, Round 4, 4 days' })).toBeVisible();
+    await close(page);
+    await expect(page.getByRole('button', { name: 'Spell, 0 due, 0 new' })).toBeFocused();
+    await expect(page.getByRole('group', { name: 'Spell, Round 4, 4 days' })).toBeVisible();
+  } finally {
+    releasePlayback();
+  }
 });
 
 test('a member chooses a wrong meaning and a right one, and goes back to Vocabulary', async ({
@@ -932,52 +1187,31 @@ test('Speak interrupts loading or playing example audio to record, and submits e
     page,
     cardIds: [resilientId, currantId, stickyId],
   } = await memberWithSeededCards(signInPage, 'review-speak-interrupt-empty', testInfo, [
-    {
-      ...RESILIENT,
-      progress: { speak: { round: 2, dueInMinutes: -60 }, spell: complete, translate: complete },
-    },
-    {
-      ...CURRANT,
-      progress: { speak: { round: 1, dueInMinutes: -50 }, spell: complete, translate: complete },
-    },
-    {
-      ...STICKY,
-      progress: { speak: { round: 1, dueInMinutes: -40 }, spell: complete, translate: complete },
-    },
+    cardDueOnlyIn(RESILIENT, 'speak', 2, -60),
+    cardDueOnlyIn(CURRANT, 'speak', 1, -50),
+    cardDueOnlyIn(STICKY, 'speak', 1, -40),
   ]);
 
-  const wordUrl = (cardId: string) => `https://audio.test/word-${cardId}.wav`;
-  const exampleUrl = (cardId: string, exampleId: string) =>
-    `https://audio.test/example-${cardId}-${exampleId}.wav`;
   let resilientExampleIds: string[] = [];
   let loadingExampleAttempts = 0;
   const loadingRequested = [deferred(), deferred()];
   const loadingReleased = [deferred(), deferred()];
 
-  await page.route('**/api/media/playback', async (route) => {
-    const body = route.request().postDataJSON() as PlaybackLocator;
-    if (
-      body.kind === 'card-example' &&
-      body.cardId === resilientId &&
-      body.exampleId === resilientExampleIds[0] &&
-      loadingExampleAttempts < 2
-    ) {
-      const attempt = loadingExampleAttempts;
-      loadingExampleAttempts += 1;
-      loadingRequested[attempt].resolve();
-      await loadingReleased[attempt].promise;
-      await route
-        .fulfill(playbackJson(exampleUrl(body.cardId, body.exampleId)))
-        .catch(() => undefined);
-      return;
-    }
-    await route.fulfill(
-      playbackJson(
-        body.kind === 'card-word' ? wordUrl(body.cardId) : exampleUrl(body.cardId, body.exampleId),
-      ),
-    );
+  await routeTestPlayback(page, {
+    holdWhen(body) {
+      if (
+        body.kind === 'card-example' &&
+        body.cardId === resilientId &&
+        body.exampleId === resilientExampleIds[0] &&
+        loadingExampleAttempts < 2
+      ) {
+        const attempt = loadingExampleAttempts;
+        loadingExampleAttempts += 1;
+        return { requested: loadingRequested[attempt], released: loadingReleased[attempt] };
+      }
+      return null;
+    },
   });
-  await stubSilentAudio(page);
   await installFakeBrowserMic(page, [
     'transcript:Resilient.',
     'transcript:Resilient.',
@@ -987,8 +1221,9 @@ test('Speak interrupts loading or playing example audio to record, and submits e
   const toastViewport = page.locator('div[role="status"][aria-live="polite"]');
 
   try {
-    const firstQuestion = await captureNextSpeakQuestion(page, () =>
-      page.getByRole('button', { name: 'Speak, 3 due, 0 new' }).click(),
+    const firstQuestion = await captureNextReviewQuestion<{ cardId: string; exampleIds: string[] }>(
+      page,
+      () => page.getByRole('button', { name: 'Speak, 3 due, 0 new' }).click(),
     );
     resilientExampleIds = firstQuestion.exampleIds;
     expect(resilientExampleIds).toHaveLength(2);
@@ -1038,10 +1273,8 @@ test('Speak interrupts loading or playing example audio to record, and submits e
     await button(page, 'Next example').click();
     await expect(shown(page).getByText('2 / 2')).toBeVisible();
     await shown(page).getByRole('button', { name: 'Play the full example' }).click();
-    const secondExampleUrl = exampleUrl(resilientId, resilientExampleIds[1]);
-    await expect
-      .poll(async () => (await readFakeAudioStats(page)).activeSrc)
-      .toBe(secondExampleUrl);
+    const secondExampleUrl = exampleAudioUrl(resilientId, resilientExampleIds[1]);
+    await expectActiveAudio(page, secondExampleUrl);
     await page.keyboard.down(' ');
     await expect(shown(page).getByText(/Recording… 0:00/)).toBeVisible();
     expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
@@ -1054,9 +1287,7 @@ test('Speak interrupts loading or playing example audio to record, and submits e
 
     // Advance past RESILIENT so CURRANT and STICKY start unrecorded.
     await submitAndSee(page, 'Correct · Next review in 4 days');
-    await expect
-      .poll(async () => (await readFakeAudioStats(page)).activeSrc)
-      .toBe(wordUrl(resilientId));
+    await expectActiveAudio(page, wordAudioUrl(resilientId));
     await button(page, 'Next').click();
     await expect(shown(page).getByText(CURRANT.meaningZh, { exact: true })).toBeVisible();
     await expect(topBar(page, 2, 0)).toBeVisible();
@@ -1070,15 +1301,12 @@ test('Speak interrupts loading or playing example audio to record, and submits e
     await expect(page.locator('dialog[open]')).toHaveCount(0);
     await expect(topBar(page, 1, 0)).toBeVisible();
     await expectNoExtraSpeakAudioUi(page, { recorded: false });
-    await expect
-      .poll(async () => (await readFakeAudioStats(page)).activeSrc)
-      .toBe(wordUrl(currantId));
-    await finishLastAudioPlayback(page);
-    await expect
-      .poll(async () => (await readFakeAudioStats(page)).activeSrc)
-      .toMatch(new RegExp(`^https://audio\\.test/example-${currantId}-`));
-    await finishLastAudioPlayback(page);
-    await expect(shown(page).getByText(STICKY.meaningZh, { exact: true })).toBeVisible();
+    await expectWordThenExampleAutoAdvance(
+      page,
+      currantId,
+      exampleAudioPattern(currantId),
+      STICKY.meaningZh,
+    );
 
     // 5. Empty Speak submission via Enter judges incorrect directly and auto-advances to No reviews due.
     await expect(button(page, 'Hold to speak')).toBeVisible();
@@ -1089,15 +1317,12 @@ test('Speak interrupts loading or playing example audio to record, and submits e
     await expect(page.locator('dialog[open]')).toHaveCount(0);
     await expect(topBar(page, 0, 0)).toBeVisible();
     await expectNoExtraSpeakAudioUi(page, { recorded: false });
-    await expect
-      .poll(async () => (await readFakeAudioStats(page)).activeSrc)
-      .toBe(wordUrl(stickyId));
-    await finishLastAudioPlayback(page);
-    await expect
-      .poll(async () => (await readFakeAudioStats(page)).activeSrc)
-      .toMatch(new RegExp(`^https://audio\\.test/example-${stickyId}-`));
-    await finishLastAudioPlayback(page);
-    await expect(shown(page).getByText('No reviews due.')).toBeVisible();
+    await expectWordThenExampleAutoAdvance(
+      page,
+      stickyId,
+      exampleAudioPattern(stickyId),
+      'No reviews due.',
+    );
     await expect(shown(page).getByText('Next review in 10 mins.')).toBeVisible();
   } finally {
     loadingReleased[0].resolve();
@@ -1112,61 +1337,25 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     page,
     cardIds: [resilientId, currantId, phishingId, perspectiveId, flexibleId, coatingId, stickyId],
   } = await memberWithSeededCards(signInPage, 'review-speak-auto-advance', testInfo, [
-    {
-      ...RESILIENT,
-      progress: { speak: { round: 2, dueInMinutes: -60 }, spell: complete, translate: complete },
-    },
-    {
-      ...CURRANT,
-      progress: { speak: { round: 1, dueInMinutes: -50 }, spell: complete, translate: complete },
-    },
-    {
-      ...PHISHING_RESISTANT,
-      progress: { speak: { round: 1, dueInMinutes: -40 }, spell: complete, translate: complete },
-    },
-    {
-      ...PERSPECTIVE,
-      progress: { speak: { round: 6, dueInMinutes: -30 }, spell: complete, translate: complete },
-    },
+    cardDueOnlyIn(RESILIENT, 'speak', 2, -60),
+    cardDueOnlyIn(CURRANT, 'speak', 1, -50),
+    cardDueOnlyIn(PHISHING_RESISTANT, 'speak', 1, -40),
+    cardDueOnlyIn(PERSPECTIVE, 'speak', 6, -30),
     FLEXIBLE,
     COATING,
-    {
-      ...STICKY,
-      progress: { speak: { round: 1, dueInMinutes: -10 }, spell: complete, translate: complete },
-    },
+    cardDueOnlyIn(STICKY, 'speak', 1, -10),
   ]);
 
-  const wordUrl = (cardId: string) => `https://audio.test/word-${cardId}.wav`;
-  const exampleUrl = (cardId: string, exampleId: string) =>
-    `https://audio.test/example-${cardId}-${exampleId}.wav`;
-  const playbackRequests: PlaybackLocator[] = [];
   const stickyWordRequested = deferred();
   const stickyWordReleased = deferred();
-
-  await page.route('**/api/media/playback', async (route) => {
-    const body = route.request().postDataJSON() as PlaybackLocator;
-    playbackRequests.push(body);
-    if (body.kind === 'card-word' && body.cardId === perspectiveId) {
-      await route.fulfill(playbackUnavailable());
-      return;
-    }
-    if (body.cardId === flexibleId) {
-      await route.fulfill(playbackUnavailable());
-      return;
-    }
-    if (body.kind === 'card-word' && body.cardId === stickyId) {
-      stickyWordRequested.resolve();
-      await stickyWordReleased.promise;
-      await route.fulfill(playbackJson(wordUrl(stickyId))).catch(() => undefined);
-      return;
-    }
-    await route.fulfill(
-      playbackJson(
-        body.kind === 'card-word' ? wordUrl(body.cardId) : exampleUrl(body.cardId, body.exampleId),
-      ),
-    );
+  const playbackRequests = await routeTestPlayback(page, {
+    unavailableWordCardIds: new Set([perspectiveId]),
+    unavailableCardIds: new Set([flexibleId]),
+    holdWhen: (body) =>
+      body.kind === 'card-word' && body.cardId === stickyId
+        ? { requested: stickyWordRequested, released: stickyWordReleased }
+        : null,
   });
-  await stubSilentAudio(page);
 
   await installFakeBrowserMic(page, [
     'transcript-blank',
@@ -1180,9 +1369,10 @@ test('Speak auto-plays word and selected example to next card, handles manual in
   ]);
 
   try {
-    const resilientQuestion = await captureNextSpeakQuestion(page, () =>
-      page.getByRole('button', { name: 'Speak, 7 due, 0 new' }).click(),
-    );
+    const resilientQuestion = await captureNextReviewQuestion<{
+      cardId: string;
+      exampleIds: string[];
+    }>(page, () => page.getByRole('button', { name: 'Speak, 7 due, 0 new' }).click());
     const secondResilientExampleId = resilientQuestion.exampleIds[1];
     expect(secondResilientExampleId).toBeTruthy();
     await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
@@ -1206,16 +1396,12 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     await expect(shown(page).getByText('2 / 2')).toBeVisible();
     await recordFakeSpeakClip(page);
     await submitAndSee(page, 'Correct · Next review in 4 days');
-    await expect
-      .poll(async () => (await readFakeAudioStats(page)).activeSrc)
-      .toBe(wordUrl(resilientId));
+    await expectActiveAudio(page, wordAudioUrl(resilientId));
     expect(playbackRequests).toEqual([{ kind: 'card-word', cardId: resilientId }]);
     await expectNoExtraSpeakAudioUi(page);
 
     await finishLastAudioPlayback(page);
-    await expect
-      .poll(async () => (await readFakeAudioStats(page)).activeSrc)
-      .toBe(exampleUrl(resilientId, secondResilientExampleId));
+    await expectActiveAudio(page, exampleAudioUrl(resilientId, secondResilientExampleId));
     expect(playbackRequests).toEqual([
       { kind: 'card-word', cardId: resilientId },
       { kind: 'card-example', cardId: resilientId, exampleId: secondResilientExampleId },
@@ -1228,108 +1414,338 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     // 3. Clicking Next during auto-playback immediately interrupts audio and advances.
     await recordFakeSpeakClip(page);
     await submitAndSee(page, 'Correct · Next review in 2 days');
-    await expect
-      .poll(async () => (await readFakeAudioStats(page)).activeSrc)
-      .toBe(wordUrl(currantId));
-    await button(page, 'Next').click();
-    await expect(
-      shown(page).getByText(PHISHING_RESISTANT.meaningZh, { exact: true }),
-    ).toBeVisible();
-    expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
-    expect((await readFakeAudioStats(page)).pausedSrcs).toContain(wordUrl(currantId));
-    expect(
-      playbackRequests.some(
-        (request) => request.kind === 'card-example' && request.cardId === currantId,
-      ),
-    ).toBe(false);
+    await expectInterruptedAdvance(
+      page,
+      currantId,
+      playbackRequests,
+      () => button(page, 'Next').click(),
+      PHISHING_RESISTANT.meaningZh,
+    );
 
     // 4. Clicking Play example during auto-playback cancels auto-advance until user clicks Next.
     await recordFakeSpeakClip(page);
     await submitAndSee(page, 'Correct · Next review in 2 days');
-    await expect
-      .poll(async () => (await readFakeAudioStats(page)).activeSrc)
-      .toBe(wordUrl(phishingId));
-    await shown(page).getByRole('button', { name: 'Play the full example' }).click();
-    await expect
-      .poll(async () => (await readFakeAudioStats(page)).activeSrc)
-      .toMatch(new RegExp(`^https://audio\\.test/example-${phishingId}-`));
-    expect((await readFakeAudioStats(page)).pausedSrcs).toContain(wordUrl(phishingId));
-    await finishLastAudioPlayback(page);
-    await page.waitForTimeout(600);
-    await expect(
-      shown(page).getByText(PHISHING_RESISTANT.meaningZh, { exact: true }),
-    ).toBeVisible();
-    await expect(
-      shown(page).getByText('Correct · Next review in 2 days', { exact: true }),
-    ).toBeVisible();
-    await button(page, 'Next').click();
-    await expect(shown(page).getByText(PERSPECTIVE.meaningZh, { exact: true })).toBeVisible();
+    await expectPlayExampleCancelsAutoAdvance(
+      page,
+      phishingId,
+      PHISHING_RESISTANT.meaningZh,
+      'Correct · Next review in 2 days',
+      PERSPECTIVE.meaningZh,
+    );
 
     // 5. Word 503 silently skips straight to example audio and auto-advances without any error UI.
     await recordFakeSpeakClip(page);
     await submitAndSee(page, 'Correct · Complete');
-    await expect
-      .poll(async () => (await readFakeAudioStats(page)).activeSrc)
-      .toMatch(new RegExp(`^https://audio\\.test/example-${perspectiveId}-`));
-    expect(
-      playbackRequests.some(
-        (request) => request.kind === 'card-word' && request.cardId === perspectiveId,
-      ),
-    ).toBe(true);
-    await expectNoExtraSpeakAudioUi(page);
-    await finishLastAudioPlayback(page);
-    await expect(shown(page).getByText(FLEXIBLE.meaningZh, { exact: true })).toBeVisible();
+    await expectWordFailureSkipsToExample(
+      page,
+      perspectiveId,
+      playbackRequests,
+      () => expectNoExtraSpeakAudioUi(page),
+      FLEXIBLE.meaningZh,
+    );
 
     // 6. Both word and example 503 degrade silently, stay on result row ~1.5s, then auto-advance.
     await recordFakeSpeakClip(page);
     await submitAndSee(page, 'Correct · Next review in 2 days');
-    await expect
-      .poll(() =>
-        playbackRequests.filter((request) => request.cardId === flexibleId).map((r) => r.kind),
-      )
-      .toEqual(['card-word', 'card-example']);
-    const failedAt = Date.now();
-    await expectNoExtraSpeakAudioUi(page);
-    expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
-    await expect(shown(page).getByText(COATING.meaningZh, { exact: true })).toBeVisible();
-    expect(Date.now() - failedAt).toBeGreaterThanOrEqual(1100);
+    await expectBothFailuresFallbackAdvance(
+      page,
+      flexibleId,
+      playbackRequests,
+      () => expectNoExtraSpeakAudioUi(page),
+      COATING.meaningZh,
+    );
 
     // 7. Closing Speak review while auto-playback is playing immediately pauses and cancels advancing.
     await recordFakeSpeakClip(page);
     await submitAndSee(page, 'Correct · Next review in 2 days');
-    await expect
-      .poll(async () => (await readFakeAudioStats(page)).activeSrc)
-      .toBe(wordUrl(coatingId));
-    await close(page);
-    expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
-    expect((await readFakeAudioStats(page)).pausedSrcs).toContain(wordUrl(coatingId));
-    await page.waitForTimeout(400);
-    await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
-    expect(
-      playbackRequests.some(
-        (request) => request.kind === 'card-example' && request.cardId === coatingId,
-      ),
-    ).toBe(false);
+    await expectCloseStopsActivePlayback(page, coatingId, playbackRequests);
 
     // 8. Closing Speak review while an auto-playback request is in flight aborts it without playing.
-    const playedBeforeSticky = (await readFakeMicStats(page)).playedAudioCount;
     await page.getByRole('button', { name: 'Speak, 1 due, 0 new' }).click();
     await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
     await expect(shown(page).getByText(STICKY.meaningZh, { exact: true })).toBeVisible();
-
-    await recordFakeSpeakClip(page);
-    await submitAndSee(page, 'Correct · Next review in 2 days');
-    await stickyWordRequested.promise;
-    expect((await readFakeAudioStats(page)).abortedPlaybackRequests).toBe(0);
-
-    await close(page);
-    await expect.poll(async () => (await readFakeAudioStats(page)).abortedPlaybackRequests).toBe(1);
-    stickyWordReleased.resolve();
-    await page.waitForTimeout(100);
-    expect((await readFakeMicStats(page)).playedAudioCount).toBe(playedBeforeSticky);
-    expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
+    await expectCloseAbortsInFlightPlayback(
+      page,
+      stickyWordRequested,
+      stickyWordReleased,
+      async () => {
+        await recordFakeSpeakClip(page);
+        await submitAndSee(page, 'Correct · Next review in 2 days');
+      },
+    );
   } finally {
     stickyWordReleased.resolve();
+  }
+});
+
+test('Spell submits empty and whitespace answers directly, plays word then selected example, and auto-advances', async ({
+  page: signInPage,
+}, testInfo) => {
+  const {
+    page,
+    cardIds: [resilientId, currantId],
+  } = await memberWithSeededCards(signInPage, 'review-spell-empty-auto', testInfo, [
+    cardDueOnlyIn(RESILIENT, 'spell', 2, -60),
+    cardDueOnlyIn(CURRANT, 'spell', 1, -50),
+  ]);
+
+  const playbackRequests = await routeTestPlayback(page);
+  await installFakeBrowserMic(page, []);
+
+  const resilientQuestion = await captureNextReviewQuestion<{
+    cardId: string;
+    examples: { id: string }[];
+  }>(page, () => page.getByRole('button', { name: 'Spell, 2 due, 0 new' }).click());
+  expect(resilientQuestion.examples).toHaveLength(2);
+  const secondResilientExampleId = resilientQuestion.examples[1].id;
+  await expect(page.getByRole('heading', { name: 'Spell', level: 1 })).toBeVisible();
+  await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
+
+  // 1. Switching to example 2 and pressing Enter on empty input submits directly, locks input,
+  // plays word -> 2nd example, and auto-advances to CURRANT.
+  await button(page, 'Next example').click();
+  await expect(shown(page).getByText('2 / 2')).toBeVisible();
+  const answer = shown(page).getByRole('textbox', { name: 'Your answer' });
+  await page.keyboard.press('i');
+  await expect(answer).toBeFocused();
+  await expect(answer).toHaveValue('');
+  await page.keyboard.press('Enter');
+  await expect(
+    shown(page).getByText('resilient · Try again in 10 mins', { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText('Enter your answer.')).toHaveCount(0);
+  await expect(answer).toHaveAttribute('readonly', '');
+  await expect(topBar(page, 1, 0)).toBeVisible();
+  await expectNoExtraSpellAudioUi(page);
+
+  await expectWordThenExampleAutoAdvance(
+    page,
+    resilientId,
+    exampleAudioUrl(resilientId, secondResilientExampleId),
+    CURRANT.meaningZh,
+  );
+  expect(playbackRequests).toEqual([
+    { kind: 'card-word', cardId: resilientId },
+    { kind: 'card-example', cardId: resilientId, exampleId: secondResilientExampleId },
+  ]);
+
+  // The new card does not auto-play its example, unlocks input, and focuses it on fine-pointer desktops.
+  await expect(answer).not.toHaveAttribute('readonly', '');
+  await expect(answer).toHaveValue('');
+  const hasFinePointer = await page.evaluate(
+    () => window.matchMedia?.('(pointer: fine)').matches ?? false,
+  );
+  if (hasFinePointer) {
+    await expect(answer).toBeFocused();
+  }
+  await page.waitForTimeout(200);
+  expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
+  expect(playbackRequests).toHaveLength(2);
+
+  // 2. Whitespace-only input submitted via Submit judges incorrect directly and auto-advances to empty state.
+  await answer.fill('   ');
+  await button(page, 'Submit').click();
+  await expect(
+    shown(page).getByText('currant · Try again in 10 mins', { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText('Enter your answer.')).toHaveCount(0);
+  await expect(answer).toHaveAttribute('readonly', '');
+  await expect(topBar(page, 0, 0)).toBeVisible();
+  await expectNoExtraSpellAudioUi(page);
+
+  await expectWordThenExampleAutoAdvance(
+    page,
+    currantId,
+    exampleAudioPattern(currantId),
+    'No reviews due.',
+  );
+  await expect(shown(page).getByText('Next review in 10 mins.')).toBeVisible();
+});
+
+test('Spell handles manual interrupts, cancels auto-advance on interactions, degrades silently, and cleans up on close', async ({
+  page: signInPage,
+}, testInfo) => {
+  const {
+    page,
+    cardIds: [
+      resilientId,
+      currantId,
+      phishingId,
+      stickyId,
+      perspectiveId,
+      allocateId,
+      flexibleId,
+      coatingId,
+      sustainId,
+      graduallyId,
+    ],
+  } = await memberWithSeededCards(signInPage, 'review-spell-auto-advance', testInfo, [
+    cardDueOnlyIn(RESILIENT, 'spell', 2, -100),
+    cardDueOnlyIn(CURRANT, 'spell', 1, -90),
+    cardDueOnlyIn(PHISHING_RESISTANT, 'spell', 1, -80),
+    cardDueOnlyIn(STICKY, 'spell', 1, -70),
+    cardDueOnlyIn(PERSPECTIVE, 'spell', 6, -60),
+    cardDueOnlyIn(ALLOCATE, 'spell', 1, -50),
+    cardDueOnlyIn(FLEXIBLE, 'spell', 1, -40),
+    cardDueOnlyIn(COATING, 'spell', 1, -30),
+    cardDueOnlyIn(SUSTAIN, 'spell', 1, -20),
+    cardDueOnlyIn(GRADUALLY, 'spell', 1, -10),
+  ]);
+
+  const graduallyWordRequested = deferred();
+  const graduallyWordReleased = deferred();
+  const playbackRequests = await routeTestPlayback(page, {
+    unavailableWordCardIds: new Set([flexibleId]),
+    unavailableCardIds: new Set([coatingId]),
+    holdWhen: (body) =>
+      body.kind === 'card-word' && body.cardId === graduallyId
+        ? { requested: graduallyWordRequested, released: graduallyWordReleased }
+        : null,
+  });
+  await installFakeBrowserMic(page, []);
+
+  try {
+    await page.getByRole('button', { name: 'Spell, 10 due, 0 new' }).click();
+    await expect(page.getByRole('heading', { name: 'Spell', level: 1 })).toBeVisible();
+    await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
+
+    const answer = shown(page).getByRole('textbox', { name: 'Your answer' });
+
+    // 1. Pressing Enter while focus stays on the read-only input immediately interrupts playback and advances.
+    await page.keyboard.press('i');
+    await expect(answer).toBeFocused();
+    await page.keyboard.type('Resilient');
+    await page.keyboard.press('Enter');
+    await expect(
+      shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+    ).toBeVisible();
+    await expect(answer).toBeFocused();
+    await expect(answer).toHaveAttribute('readonly', '');
+    await expectInterruptedAdvance(
+      page,
+      resilientId,
+      playbackRequests,
+      () => page.keyboard.press('Enter'),
+      CURRANT.meaningZh,
+    );
+
+    // 2. Clicking Next during auto-playback immediately interrupts playback and advances.
+    await answer.fill('currant');
+    await submitAndSee(page, 'Correct · Next review in 2 days');
+    await expectInterruptedAdvance(
+      page,
+      currantId,
+      playbackRequests,
+      () => button(page, 'Next').click(),
+      PHISHING_RESISTANT.meaningZh,
+    );
+
+    // 3. Clicking Play example during auto-playback cancels auto-advance until manual Next.
+    await answer.fill('phishing-resistant');
+    await submitAndSee(page, 'Correct · Next review in 2 days');
+    await expectPlayExampleCancelsAutoAdvance(
+      page,
+      phishingId,
+      PHISHING_RESISTANT.meaningZh,
+      'Correct · Next review in 2 days',
+      STICKY.meaningZh,
+    );
+
+    // 4. Switching examples during auto-playback pauses playback and cancels auto-advance.
+    await answer.fill('sticky');
+    await submitAndSee(page, 'Correct · Next review in 2 days');
+    await expectInteractionCancelsAutoAdvance(
+      page,
+      stickyId,
+      playbackRequests,
+      STICKY.meaningZh,
+      'Correct · Next review in 2 days',
+      async () => {
+        await button(page, 'Next example').click();
+        await expect(shown(page).getByText('2 / 2')).toBeVisible();
+      },
+      PERSPECTIVE.meaningZh,
+    );
+
+    // 5. Opening Select words during auto-playback pauses playback and cancels auto-advance.
+    await answer.fill('perspective');
+    await submitAndSee(page, 'Correct · Complete');
+    await expectInteractionCancelsAutoAdvance(
+      page,
+      perspectiveId,
+      playbackRequests,
+      PERSPECTIVE.meaningZh,
+      'Correct · Complete',
+      async () => {
+        await button(page, 'Select words for lookup').click();
+        await expect(page.getByRole('dialog', { name: 'Select words' })).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('dialog', { name: 'Select words' })).toHaveCount(0);
+      },
+      ALLOCATE.meaningZh,
+    );
+
+    // 6. Clicking a word on the example during auto-playback pauses playback and cancels auto-advance.
+    await answer.fill('allocate');
+    await submitAndSee(page, 'Correct · Next review in 2 days');
+    await expectInteractionCancelsAutoAdvance(
+      page,
+      allocateId,
+      playbackRequests,
+      ALLOCATE.meaningZh,
+      'Correct · Next review in 2 days',
+      async () => {
+        await shown(page).locator('[data-word-start]', { hasText: 'school' }).click();
+        const closeSheet = page.getByRole('button', { name: 'Close this explanation' });
+        await expect(closeSheet).toBeVisible();
+        await closeSheet.click();
+        await expect(closeSheet).toHaveCount(0);
+      },
+      FLEXIBLE.meaningZh,
+    );
+
+    // 7. Word 503 silently skips straight to example audio and auto-advances without any error UI.
+    await answer.fill('flexible');
+    await submitAndSee(page, 'Correct · Next review in 2 days');
+    await expectWordFailureSkipsToExample(
+      page,
+      flexibleId,
+      playbackRequests,
+      () => expectNoExtraSpellAudioUi(page),
+      COATING.meaningZh,
+    );
+
+    // 8. Both word and example 503 degrade silently, stay on result row ~1.5s, then auto-advance.
+    await answer.fill('coating');
+    await submitAndSee(page, 'Correct · Next review in 2 days');
+    await expectBothFailuresFallbackAdvance(
+      page,
+      coatingId,
+      playbackRequests,
+      () => expectNoExtraSpellAudioUi(page),
+      SUSTAIN.meaningZh,
+    );
+
+    // 9. Closing Spell review while auto-playback is playing immediately pauses and cancels advancing.
+    await answer.fill('sustain');
+    await submitAndSee(page, 'Correct · Next review in 2 days');
+    await expectCloseStopsActivePlayback(page, sustainId, playbackRequests);
+
+    // 10. Closing Spell review while an auto-playback request is in flight aborts it without playing.
+    await page.getByRole('button', { name: 'Spell, 1 due, 0 new' }).click();
+    await expect(page.getByRole('heading', { name: 'Spell', level: 1 })).toBeVisible();
+    await expect(shown(page).getByText(GRADUALLY.meaningZh, { exact: true })).toBeVisible();
+    await expectCloseAbortsInFlightPlayback(
+      page,
+      graduallyWordRequested,
+      graduallyWordReleased,
+      async () => {
+        await answer.fill('gradually');
+        await submitAndSee(page, 'Correct · Next review in 2 days');
+      },
+    );
+  } finally {
+    graduallyWordReleased.resolve();
   }
 });
 
@@ -1509,12 +1925,25 @@ test('desktop keyboard shortcuts drive Speak, Spell and Translate reviews withou
   await page.keyboard.press('i');
   await expect(answer).toBeFocused();
   await page.keyboard.type('Resilient');
+  const pausedWordBeforeSpell = (await readFakeAudioStats(page)).pausedSrcs.filter(
+    (src) => src === wordAudioUrl,
+  ).length;
   await page.keyboard.press('Enter');
   await expect(
     shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
   ).toBeVisible();
+  await expect(answer).toBeFocused();
+  await expect(answer).toHaveAttribute('readonly', '');
+  await expectActiveAudio(page, wordAudioUrl);
+  await expect
+    .poll(async () => (await readFakeMicStats(page)).playedAudioCount)
+    .toBe(beforeReplay + 3);
   await page.keyboard.press('Enter');
   await expect(shown(page).getByText(STICKY.meaningZh, { exact: true })).toBeVisible();
+  expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
+  expect(
+    (await readFakeAudioStats(page)).pausedSrcs.filter((src) => src === wordAudioUrl).length,
+  ).toBe(pausedWordBeforeSpell + 1);
 
   if (await answer.evaluate((element) => element === document.activeElement)) {
     await page.keyboard.press('Escape');
