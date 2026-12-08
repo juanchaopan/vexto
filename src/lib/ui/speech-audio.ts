@@ -245,6 +245,7 @@ async function fetchAndPlay(
       return;
     }
     const target = speechElement();
+    cancelInFlight = null;
     activePlayback = {
       queryClient,
       locator,
