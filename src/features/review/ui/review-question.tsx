@@ -194,7 +194,6 @@ function handleAnswerEnter(event: KeyboardEvent, mode: ReviewableMode, answering
   if (
     session.sending ||
     isSpeakBusy(session) ||
-    (mode === 'speak' && session.recorded === null) ||
     isIndependentControlForAnswer(mode, event.target)
   ) {
     return;

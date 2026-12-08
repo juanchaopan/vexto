@@ -1,11 +1,12 @@
 'use client';
 
-// Submitting an answer (.docs/design/screens.md, 复习 and 错误的显示). An empty answer is not sent:
-// `Hold the button to record your answer.`, `Enter your answer.` or `Select an option.` says what
-// is missing. A sent answer gets a new operationId; then:
+// Submitting an answer (.docs/design/screens.md, 复习 and 错误的显示). Empty Spell and Translate
+// answers are not sent: `Enter your answer.` or `Select an option.` says what is missing. Speak
+// submits directly even without a recording, sending an empty submission that is judged incorrect.
+// A sent answer gets a new operationId; then:
 //   - judged: the result row, and the answer stays read-only (Speak also suspends any cached
-//     microphone stream and silently plays the target word audio once, unlocked synchronously on
-//     submit/retry);
+//     microphone stream and runs the post-judgment word -> current example -> auto-advance chain,
+//     unlocked synchronously on submit/retry);
 //   - invalid (Speak): yellow `Couldn't hear a word. Try again.`, progress and counts unchanged,
 //     controls unlocked for re-recording;
 //   - no response: the answer stays read-only with `Not saved. Reconnect to check the result.`,
@@ -26,7 +27,7 @@ import { leavesPage } from '../../../lib/api/access-handling.ts';
 import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
 import { pauseAllAudio } from '../../../lib/ui/audio-focus.ts';
 import { refreshReviewCounts } from '../../../lib/ui/review-counts.ts';
-import { playSpeechSilently, unlockSpeechAudio } from '../../../lib/ui/speech-audio.ts';
+import { unlockSpeechAudio } from '../../../lib/ui/speech-audio.ts';
 import { dismissToast, showToast } from '../../../lib/ui/toast.tsx';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import {
@@ -35,6 +36,8 @@ import {
   type Question,
   type SentSubmission,
   type SpeakOutcome,
+  type SpeakQuestion,
+  type SubmitResult,
 } from './review-api.ts';
 import {
   answerOf,
@@ -44,9 +47,9 @@ import {
   sessionOf,
   type ReviewSession,
 } from './review-session.ts';
+import { startSpeakAutoAdvance } from './speak-auto-advance.ts';
 import { suspendSpeakMicrophoneForPlayback } from './speak-recorder.ts';
 
-export const RECORD_ANSWER = 'Hold the button to record your answer.';
 export const ENTER_ANSWER = 'Enter your answer.';
 export const SELECT_OPTION = 'Select an option.';
 export const SUBMIT_FAILED = "Couldn't save your answer.";
@@ -58,27 +61,30 @@ function progressChanged(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: ['vocabulary'], refetchType: 'active' });
 }
 
+function buildSpeakSubmission(state: ReviewSession, question: SpeakQuestion): SentSubmission {
+  const audio = state.recorded?.blob ?? null;
+  const mimeType = state.recorded?.mimeType ?? null;
+  const operationId =
+    state.sent?.mode === 'speak' &&
+    state.sent.cardId === question.cardId &&
+    state.sent.audio === audio
+      ? state.sent.operationId
+      : crypto.randomUUID();
+  return {
+    operationId,
+    cardId: question.cardId,
+    mode: 'speak',
+    audio,
+    mimeType,
+  };
+}
+
 function buildSubmission(
   state: ReviewSession,
   question: Question,
 ): { submission: SentSubmission } | { missing: string } {
   if (question.mode === 'speak') {
-    if (!state.recorded) {
-      return { missing: RECORD_ANSWER };
-    }
-    const operationId =
-      state.sent?.mode === 'speak' && state.sent.audio === state.recorded.blob
-        ? state.sent.operationId
-        : crypto.randomUUID();
-    return {
-      submission: {
-        operationId,
-        cardId: question.cardId,
-        mode: 'speak',
-        audio: state.recorded.blob,
-        mimeType: state.recorded.mimeType,
-      },
-    };
+    return { submission: buildSpeakSubmission(state, question) };
   }
   if (question.mode === 'spell') {
     if (state.text.trim() === '') {
@@ -110,7 +116,7 @@ function canRetrySubmission(state: ReviewSession, submission: SentSubmission): b
   if (isLocked(state) || isSpeakBusy(state)) {
     return false;
   }
-  return submission.mode !== 'speak' || state.recorded?.blob === submission.audio;
+  return submission.mode !== 'speak' || (state.recorded?.blob ?? null) === submission.audio;
 }
 
 function lockedFailureKind(error: unknown): 'offline' | 'changed' | null {
@@ -121,6 +127,36 @@ function lockedFailureKind(error: unknown): 'offline' | 'changed' | null {
     return 'changed';
   }
   return null;
+}
+
+function applyJudgedOutcome(
+  mode: ReviewableMode,
+  queryClient: QueryClient,
+  question: Question,
+  submission: SentSubmission,
+  result: SubmitResult,
+  current: () => boolean,
+): void {
+  const session = sessionOf(mode);
+  session.setState({
+    sending: false,
+    outcome: { kind: 'answered', result },
+  });
+  if (submission.mode !== 'speak' || question.mode !== 'speak') {
+    return;
+  }
+  const shownIndex = Math.min(
+    session.getState().exampleIndex,
+    Math.max(0, question.exampleIds.length - 1),
+  );
+  suspendSpeakMicrophoneForPlayback();
+  startSpeakAutoAdvance({
+    queryClient,
+    cardId: submission.cardId,
+    exampleId: question.exampleIds[shownIndex] ?? null,
+    isCurrent: current,
+    onAdvance: () => askNext('speak'),
+  });
 }
 
 function handleSubmitFailure(
@@ -198,14 +234,7 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
       }
       progressChanged(queryClient);
       if (current()) {
-        session.setState({
-          sending: false,
-          outcome: { kind: 'answered', result },
-        });
-        if (submission.mode === 'speak') {
-          suspendSpeakMicrophoneForPlayback();
-          void playSpeechSilently(queryClient, { kind: 'card-word', cardId: submission.cardId });
-        }
+        applyJudgedOutcome(mode, queryClient, question, submission, result, current);
       }
     } catch (error) {
       if (hasErrorCode(error, 'CONFLICT') || hasErrorCode(error, 'NOT_FOUND')) {

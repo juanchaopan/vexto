@@ -8,9 +8,11 @@
 // answer or recording. Speak clips stay only in memory and have their object URLs revoked when
 // replaced or when the question or screen ends.
 import { createStore, useStore, type StoreApi } from 'zustand';
+import { stopSpeech } from '../../../lib/ui/speech-audio.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import type { SentSubmission, SubmitResult } from './review-api.ts';
+import { cancelSpeakAutoAdvance } from './speak-auto-advance.ts';
 import { revokeClip, type RecordedClip } from './speak-recorder.ts';
 
 /** How a submitted answer came out, as the result row shows it. */
@@ -74,6 +76,9 @@ export function useSession<T>(mode: ReviewableMode, select: (session: ReviewSess
 
 /** The screen shows: a new question is asked. */
 export function beginReview(mode: ReviewableMode): void {
+  if (mode === 'speak') {
+    cancelSpeakAutoAdvance({ stopAudio: false });
+  }
   revokeClip(sessions[mode].getState().recorded);
   sessions[mode].setState((session) => ({
     active: true,
@@ -84,17 +89,27 @@ export function beginReview(mode: ReviewableMode): void {
 
 /** The screen is hidden or gone. */
 export function leaveReview(mode: ReviewableMode): void {
+  if (mode === 'speak') {
+    cancelSpeakAutoAdvance({ stopAudio: true });
+  }
   revokeClip(sessions[mode].getState().recorded);
   sessions[mode].setState({ active: false, ...unanswered });
 }
 
 /** Asks for the next question. */
 export function askNext(mode: ReviewableMode): void {
+  if (mode === 'speak') {
+    cancelSpeakAutoAdvance({ stopAudio: false });
+    stopSpeech();
+  }
   revokeClip(sessions[mode].getState().recorded);
   sessions[mode].setState((session) => ({ visit: session.visit + 1, ...unanswered }));
 }
 
 export function showExample(mode: ReviewableMode, index: number): void {
+  if (mode === 'speak') {
+    cancelSpeakAutoAdvance({ stopAudio: true });
+  }
   sessions[mode].setState({ exampleIndex: index });
 }
 

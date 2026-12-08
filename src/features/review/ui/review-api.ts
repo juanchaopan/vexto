@@ -94,8 +94,8 @@ export type Submission = {
 export type SpeakSubmission = {
   operationId: string;
   cardId: string;
-  audio: Blob;
-  mimeType: string;
+  audio: Blob | null;
+  mimeType: string | null;
 };
 
 export type SentSubmission = Submission | ({ mode: 'speak' } & SpeakSubmission);
@@ -124,11 +124,13 @@ export async function submitSpeakAnswer(
   queryClient: QueryClient,
   submission: SpeakSubmission,
 ): Promise<SpeakOutcome> {
-  const mimeType = submission.mimeType || submission.audio.type || 'audio/webm';
   const form = new FormData();
   form.append('operationId', submission.operationId);
   form.append('cardId', submission.cardId);
-  form.append('audio', new File([submission.audio], speakFilename(mimeType), { type: mimeType }));
+  if (submission.audio !== null) {
+    const mimeType = submission.mimeType || submission.audio.type || 'audio/webm';
+    form.append('audio', new File([submission.audio], speakFilename(mimeType), { type: mimeType }));
+  }
   const { data } = await writeRequest(
     queryClient,
     '/api/review/speak',

@@ -28,6 +28,7 @@ import type { ReviewableMode } from '../domain/schedule.ts';
 import { nextQuestionKey, requestNextQuestion } from './review-api.ts';
 import { ReviewQuestion } from './review-question.tsx';
 import { beginReview, leaveReview, useSession } from './review-session.ts';
+import { cancelSpeakAutoAdvance } from './speak-auto-advance.ts';
 import { activateSpeakMicrophoneSession, releaseSpeakMicrophone } from './speak-recorder.ts';
 
 const VOCABULARY_PATH = '/vocabulary';
@@ -88,16 +89,21 @@ function useSpeakAudioSession(mode: ReviewableMode): void {
       }
     };
     const onPageHide = () => {
+      cancelSpeakAutoAdvance({ stopAudio: false });
       releaseSpeakMicrophone();
       stopSpeech();
     };
-    const offSignOut = onSignOut(releaseSpeakMicrophone);
+    const offSignOut = onSignOut(() => {
+      cancelSpeakAutoAdvance({ stopAudio: false });
+      releaseSpeakMicrophone();
+    });
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', onPageHide);
     return () => {
       offSignOut();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', onPageHide);
+      cancelSpeakAutoAdvance({ stopAudio: false });
       releaseSpeakMicrophone();
       stopSpeech();
     };
@@ -115,6 +121,7 @@ export function ReviewScreen({ mode }: { mode: ReviewableMode }) {
 
   const returnToList = useCallback(() => {
     if (mode === 'speak') {
+      cancelSpeakAutoAdvance({ stopAudio: false });
       stopSpeech();
     }
     leaveReview(mode);
