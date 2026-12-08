@@ -4,6 +4,7 @@
 // audio requested by card and example IDs only, without exposing the hidden word or example text.
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
+import { blurOnPointerClick } from '../../../lib/ui/keyboard.ts';
 import type { Speech } from '../../../lib/ui/speech-audio.ts';
 import { playExampleAudio } from './review-shortcuts.ts';
 
@@ -26,7 +27,8 @@ export function PlayExampleButton({
       disabled={disabled}
       aria-label={generating ? 'Generating example audio' : 'Play the full example'}
       aria-busy={generating || undefined}
-      onClick={() => {
+      onClick={(event) => {
+        blurOnPointerClick(event);
         if (!disabled) {
           playExampleAudio(speech, cardId, exampleId);
         }

@@ -59,22 +59,28 @@ type EnvironmentOptions = {
   audioContextState?: AudioContextState;
   audioSessionType?: string;
   getUserMedia?: () => Promise<MediaStream>;
+  onAudioContextResume?: (context: { setState: (state: AudioContextState) => void }) => void;
   sampleValue?: number;
   throwOnRecorderStart?: boolean | ((attempt: number) => boolean);
 };
 
 function installBrowserEnvironment(options: EnvironmentOptions = {}) {
   const events: string[] = [];
+  const audioSessionTypeAtConstruct: string[] = [];
   const audioSessionTypeAtCapture: string[] = [];
   const audioSession = { type: options.audioSessionType ?? 'auto' };
   const { stream, track } = createFakeStream();
   const sampleValue = options.sampleValue ?? 0;
 
-  const initialAudioContextState: AudioContextState = options.audioContextState ?? 'running';
+  let currentAudioContextState: AudioContextState = options.audioContextState ?? 'running';
   const getFloatTimeDomainData = vi.fn();
   const construct = vi.fn();
+  const setAudioContextState = (state: AudioContextState) => {
+    currentAudioContextState = state;
+  };
   const resume = vi.fn(() => {
     events.push('audioContext.resume');
+    options.onAudioContextResume?.({ setState: setAudioContextState });
     return Promise.resolve();
   });
   const close = vi.fn(() => Promise.resolve());
@@ -82,15 +88,13 @@ function installBrowserEnvironment(options: EnvironmentOptions = {}) {
   let recorderStartAttempts = 0;
 
   class FakeAudioContext {
-    private currentState: AudioContextState = initialAudioContextState;
-
     get state(): AudioContextState {
-      return this.currentState;
+      return currentAudioContextState;
     }
 
     resume = resume;
     close = () => {
-      this.currentState = 'closed';
+      currentAudioContextState = 'closed';
       return close();
     };
     createMediaStreamSource = vi.fn(() => ({ connect: vi.fn() }));
@@ -103,7 +107,9 @@ function installBrowserEnvironment(options: EnvironmentOptions = {}) {
     }));
 
     constructor() {
+      currentAudioContextState = options.audioContextState ?? 'running';
       construct();
+      audioSessionTypeAtConstruct.push(audioSession.type);
       events.push('audioContext.construct');
     }
   }
@@ -170,12 +176,18 @@ function installBrowserEnvironment(options: EnvironmentOptions = {}) {
   return {
     events,
     audioSession,
+    audioSessionTypeAtConstruct,
     audioSessionTypeAtCapture,
     track,
     stream,
     getUserMedia,
     recorderConstruct,
-    audioContext: { construct, resume, close },
+    audioContext: {
+      construct,
+      resume,
+      close,
+      setState: setAudioContextState,
+    },
     getFloatTimeDomainData,
   };
 }
@@ -1003,5 +1015,57 @@ describe('Speak navigator.audioSession management', () => {
     active.cancel();
     releaseSpeakMicrophone();
     expect(env.audioSession.type).toBe('playback');
+  });
+
+  it('switches navigator.audioSession.type to auto before constructing AudioContext when interrupting playback', async () => {
+    const env = installBrowserEnvironment({
+      audioContextState: 'running',
+      audioSessionType: 'playback',
+      sampleValue: 0.25,
+    });
+
+    const active = await startSpeakRecording(vi.fn());
+
+    expect(env.audioSessionTypeAtConstruct).toEqual(['auto']);
+    expect(env.audioSessionTypeAtCapture).toEqual(['auto']);
+    expect(env.audioSession.type).toBe('auto');
+
+    active.cancel();
+  });
+
+  it('re-resumes AudioContext after getUserMedia resolves when a route transition suspends it', async () => {
+    let resolveStream!: (stream: MediaStream) => void;
+    let resumeCalls = 0;
+    const env = installBrowserEnvironment({
+      audioContextState: 'running',
+      audioSessionType: 'playback',
+      sampleValue: 0.25,
+      getUserMedia: () =>
+        new Promise<MediaStream>((resolve) => {
+          resolveStream = resolve;
+        }),
+      onAudioContextResume: ({ setState }) => {
+        resumeCalls += 1;
+        if (resumeCalls >= 2) {
+          setState('running');
+        }
+      },
+    });
+
+    const startPromise = startSpeakRecording(vi.fn());
+    expect(env.audioSessionTypeAtConstruct).toEqual(['auto']);
+    expect(env.audioContext.resume).toHaveBeenCalledTimes(1);
+
+    // Simulate OS/iOS audio route switch from playback to capture suspending the AudioContext.
+    env.audioContext.setState('suspended');
+    resolveStream(env.stream);
+
+    const active = await startPromise;
+    expect(env.audioContext.resume).toHaveBeenCalledTimes(2);
+
+    vi.advanceTimersByTime(600);
+    const outcome = await active.stop();
+    expect(outcome.ok).toBe(true);
+    expect(env.getFloatTimeDomainData).toHaveBeenCalled();
   });
 });

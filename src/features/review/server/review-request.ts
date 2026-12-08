@@ -1,9 +1,9 @@
 // The requests of the review endpoints (.docs/design/interfaces.md, 复习): the mode of
 // `GET /api/review/next`, the JSON body of `POST /api/review/submit` (Spell and Translate), and
 // the multipart form of `POST /api/review/speak` (Speak). A Spell answer is text of at most 80
-// characters with something in it; a Translate answer names an option by its ID; a Speak upload
-// carries only operationId, cardId and a non-empty whitelisted audio file up to 1 MiB. Extra or
-// repeated fields are invalid input.
+// characters with something in it; a Translate answer names an option by its ID; a Speak
+// submission carries operationId, cardId and an optional non-empty whitelisted audio file up to
+// 1 MiB (omitting audio submits an empty answer). Extra or repeated fields are invalid input.
 import { z } from 'zod';
 import { ApiError } from '../../../lib/api/errors.ts';
 import { databaseText, parseInput, queryObject } from '../../../lib/api/route.ts';
@@ -43,12 +43,19 @@ export const submitRequest = z.discriminatedUnion('mode', [
 
 export type SubmitRequest = z.infer<typeof submitRequest>;
 
-export type SpeakRequest = {
-  operationId: string;
-  cardId: string;
-  audio: Buffer;
-  mimeType: string;
-};
+export type SpeakRequest =
+  | {
+      operationId: string;
+      cardId: string;
+      audio: Buffer;
+      mimeType: string;
+    }
+  | {
+      operationId: string;
+      cardId: string;
+      audio: null;
+      mimeType: null;
+    };
 
 const SPEAK_FIELDS = new Set(['operationId', 'cardId', 'audio']);
 const speakIds = z.strictObject({ operationId: id, cardId: id });
@@ -65,14 +72,14 @@ function readSpeakFields(formData: FormData): Map<string, FormDataEntryValue> {
     }
     fields.set(key, value);
   }
-  if (fields.size !== SPEAK_FIELDS.size) {
-    throw invalid('operationId, cardId and audio are all required.');
+  if (!fields.has('operationId') || !fields.has('cardId')) {
+    throw invalid('operationId and cardId are required.');
   }
   return fields;
 }
 
 async function readSpeakAudio(
-  entry: FormDataEntryValue | undefined,
+  entry: FormDataEntryValue,
 ): Promise<{ audio: Buffer; mimeType: string }> {
   if (!(entry instanceof File)) {
     throw invalid('audio must be an uploaded file.');
@@ -90,13 +97,20 @@ async function readSpeakAudio(
   return { audio, mimeType: baseMimeType(entry.type) };
 }
 
-/** Validates a `POST /api/review/speak` multipart form and reads its audio bytes into memory. */
+/**
+ * Validates a `POST /api/review/speak` multipart form and reads its optional audio bytes into
+ * memory. Omitting `audio` represents an empty Speak submission.
+ */
 export async function speakRequest(formData: FormData): Promise<SpeakRequest> {
   const fields = readSpeakFields(formData);
   const ids = parseInput(speakIds, {
     operationId: fields.get('operationId'),
     cardId: fields.get('cardId'),
   });
-  const { audio, mimeType } = await readSpeakAudio(fields.get('audio'));
+  const audioEntry = fields.get('audio');
+  if (audioEntry === undefined) {
+    return { operationId: ids.operationId, cardId: ids.cardId, audio: null, mimeType: null };
+  }
+  const { audio, mimeType } = await readSpeakAudio(audioEntry);
   return { operationId: ids.operationId, cardId: ids.cardId, audio, mimeType };
 }

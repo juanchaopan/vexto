@@ -26,6 +26,7 @@ import {
 import { Button } from '../../../lib/ui/button.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import {
+  blurOnPointerClick,
   hasOpenOverlay,
   isInteractiveTarget,
   isPageShortcutIgnored,
@@ -53,6 +54,7 @@ import {
   playExampleAudio,
   stepReviewExample,
 } from './review-shortcuts.ts';
+import { cancelSpeakAutoAdvance } from './speak-auto-advance.ts';
 import {
   isSpeakMicrophoneSessionActive,
   MIC_ACCESS_ERROR,
@@ -149,7 +151,10 @@ function ExampleAudioCard({ speech, cardId, exampleIds, index, disabled }: Examp
           shape="icon"
           aria-label="Previous example"
           disabled={disabled || index === 0}
-          onClick={() => move(-1)}
+          onClick={(event) => {
+            blurOnPointerClick(event);
+            move(-1);
+          }}
         >
           <Icon name="chevron-left" />
         </Button>
@@ -165,7 +170,10 @@ function ExampleAudioCard({ speech, cardId, exampleIds, index, disabled }: Examp
           shape="icon"
           aria-label="Next example"
           disabled={disabled || index === exampleIds.length - 1}
-          onClick={() => move(1)}
+          onClick={(event) => {
+            blurOnPointerClick(event);
+            move(1);
+          }}
         >
           <Icon name="chevron-right" />
         </Button>
@@ -755,7 +763,10 @@ function RecordedBar({ clip, playing, disabled, onToggle }: RecordedBarProps) {
         className="text-xs"
         disabled={disabled}
         aria-label={playing ? 'Stop recording' : 'Play your recording'}
-        onClick={onToggle}
+        onClick={(event) => {
+          blurOnPointerClick(event);
+          onToggle();
+        }}
       >
         <Icon name={playing ? 'square' : 'play'} />
         {playing ? 'Stop recording' : 'Play recording'}
@@ -1066,6 +1077,7 @@ export function SpeakPrompt({ question }: { question: SpeakQuestion }) {
     if (!prepareForPlayback()) {
       return false;
     }
+    cancelSpeakAutoAdvance({ stopAudio: false });
     stopRecordingPlayback();
     return true;
   }, [prepareForPlayback, stopRecordingPlayback]);

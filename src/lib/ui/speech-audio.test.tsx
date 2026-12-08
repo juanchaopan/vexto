@@ -21,6 +21,7 @@ import {
   stopSpeech,
   unlockSpeechAudio,
   useSpeech,
+  type SilentSpeechOutcome,
   type Speech,
   type SpeechElement,
   type SpeechLocator,
@@ -1097,7 +1098,7 @@ describe('playSpeechSilently', () => {
       const otherHolder = { pause: vi.fn() };
       takeAudioFocus(otherHolder);
 
-      playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+      const firstOutcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
 
       await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
       expect(sentLocators).toEqual([CARD_WORD_LOCATOR]);
@@ -1106,12 +1107,13 @@ describe('playSpeechSilently', () => {
       expect(speech.playing).toBe(true);
 
       speech.dispatchEvent(new Event('ended'));
+      await expect(firstOutcome).resolves.toBe('ended');
       const pausesBeforePauseAll = speech.pauses;
       pauseAllAudio();
       expect(speech.pauses).toBe(pausesBeforePauseAll);
 
       nowMs += SPEECH_URL_CACHE_MS - 1_000;
-      playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+      const secondOutcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
 
       await waitFor(() =>
         expect(speech.plays).toEqual([
@@ -1119,6 +1121,8 @@ describe('playSpeechSilently', () => {
           'https://audio.test/word-1.mp3',
         ]),
       );
+      speech.dispatchEvent(new Event('ended'));
+      await expect(secondOutcome).resolves.toBe('ended');
       expect(sentLocators).toEqual([CARD_WORD_LOCATOR]);
     } finally {
       fakeSession.restore();
@@ -1145,13 +1149,14 @@ describe('playSpeechSilently', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('cancels in-flight fetch and pauses playback when stopSpeech() is called', async () => {
+  it('cancels in-flight fetch and pauses playback when stopSpeech() is called, settling as cancelled', async () => {
     const signals = mockPendingThenWordPlayback('https://audio.test/card-after-stop.mp3');
 
-    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    const fetchingOutcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
     await waitFor(() => expect(sentLocators).toHaveLength(1));
 
     stopSpeech();
+    await expect(fetchingOutcome).resolves.toBe('cancelled');
     expect(signals[0]?.aborted).toBe(true);
     expect(queryClient.getQueryState(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
 
@@ -1160,14 +1165,42 @@ describe('playSpeechSilently', () => {
     pauseAllAudio();
     expect(speech.pauses).toBe(pausesAfterStop);
 
-    // Replay fetches cleanly and plays; calling stopSpeech() while playing pauses and keeps cache.
-    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    // Replay fetches cleanly and plays; calling stopSpeech() while playing pauses, settles as
+    // cancelled immediately, and keeps cache.
+    const playingOutcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
     await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/card-after-stop.mp3']));
     expect(speech.playing).toBe(true);
 
     stopSpeech();
+    await expect(playingOutcome).resolves.toBe('cancelled');
     expect(speech.playing).toBe(false);
     expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeDefined();
+  });
+
+  it('settles as cancelled on pauseAllAudio(), setSpeechElementFactory(), and pending play() cancellation', async () => {
+    mockWordPlayback();
+
+    const pausedOutcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
+    pauseAllAudio();
+    await expect(pausedOutcome).resolves.toBe('cancelled');
+
+    const factoryOutcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    await waitFor(() => expect(speech.plays).toHaveLength(2));
+    const replacement = new FakeSpeech();
+    setSpeechElementFactory(() => replacement);
+    speech = replacement;
+    await expect(factoryOutcome).resolves.toBe('cancelled');
+
+    let resolvePlay!: () => void;
+    speech.nextPlayPromise = new Promise<void>((resolve) => {
+      resolvePlay = resolve;
+    });
+    const pendingPlayOutcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    await waitFor(() => expect(speech.plays).toHaveLength(1));
+    stopSpeech();
+    await expect(pendingPlayOutcome).resolves.toBe('cancelled');
+    resolvePlay();
   });
 
   it('is cancelled by another playSpeechSilently(), by useSpeech().play(), and by another AudioHolder', async () => {
@@ -1192,10 +1225,11 @@ describe('playSpeechSilently', () => {
     });
 
     // Cancelled while in-flight by another playSpeechSilently().
-    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    const firstSilent = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
     await waitFor(() => expect(signals).toHaveLength(1));
 
-    playSpeechSilently(queryClient, CARD_WORD_2_LOCATOR);
+    const secondSilent = playSpeechSilently(queryClient, CARD_WORD_2_LOCATOR);
+    await expect(firstSilent).resolves.toBe('cancelled');
     await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/card-2-2.mp3']));
     expect(signals[0]?.aborted).toBe(true);
     expect(speech.playing).toBe(true);
@@ -1203,6 +1237,7 @@ describe('playSpeechSilently', () => {
     // Cancelled while playing by useSpeech().play().
     renderHarness();
     await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await expect(secondSilent).resolves.toBe('cancelled');
     await waitFor(() =>
       expect(speech.plays).toEqual([
         'https://audio.test/card-2-2.mp3',
@@ -1224,31 +1259,34 @@ describe('playSpeechSilently', () => {
         },
       });
     });
-    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    const thirdSilent = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
     await waitFor(() => expect(silentSignals).toHaveLength(1));
 
     await userEvent.click(screen.getByRole('button', { name: 'Play example 1' }));
+    await expect(thirdSilent).resolves.toBe('cancelled');
     await waitFor(() =>
       expect(speech.plays.at(-1)).toBe('https://audio.test/example-1-interrupt.mp3'),
     );
     expect(silentSignals[0]?.aborted).toBe(true);
 
     // Cancelled while playing by another AudioHolder taking focus.
-    playSpeechSilently(queryClient, CARD_WORD_2_LOCATOR);
+    const fourthSilent = playSpeechSilently(queryClient, CARD_WORD_2_LOCATOR);
     await waitFor(() => expect(speech.plays).toHaveLength(4));
     expect(speech.playing).toBe(true);
 
     const otherHolder = { pause: vi.fn() };
     takeAudioFocus(otherHolder);
+    await expect(fourthSilent).resolves.toBe('cancelled');
     expect(speech.playing).toBe(false);
     expect(otherHolder.pause).not.toHaveBeenCalled();
 
     // Cancelled while in-flight by another AudioHolder taking focus.
     const inFlightSignals = mockPendingThenWordPlayback('https://audio.test/unused.mp3');
-    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    const fifthSilent = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
     await waitFor(() => expect(inFlightSignals).toHaveLength(1));
 
     takeAudioFocus({ pause: vi.fn() });
+    await expect(fifthSilent).resolves.toBe('cancelled');
     expect(inFlightSignals[0]?.aborted).toBe(true);
   });
 
@@ -1269,12 +1307,14 @@ describe('playSpeechSilently', () => {
         const otherHolder = { pause: vi.fn() };
         takeAudioFocus(otherHolder);
 
-        playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
-
-        await waitFor(() => expect(sentLocators).toHaveLength(1));
-        await waitFor(() =>
-          expect(queryClient.getQueryState(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined(),
+        const outcome: SilentSpeechOutcome = await playSpeechSilently(
+          queryClient,
+          CARD_WORD_LOCATOR,
         );
+
+        expect(outcome).toBe('failed');
+        expect(sentLocators).toHaveLength(1);
+        expect(queryClient.getQueryState(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
 
         // Allow microtasks to flush to confirm no unhandled rejection escapes.
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1301,12 +1341,11 @@ describe('playSpeechSilently', () => {
 
       // play() rejection on initial play.
       speech.rejectNextPlay = new DOMException('Playback blocked', 'NotAllowedError');
-      playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+      const rejectedOutcome = await playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
 
-      await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
-      await waitFor(() =>
-        expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined(),
-      );
+      expect(rejectedOutcome).toBe('failed');
+      expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']);
+      expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(unhandled).not.toHaveBeenCalled();
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -1316,7 +1355,7 @@ describe('playSpeechSilently', () => {
       expect(speech.pauses).toBe(pausesAfterReject);
 
       // Audio element error event during playback.
-      playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+      const elementErrorOutcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
       await waitFor(() =>
         expect(speech.plays).toEqual([
           'https://audio.test/word-1.mp3',
@@ -1328,6 +1367,8 @@ describe('playSpeechSilently', () => {
       act(() => {
         speech.dispatchEvent(new Event('error'));
       });
+
+      await expect(elementErrorOutcome).resolves.toBe('failed');
 
       expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
       expect(unhandled).not.toHaveBeenCalled();
@@ -1357,7 +1398,7 @@ describe('playSpeechSilently', () => {
             }),
       );
 
-      playSpeechSilently(client, CARD_WORD_LOCATOR);
+      await expect(playSpeechSilently(client, CARD_WORD_LOCATOR)).resolves.toBe('access-error');
 
       await waitFor(() => expect(sentLocators).toHaveLength(2));
       await waitFor(() =>
@@ -1372,7 +1413,9 @@ describe('playSpeechSilently', () => {
       const failing = createAccessClient(false);
       mockPlayback(() => errorResponse(401, 'UNAUTHENTICATED'));
 
-      playSpeechSilently(failing.client, CARD_WORD_2_LOCATOR);
+      await expect(playSpeechSilently(failing.client, CARD_WORD_2_LOCATOR)).resolves.toBe(
+        'access-error',
+      );
 
       await waitFor(() => expect(failing.openSignIn).toHaveBeenCalledTimes(1));
       expect(
@@ -1395,7 +1438,7 @@ describe('playSpeechSilently', () => {
         const { client, renewSession, openSignIn, accessChanged } = createAccessClient(true);
         mockPlayback(() => errorResponse(403, code));
 
-        playSpeechSilently(client, CARD_WORD_LOCATOR);
+        await expect(playSpeechSilently(client, CARD_WORD_LOCATOR)).resolves.toBe('access-error');
 
         await waitFor(() => expect(accessChanged).toHaveBeenCalledTimes(1));
         const cachedQuery = client
@@ -1416,7 +1459,7 @@ describe('playSpeechSilently', () => {
     // Active silent playback with no React component mounted.
     mockWordPlayback();
     queryClient.setQueryData(['other-query'], 'kept');
-    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    const activeOutcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
     await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
     expect(speech.playing).toBe(true);
     expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeDefined();
@@ -1424,13 +1467,14 @@ describe('playSpeechSilently', () => {
 
     runSignOutCleanups();
 
+    await expect(activeOutcome).resolves.toBe('cancelled');
     expect(speech.playing).toBe(false);
     expect(speech.pauses).toBeGreaterThan(pausesBefore);
     expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
     expect(queryClient.getQueryData(['other-query'])).toBe('kept');
 
     // A subsequent play after sign-out refetches instead of reusing the cleared cache entry.
-    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    const replayOutcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
     await waitFor(() =>
       expect(speech.plays).toEqual([
         'https://audio.test/word-1.mp3',
@@ -1441,10 +1485,13 @@ describe('playSpeechSilently', () => {
 
     // In-flight silent playback with no React component mounted.
     const signals = mockPendingThenWordPlayback('https://audio.test/unused.mp3');
-    playSpeechSilently(queryClient, CARD_WORD_2_LOCATOR);
+    const inFlightOutcome = playSpeechSilently(queryClient, CARD_WORD_2_LOCATOR);
+    await expect(replayOutcome).resolves.toBe('cancelled');
     await waitFor(() => expect(signals).toHaveLength(1));
 
     runSignOutCleanups();
+
+    await expect(inFlightOutcome).resolves.toBe('cancelled');
 
     expect(signals[0]?.aborted).toBe(true);
     expect(queryClient.getQueryState(speechQueryKey(CARD_WORD_2_LOCATOR))).toBeUndefined();

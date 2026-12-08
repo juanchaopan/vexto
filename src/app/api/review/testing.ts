@@ -54,17 +54,20 @@ export function speakMultipart(
     bytes?: Uint8Array<ArrayBuffer>;
     mimeType?: string;
     fileName?: string;
+    omitAudio?: boolean;
   } = {},
 ): FormData {
   const form = new FormData();
   form.append('operationId', options.operationId ?? randomUUID());
   form.append('cardId', cardId);
-  form.append(
-    'audio',
-    new File([options.bytes ?? new Uint8Array([1, 2, 3, 4])], options.fileName ?? 'clip.webm', {
-      type: options.mimeType ?? 'audio/webm;codecs=opus',
-    }),
-  );
+  if (!options.omitAudio) {
+    form.append(
+      'audio',
+      new File([options.bytes ?? new Uint8Array([1, 2, 3, 4])], options.fileName ?? 'clip.webm', {
+        type: options.mimeType ?? 'audio/webm;codecs=opus',
+      }),
+    );
+  }
   return form;
 }
 

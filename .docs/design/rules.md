@@ -407,27 +407,33 @@
 - 题面：中文释义、词性、播放当前例句完整读音（含目标词）的 `Play example` 按钮和例句切换（`1 / N`）；不显示例句文字。
 - 作答前，目标词、可接受词形、例句正文和音频地址不出现在接口数据、页面元素、可访问名称和提示文字里；例句音频按 `card-example` 定位通过 `POST /api/media/playback` 取得，对象键不含原文。
 - 录音、音频会话与本地预检：
-  - 浏览器音频会话（`navigator.audioSession`）与正常音量播放：在支持 `navigator.audioSession` 的浏览器（如 iOS Safari 16.4+）上，全站播放文章、词条、例句或 Speak 录音回听前，以及释放或挂起 Speak 麦克风流后，均显式将 `navigator.audioSession.type` 设为 `'playback'`，保证走主扬声器正常媒体音量，并防止离开 Speak 后同标签页继续卡在通话/听筒低音量态；发起 `getUserMedia({ audio: true })` 前先将其切回 `'auto'`，让系统正常采集当前麦克风或外设。不支持 `navigator.audioSession` 或赋值抛出异常时静默忽略。
-  - 播放优先与播完静默预热：进入 `/review/speak`、切到下一题（`Next →`）或从后台回到前台时，不立即打开麦克风，保持 `'playback'` 状态以便先听例句时满音量播放。在 Speak 页面点击 `Play example` 或 `Play recording` 播放前，先同步挂起当前已缓存的麦克风流（调用 `track.stop()` 并使在途预热请求失效）且显式设为 `'playback'`；当 `Play example` 自然播完（`ended`）或 `Play recording` 播完/手动停止时，若仍停留在前台可见的 `/review/speak` 页面、当前题目未锁定且未开始录音或其他播放，则在后台静默调用 `getUserMedia({ audio: true })` 预热麦克风流（判定后自动播读的目标词条读音自然播完时不触发后台麦克风预热，以免切到下一题先听例句时拉低音量）。静默后台预热期间不禁用录音按钮，且预热失败时静默忽略不报错。
+  - 浏览器音频会话（`navigator.audioSession`）与正常音量播放：在支持 `navigator.audioSession` 的浏览器（如 iOS Safari 16.4+）上，全站播放文章、词条、例句或 Speak 录音回听前，以及释放或挂起 Speak 麦克风流后，均显式将 `navigator.audioSession.type` 设为 `'playback'`，保证走主扬声器正常媒体音量，并防止离开 Speak 后同标签页继续卡在通话/听筒低音量态；开始录音时须在创建或恢复 `AudioContext` 以及发起 `getUserMedia({ audio: true })` 之前先将其切回 `'auto'`，并在 `getUserMedia` 返回后按需再次恢复 `AudioContext`，防止音频会话路由切换导致音量计卡在挂起或静音态。不支持 `navigator.audioSession` 或赋值抛出异常时静默忽略。
+  - 播放优先与播完静默预热：进入 `/review/speak`、切到下一题（`Next →` 或自动切题）或从后台回到前台时，不立即打开麦克风，保持 `'playback'` 状态以便先听例句时满音量播放。在 Speak 页面点击 `Play example` 或 `Play recording` 播放前，先同步挂起当前已缓存的麦克风流（调用 `track.stop()` 并使在途预热请求失效）且显式设为 `'playback'`；当 `Play example` 自然播完（`ended`）或 `Play recording` 播完/手动停止时，若仍停留在前台可见的 `/review/speak` 页面、当前题目未锁定且未开始录音或其他播放，则在后台静默调用 `getUserMedia({ audio: true })` 预热麦克风流（判定后自动连播的目标词条与例句读音播完时均不触发后台麦克风预热，以免切到下一题先听例句时拉低音量）。静默后台预热期间不禁用录音按钮，且预热失败时静默忽略不报错。
   - 会话内复用与按住无缝衔接：已预热且轨道仍活动（`readyState === 'live'`）的麦克风流在当前题目内（含同题重录与服务端判 `invalid` 后重录，只要中间未再播放音频）直接复用，按下即录、不再重复调用 `getUserMedia`；若在后台预热尚未返回时用户已提前按下录音按钮，则复用该在途 `getUserMedia` 请求并立即展示启动中反馈，就绪后自动进入录音；若无可用缓存流或缓存流已失效，按住时按需重新请求。
   - 麦克风释放：当前题目锁定（收到 `correct`、`incorrect`、`changed` 或 `offline` 等非 `invalid` 结果）、切到下一题、离开 Speak 页面、组件卸载、退出登录或页面进入后台（`visibilitychange` 变为 `hidden` 或触发 `pagehide`）时，立即取消进行中的录音、调用全部轨道的 `track.stop()` 释放麦克风，并显式将 `navigator.audioSession.type` 切回 `'playback'`。若在 `getUserMedia` 返回前已开始播放音频、题目已锁定、已离开页面、进入后台或已有更新的活动流，则立即停止该返回流的全部轨道，不泄漏麦克风；若返回时仍停留在前台可见的 `/review/speak`、题目未锁定且未在播放音频（即使本次按住已提前松手或移出取消），则收归为当前题目的预热流供下次按住复用。
   - 按住录音、松手停止（最长 10 秒，到 10 秒自动停止）；浏览器用 `MediaRecorder` 原生录制（Android Chrome 优先 `audio/webm;codecs=opus`，iOS Safari 用 `audio/mp4`），客户端与服务端均不转码。每次正常松手或取消时仅停止本次 `MediaRecorder` 并关闭本次 `AudioContext` 音量计，保留当前题目的预热麦克风流。
-  - 开始按住时暂停正在播放的例句或回听音频；按住启动中或录音期间禁用 `Play example`、切换例句和 `Submit`；播放例句与回听录音互斥。
+  - 开始按住（触屏/鼠标或键盘 `Space`/`Enter`）时立即停止并取消正在加载或播放中的例句与回听音频，稳定进入正常录音；指针点击 `Play example`、`Previous example`、`Next example` 或 `Play recording` 时主动失焦，避免电脑端点击例句后立即按住 `Space` 被按钮拦截而无法录音；按住启动中或录音期间禁用 `Play example`、切换例句和 `Submit`；播放例句与回听录音互斥。
   - 移出取消与提前松手：使用指针（触屏或鼠标）按住按钮后（含启动中与录音中），指针移出按钮自身矩形外扩 12px 容差范围即进入取消态，移回范围内恢复；在范围外松手、达到 10 秒自动停止时仍停留在范围外，或系统触发 `pointercancel` 时，均静默取消本次录音（不触发过短/静音预检报错、不覆盖此前已录好的音频，并保留当前题目的预热麦克风流）。麦克风尚未就绪（启动中）时若在按钮有效范围内松手（或键盘 `Space`/`Enter` 提前松开），则取消本次启动并按过短录音提示。键盘按住 `Space`/`Enter` 不提供移出取消。
   - 录音期间用 `AudioContext` + `AnalyserNode` 监测时长和音量（在用户按下手势内创建/恢复 `AudioContext`，兼容 iOS Safari 手势要求）：时长 `< 0.25 秒` 提示过短，全程静音（峰值和均方根音量低于阈值）提示未检测到人声，均在本地拦截重录，不发请求。
   - 通过预检后生成当前题目的待提交录音（保留在浏览器内存中，支持回听和按住重录），离开页面或换题时释放。
 - 服务端判定流水线：
-  1. 校验 `multipart/form-data` 字段完整无多余、音频非空、大小不超过 1 MB、主 MIME 在白名单（`audio/webm`、`audio/mp4`、`audio/m4a`、`audio/mpeg`、`audio/wav`、`audio/ogg`）内；不合格返回 422 `INVALID_INPUT`。
+  1. 校验 `multipart/form-data` 字段：必填 `operationId` 与 `cardId`（UUID），`audio` 可选，不允许额外或重复字段。未传 `audio` 时为空答案提交，跳过以下第 2–4 步（不调用 OpenAI 转写或同音词接口，不写 AI `usage_records`），直接在单个短事务里经 `operation_receipts` 去重并加行锁按答错更新进度（轮次减 1、最低 0，10 分钟后重试），返回 200 `{ result: 'incorrect', answer, round, dueAt }`。传入 `audio` 时校验其为非空文件、大小不超过 1 MB、主 MIME 在白名单（`audio/webm`、`audio/mp4`、`audio/m4a`、`audio/mpeg`、`audio/wav`、`audio/ogg`）内；不合格返回 422 `INVALID_INPUT`。
   2. 盲听转写：调用 OpenAI `POST /v1/audio/transcriptions`（模型取自 `config/ai.json` 的 `transcription.model`，`language: 'en'`，`response_format: 'json'`），**不向模型提供目标词或 `keywords`**，15 秒超时，临时错误（超时、连接中断、429、5xx）最多重试 1 次。转写文本为空或返回的 `languages` 为空数组时，判为 `invalid`，复习进度不变。
   3. 规范化精确匹配：对转写文本和词卡的全部 `accepted_forms` 做规范化（NFC、弯撇号换直撇号、转小写、连字符换空格、去掉标点、合并连续空白并去首尾空白）；命中任一可接受词形即判 `correct`。
   4. 严格同音词判定：仅当转写非空且未精确命中时，复用 `runModelTask` 调用 `gpt-6-luna`（Responses API、严格 JSON schema、`store: false`、`reasoning: { effort: 'low' }`，同样 15 秒超时 + 1 次临时错误重试 + 1 次语义修复）。严格 JSON schema 按“先音标与理由、后结论”顺序输出 `{ heardIpa, bestCandidate, candidateIpa, reason, match }`（全部文本字段非空，服务端通过 Zod 校验），要求模型按标准美式/英式英语音标逐音素比对 `heard` 与 `acceptable` 中最接近的单个词形，命中列表中任一可接受词形即判 `true`（不得因其他词形带额外音素而否定；接受标准同音词、同音短语如 `fishing resistant`/`phishing-resistant`、`current`/`currant` 以及字母/数字读音如 `C`/`see`、`4`/`four`，严格拒绝近音最小对立词、截断碎片与多余词）。判定为同音词即 `correct`，否则 `incorrect`。
 - 原始录音只在请求内存中流转，判定完立即丢弃，不保存。
-- 判定后自动播读目标词条读音：
-  - 点击 `Submit →`、按键盘 `Enter` 提交、断网后点击 `Retry`（或按 `Enter`）及失败短提示点 `Retry` 的交互瞬间，同步调用浏览器语音解锁逻辑（并将 `navigator.audioSession.type` 设为 `'playback'`），避免移动浏览器在等待服务端判定返回后拦截自动播放。
-  - 当 `POST /api/review/speak` 返回 `correct` 或 `incorrect` 且当前仍停留在 Speak 复习页本题时，先同步挂起已缓存的麦克风流以恢复 `'playback'` 正常音量路由，再自动按 `{ kind: 'card-word', cardId }` 复用 `POST /api/media/playback`、5 分钟预签名地址内存缓存与全站单例语音播放器静默播读该词卡的目标词条/词组读音一次。
-  - 当判定结果为 `invalid`，或出现 409 `CONFLICT`、404 `NOT_FOUND`、断网（`NO_RESPONSE`）、500/503 或访问错误时，不触发自动播读，避免提前剧透目标词读音。
-  - 切题、互斥与离开清理：点击 `Next →`（或按 `Enter`）进入下一题（含全部答完进入 `No reviews due.`）时，不中断上一题尚未播完或仍在请求中的词条读音，让其自然播完（播完不触发后台麦克风预热）；在当前已锁定题目或下一题点击 `Play example`、播放录音回听、按住 `Hold to speak` 开始录音，或下一题产生新的自动播读时，按全站单一音频焦点规则立即停止/取消前一次自动播读与在途请求；离开 Speak 复习页（关闭按钮、顶栏导航、`Shift+Escape`、跳转快捷键或页面卸载）、触发 `pagehide` 或退出登录时，立即停止自动播读并取消在途请求（退出登录同时清空预签名地址缓存）。
-  - 错误处理：自动播读遇到非访问错误（404、500/503、断网、音频加载错误或 `audio.play()` 被浏览器拒绝）时静默忽略，不显示错误行或短提示、不阻断 `Next →`，并清除该定位的内存缓存；遇到访问错误（401 `UNAUTHENTICATED`、403 `NOT_A_MEMBER`、`TERMS_REQUIRED`）时沿用 `queryClient` 全局会话续期或切页处理，本地不显示错误行。
+- 判定后自动连播词条与当前例句并自动切题：
+  - 点击 `Submit →`（含未录音时的空答案提交）、按键盘 `Enter` 提交、断网后点击 `Retry`（或按 `Enter`）及失败短提示点 `Retry` 的交互瞬间，同步调用浏览器语音解锁逻辑（并将 `navigator.audioSession.type` 设为 `'playback'`），避免移动浏览器在等待服务端判定返回后拦截自动播放。
+  - 当 `POST /api/review/speak` 返回 `correct` 或 `incorrect`（含正常录音提交与空答案判错）且当前仍停留在 Speak 复习页本题时，立即展示结果行、刷新计数并同步挂起已缓存的麦克风流以恢复 `'playback'` 正常音量路由，随后复用 `POST /api/media/playback`、5 分钟预签名地址内存缓存与全站单例语音播放器，按顺序自动静默播读：
+    1. 目标词条读音（`{ kind: 'card-word', cardId }`）；
+    2. 词条自然播完（`ended`）后停顿约 300 毫秒，接着播读提交时当前题面选中的例句读音（`{ kind: 'card-example', cardId, exampleId }`，默认第 1 条）；
+    3. 例句自然播完（`ended`）后停顿约 300 毫秒，自动进入下一张 Speak 单词卡（无待复习题时进入空状态 `No reviews due.`）。两段自动播读播完时均不触发后台麦克风预热。
+  - 当判定结果为 `invalid`，或出现 409 `CONFLICT`、404 `NOT_FOUND`、断网（`NO_RESPONSE`）、500/503 或访问错误时，不触发自动播读，也不自动切题。
+  - 自动播读降级处理：遇到非访问错误（404、500/503、断网、音频加载错误或 `audio.play()` 被浏览器拒绝）时静默忽略，不显示错误行或短提示，并清除对应定位的内存缓存——若目标词条无法播放，立即跳过词条继续播读当前例句；若仅词条播完而例句无法播放，例句失败后停顿约 300 毫秒自动切到下一题；若词条与例句均无法播放，停留约 1.5 秒展示结果行后自动跳到下一题。遇到访问错误（401 `UNAUTHENTICATED`、403 `NOT_A_MEMBER`、`TERMS_REQUIRED`）时取消自动切题，沿用 `queryClient` 全局会话续期或切页处理，本地不显示错误行。
+  - 手动打断与离开清理：
+    - 播读或等待自动切题期间点击 `Next →` 或按 `Enter`（焦点不在其他独立按钮上时），立即停止剩余自动播读、中止在途音频请求、清理自动切题定时器并进入下一题；
+    - 播读或等待自动切题期间点击 `Play example`（含键盘 `e`）或手动切换例句（`←`/`→`、左右箭头按钮、横滑）时，立即取消当前题的自动播读链与自动切题定时器，避免打断用户重听或翻看例句，后续由用户手动点 `Next →` 或按 `Enter` 切题；
+    - 离开 Speak 复习页（关闭按钮、顶栏导航、`Shift+Escape`、跳转快捷键或页面卸载）、触发 `pagehide` 或退出登录时，立即停止自动播读、中止在途请求并清理自动切题定时器（退出登录同时清空预签名地址缓存）。
 
 ### Spell
 
@@ -452,11 +458,13 @@
 - 用户改了内容再提交（例如改了 Spell 的答案，或 Speak 重新录了一段）是新的操作，用新的 `operationId`；原样重试才用原来的。
 - 刷新、替换和删除不传版本号，替换只带 `DUPLICATE_WORD` 给出的 `updatedAt`，例句刷新和句子语法分析刷新带各自当前的 ID；服务端在短事务里加锁重读，状态变了就返回 409，不用 upsert。删除之后迟到的请求不会把行重新建出来；迟到的刷新只更新仍然存在、内容没被先一步替换的行。
 - Spell 和 Translate 复习：提交时在一个事务里锁住那一行复习进度复查是否到期。两个不同的 `operationId` 紧接着提交同一张卡的同一种模式，先到的把到期时间推到将来，后到的得到 409，轮次不会重复加减。
-- Speak 复习：外部调用（转写和同音词判定）不在数据库事务里：
-  1. 先查 `operation_receipts`（请求摘要用 `{ cardId, mode: 'speak', audioSha256 }` 计算，不保存原始录音）：命中同摘要直接返回原响应，摘要不同返回 409 `OPERATION_MISMATCH`。
-  2. 在事务外预查词卡和 `speak` 进度：词卡不存在返回 404；未到期或已完成提前返回 409 `CONFLICT`，不调用 OpenAI。
-  3. 在事务外执行盲听转写和（必要时的）同音词判定。若判为 `invalid`，不改进度、不写回执，直接返回 200 `{ result: 'invalid' }`。
-  4. 若判为 `correct` 或 `incorrect`，在一个短事务里经 `operation_receipts` 去重并加行锁（`SELECT … FOR UPDATE`）重读 `review_progress`：若此时词卡已删返回 404、已被另一台设备答过返回 409 `CONFLICT`；否则更新轮次和 `due_at` 并写入回执。
+- Speak 复习：请求摘要按 `{ cardId, mode: 'speak', audioSha256 }` 计算（带录音时为 `sha256Hex(audio)`，空答案提交时为 `null`，不保存原始录音），同一 `operationId` 在空答案与带录音之间混用返回 409 `OPERATION_MISMATCH`。
+  - **空答案提交**：不调用 OpenAI，直接在单个短事务里经 `operation_receipts` 去重并加行锁（`SELECT … FOR UPDATE`）重读 `review_progress`：词卡不存在返回 404，未到期或已完成返回 409 `CONFLICT`，否则按答错更新轮次与 `due_at` 并写入回执，返回 200。
+  - **带录音提交**：外部调用（转写和同音词判定）不在数据库事务里：
+    1. 先查 `operation_receipts`：命中同摘要直接返回原响应，摘要不同返回 409 `OPERATION_MISMATCH`。
+    2. 在事务外预查词卡和 `speak` 进度：词卡不存在返回 404；未到期或已完成提前返回 409 `CONFLICT`，不调用 OpenAI。
+    3. 在事务外执行盲听转写和（必要时的）同音词判定。若判为 `invalid`，不改进度、不写回执，直接返回 200 `{ result: 'invalid' }`。
+    4. 若判为 `correct` 或 `incorrect`，在一个短事务里经 `operation_receipts` 去重并加行锁（`SELECT … FOR UPDATE`）重读 `review_progress`：若此时词卡已删返回 404、已被另一台设备答过返回 409 `CONFLICT`；否则更新轮次和 `due_at` 并写入回执。
 - 客户端收到 `CONFLICT` 时重新读取数据，不静默覆盖；`DUPLICATE_WORD` 打开替换对话框，`SELECTION_CHANGED` 刷新所选的词。每种错误在界面上的显示见 `screens.md` 的“错误的显示”。
 - 多设备之间的变化在切换页面、取下一题、提交和窗口重新获得焦点时核对，不用 WebSocket。
 - AI、语音合成和对象存储的调用不放在数据库事务里，提交前再检查一次状态。
@@ -502,4 +510,4 @@
 - 文章朗读由收集任务记录，`owner_id` 为空；其余记录当时的用户。
 - 第一版不做费用看板，项目所有者直接查表。
 
-Last changed: #56 (2026-12-07)
+Last changed: #65 (2026-12-07)

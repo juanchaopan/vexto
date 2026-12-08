@@ -84,6 +84,10 @@ async function everyEndpointAnswers(code: 'UNAUTHENTICATED' | 'TERMS_REQUIRED' |
   await expectApiError(await nextRequest('mode=spell'), code);
   await expectApiError(await submitRequest(spelling(randomUUID(), 'resilient')), code);
   await expectApiError(await speakUploadRequest(speakMultipart(randomUUID())), code);
+  await expectApiError(
+    await speakUploadRequest(speakMultipart(randomUUID(), { omitAudio: true })),
+    code,
+  );
 }
 
 describe('the review endpoints', () => {
@@ -95,11 +99,15 @@ describe('the review endpoints', () => {
 
   it('answer a member who has not accepted the terms with 403 and change nothing', async () => {
     const member = await signInAsMember({ termsVersion: null });
-    const card = await insertReviewCard(member.id, { progress: { spell: due() } });
+    const card = await insertReviewCard(member.id, { progress: { speak: due(), spell: due() } });
     const before = await progressRows(card.id);
 
     await everyEndpointAnswers('TERMS_REQUIRED');
     await expectApiError(await submitRequest(spelling(card.id, card.lemma)), 'TERMS_REQUIRED');
+    await expectApiError(
+      await speakUploadRequest(speakMultipart(card.id, { omitAudio: true })),
+      'TERMS_REQUIRED',
+    );
     expect(await progressRows(card.id)).toEqual(before);
   });
 
@@ -134,6 +142,7 @@ describe('the review endpoints', () => {
     await expectNotFound(await submitRequest(spelling(card.id, card.lemma)));
     await expectNotFound(await submitRequest(choice(card.id, card.correctOptionId)));
     await expectNotFound(await speakUploadRequest(speakMultipart(card.id)));
+    await expectNotFound(await speakUploadRequest(speakMultipart(card.id, { omitAudio: true })));
     expect(openai.transcriptionRequests).toHaveLength(0);
     expect(openai.requests).toHaveLength(0);
     expect(await progressRows(card.id)).toEqual(before);
@@ -258,7 +267,15 @@ describe('the review endpoints', () => {
     extraField.append('round', '6');
     await expectApiError(await speakUploadRequest(extraField), 'INVALID_INPUT');
 
+    const emptyExtraField = speakMultipart(card.id, { omitAudio: true });
+    emptyExtraField.append('round', '6');
+    await expectApiError(await speakUploadRequest(emptyExtraField), 'INVALID_INPUT');
+
     await expectApiError(await speakUploadRequest(speakMultipart('not-a-uuid')), 'INVALID_INPUT');
+    await expectApiError(
+      await speakUploadRequest(speakMultipart('not-a-uuid', { omitAudio: true })),
+      'INVALID_INPUT',
+    );
     await expectApiError(
       await speakUploadRequest(
         new Request('http://localhost:3000/api/review/speak', {
