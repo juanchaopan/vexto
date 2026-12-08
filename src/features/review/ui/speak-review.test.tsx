@@ -1826,7 +1826,8 @@ describe('the Speak review', () => {
     }
   });
 
-  it('stops Play recording on sign-out and never re-warms even if ended fires afterward', async () => {
+  it('stops Play recording and revokes the clip on sign-out and never re-warms even if ended fires afterward', async () => {
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL');
     const playedElements: HTMLMediaElement[] = [];
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (
       this: HTMLMediaElement,
@@ -1836,6 +1837,7 @@ describe('the Speak review', () => {
     });
     const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
     try {
+      const clip = makeClip(1.8);
       const warm = vi.fn(() => Promise.resolve());
       const release = vi.fn();
       recorderGlobal.__vextoSpeakRecorder = {
@@ -1844,7 +1846,7 @@ describe('the Speak review', () => {
         release,
         start: () =>
           Promise.resolve({
-            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.8) }),
+            stop: () => Promise.resolve({ ok: true, clip }),
             cancel() {},
           }),
       };
@@ -1859,7 +1861,9 @@ describe('the Speak review', () => {
       act(() => runSignOutCleanups());
 
       expect(release).toHaveBeenCalledTimes(1);
-      expect(screen.getByRole('button', { name: 'Play your recording' })).toBeVisible();
+      expect(revokeSpy).toHaveBeenCalledWith(clip.objectUrl);
+      expect(screen.queryByRole('button', { name: 'Stop recording' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Play your recording' })).toBeNull();
       expect(pauseSpy).toHaveBeenCalled();
 
       act(() => {
@@ -1867,6 +1871,7 @@ describe('the Speak review', () => {
       });
       expect(warm).not.toHaveBeenCalled();
     } finally {
+      revokeSpy.mockRestore();
       playSpy.mockRestore();
       pauseSpy.mockRestore();
     }
@@ -3204,5 +3209,87 @@ describe('the Speak review', () => {
         }
       }
     }
+  });
+
+  it('cancels post-judgment card-word auto-play when sign-out runs while POST /api/review/speak is in flight', async () => {
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL');
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    try {
+      const clip = makeClip(1.5);
+      installRecorder(() => ({ ok: true, clip }));
+      const pendingSubmit = deferredResponse();
+      const sent = standIn(
+        fetchMock,
+        nextRoute(() => questionAnswer(speakQuestion({ cardId: 'card-1' }))),
+        speakSubmitRoute(() => pendingSubmit.promise),
+        cardWordUrlRoute(),
+      );
+      const { queryClient: client } = renderWithCache(reviewPage('speak'));
+      await screen.findByText(MEANING);
+
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      await waitFor(() => expect(speakSubmits(sent)).toHaveLength(1));
+
+      // Sign-out cleanups run before Clerk signOut resolves and before ReviewScreen unmounts.
+      act(() => {
+        runSignOutCleanups();
+      });
+      expect(revokeSpy).toHaveBeenCalledWith(clip.objectUrl);
+
+      await act(async () => {
+        pendingSubmit.resolve(resultAnswer({ round: 3 }));
+        await new Promise((done) => setTimeout(done, 20));
+      });
+
+      expect(playbackRequests(sent)).toHaveLength(0);
+      expect(speech.src).toBe('');
+      expect(speech.playCalls).toEqual(['']);
+      expect(
+        client.getQueryData(speechQueryKey({ kind: 'card-word', cardId: 'card-1' })),
+      ).toBeUndefined();
+      expect(client.getQueriesData({ queryKey: ['playback', 'speech'] })).toEqual([]);
+      expect(screen.queryByText('Correct · Next review in 4 days')).toBeNull();
+    } finally {
+      revokeSpy.mockRestore();
+    }
+  });
+
+  it('cancels post-judgment card-word auto-play when Close is clicked while POST /api/review/speak is in flight', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    installRecorder(() => ({ ok: true, clip: makeClip(1.5) }));
+    const pendingSubmit = deferredResponse();
+    const sent = standIn(
+      fetchMock,
+      nextRoute(() => questionAnswer(speakQuestion({ cardId: 'card-1' }))),
+      speakSubmitRoute(() => pendingSubmit.promise),
+      cardWordUrlRoute(),
+    );
+    renderWithCache(reviewPage('speak'));
+    await screen.findByText(MEANING);
+
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.5s');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(speakSubmits(sent)).toHaveLength(1));
+
+    // Close triggers async navigation while ReviewScreen is still mounted.
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Close review and return to Vocabulary' }),
+    );
+    expect(router.replace).toHaveBeenCalledWith('/vocabulary');
+
+    await act(async () => {
+      pendingSubmit.resolve(resultAnswer({ round: 3 }));
+      await new Promise((done) => setTimeout(done, 20));
+    });
+
+    expect(playbackRequests(sent)).toHaveLength(0);
+    expect(speech.src).toBe('');
+    expect(speech.playCalls).toEqual(['']);
+    expect(screen.queryByText('Correct · Next review in 4 days')).toBeNull();
   });
 });

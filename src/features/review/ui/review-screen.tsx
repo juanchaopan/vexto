@@ -117,6 +117,7 @@ export function ReviewScreen({ mode }: { mode: ReviewableMode }) {
     if (mode === 'speak') {
       stopSpeech();
     }
+    leaveReview(mode);
     returnToVocabulary(modeButtonSelector(mode));
     close();
   }, [close, mode]);
@@ -131,7 +132,11 @@ export function ReviewScreen({ mode }: { mode: ReviewableMode }) {
   useLayoutEffect(() => {
     pauseAllAudio();
     beginReview(mode);
-    return () => leaveReview(mode);
+    const offSignOut = onSignOut(() => leaveReview(mode));
+    return () => {
+      offSignOut();
+      leaveReview(mode);
+    };
   }, [mode]);
 
   let body = null;
