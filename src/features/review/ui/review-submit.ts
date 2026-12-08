@@ -113,6 +113,16 @@ function canRetrySubmission(state: ReviewSession, submission: SentSubmission): b
   return submission.mode !== 'speak' || state.recorded?.blob === submission.audio;
 }
 
+function lockedFailureKind(error: unknown): 'offline' | 'changed' | null {
+  if (hasErrorCode(error, 'NO_RESPONSE')) {
+    return 'offline';
+  }
+  if (hasErrorCode(error, 'CONFLICT')) {
+    return 'changed';
+  }
+  return null;
+}
+
 function handleSubmitFailure(
   mode: ReviewableMode,
   error: unknown,
@@ -120,18 +130,22 @@ function handleSubmitFailure(
   again: () => void,
 ): void {
   const session = sessionOf(mode);
-  if (hasErrorCode(error, 'NO_RESPONSE')) {
-    session.setState({ sending: false, outcome: { kind: 'offline' } });
-  } else if (hasErrorCode(error, 'CONFLICT')) {
-    session.setState({ sending: false, outcome: { kind: 'changed' } });
-  } else if (hasErrorCode(error, 'NOT_FOUND')) {
+  const lockedKind = lockedFailureKind(error);
+  if (lockedKind !== null) {
+    session.setState({ sending: false, outcome: { kind: lockedKind } });
+    if (submission.mode === 'speak') {
+      suspendSpeakMicrophoneForPlayback();
+    }
+    return;
+  }
+  if (hasErrorCode(error, 'NOT_FOUND')) {
     showToast(DELETED);
     askNext(mode);
-  } else {
-    session.setState({ sending: false, outcome: null, ...answerOf(submission) });
-    if (!leavesPage(error)) {
-      showToast(SUBMIT_FAILED, offersRetry(error) ? { retry: again } : {});
-    }
+    return;
+  }
+  session.setState({ sending: false, outcome: null, ...answerOf(submission) });
+  if (!leavesPage(error)) {
+    showToast(SUBMIT_FAILED, offersRetry(error) ? { retry: again } : {});
   }
 }
 

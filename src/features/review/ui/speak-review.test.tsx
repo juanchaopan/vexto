@@ -5,7 +5,6 @@
 // drag-out-to-cancel, local precheck failures, recording playback, correct/incorrect/complete/
 // invalid verdicts, post-judgment auto word audio playback/unlock/degradation/cancellation,
 // offline and 503 retries reusing operationId, conflict, deleted card, and closing back.
-import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
@@ -87,11 +86,6 @@ class FakeSpeech extends EventTarget implements SpeechElement {
   pause(): void {
     this.pauseCount += 1;
   }
-}
-
-function CaptureQueryClient({ onClient }: { onClient: (client: QueryClient) => void }) {
-  onClient(useQueryClient());
-  return null;
 }
 
 function futureExpiry(): string {
@@ -2535,21 +2529,34 @@ describe('the Speak review', () => {
           }),
       };
 
-      const verdicts = [
-        () => resultAnswer({ round: 3 }),
-        () => resultAnswer({ result: 'incorrect', answer: 'resilient', round: 1 }),
-        () => resultAnswer({ round: 7 }),
+      const cases = [
+        {
+          question: speakQuestion({ cardId: 'card-1', meaningZh: '题一' }),
+          verdict: () => resultAnswer({ round: 3 }),
+          banner: 'Correct · Next review in 4 days',
+        },
+        {
+          question: speakQuestion({ cardId: 'card-2', meaningZh: '题二' }),
+          verdict: () => resultAnswer({ result: 'incorrect', answer: 'resilient', round: 1 }),
+          banner: 'resilient · Try again in 10 mins',
+        },
+        {
+          question: speakQuestion({ cardId: 'card-3', meaningZh: '题三', nextRound: 7 }),
+          verdict: () => resultAnswer({ round: 7 }),
+          banner: 'Correct · Complete',
+        },
       ];
       let verdictIndex = 0;
 
       const sent = await openSpeak(
         nextRoute(
-          () => questionAnswer(speakQuestion({ cardId: 'card-1', meaningZh: '题一' })),
-          () => questionAnswer(speakQuestion({ cardId: 'card-2', meaningZh: '题二' })),
-          () =>
-            questionAnswer(speakQuestion({ cardId: 'card-3', meaningZh: '题三', nextRound: 7 })),
+          ...cases.map(
+            ({ question }) =>
+              () =>
+                questionAnswer(question),
+          ),
         ),
-        speakSubmitRoute(() => verdicts[verdictIndex++]()),
+        speakSubmitRoute(() => cases[verdictIndex++].verdict()),
         (request) => {
           if (request.path !== '/api/media/playback') {
             return undefined;
@@ -2575,83 +2582,40 @@ describe('the Speak review', () => {
         'Play your recording',
         'Next',
       ];
+      const expectedPlayCalls = [''];
 
-      // 1. Correct (round 3)
-      await screen.findByText('题一');
-      await holdAndRelease();
-      await screen.findByText('Recorded · 1.5s');
-      fakeSession.session.type = 'auto';
-      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
-      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
-      expect(fakeSession.session.type).toBe('playback');
-      expect(order).toEqual(['suspend', 'playback:card-1']);
-      expect(speech.playCalls).toEqual(['', 'https://audio.test/word-card-1.mp3']);
-      expect(playbackRequests(sent)[0].body).toEqual({ kind: 'card-word', cardId: 'card-1' });
-      expect(
-        screen
-          .getAllByRole('button')
-          .map((el) => el.getAttribute('aria-label') || el.textContent?.trim()),
-      ).toEqual(expectedButtons);
-      expect(screen.queryByRole('alert')).toBeNull();
-      expect(screen.queryByText("Audio isn't available right now.")).toBeNull();
-      act(() => speech.dispatchEvent(new Event('ended')));
-      expect(warm).not.toHaveBeenCalled();
+      for (const [index, item] of cases.entries()) {
+        if (index > 0) {
+          await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+        }
+        await screen.findByText(item.question.meaningZh);
+        order.length = 0;
+        await holdAndRelease();
+        await screen.findByText('Recorded · 1.5s');
+        fakeSession.session.type = 'auto';
+        await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
 
-      // 2. Incorrect
-      await userEvent.click(screen.getByRole('button', { name: 'Next' }));
-      await screen.findByText('题二');
-      order.length = 0;
-      await holdAndRelease();
-      await screen.findByText('Recorded · 1.5s');
-      fakeSession.session.type = 'auto';
-      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-      expect(await screen.findByText('resilient · Try again in 10 mins')).toBeVisible();
-      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-2.mp3'));
-      expect(fakeSession.session.type).toBe('playback');
-      expect(order).toEqual(['suspend', 'playback:card-2']);
-      expect(speech.playCalls).toEqual([
-        '',
-        'https://audio.test/word-card-1.mp3',
-        'https://audio.test/word-card-2.mp3',
-      ]);
-      expect(playbackRequests(sent)[1].body).toEqual({ kind: 'card-word', cardId: 'card-2' });
-      expect(
-        screen
-          .getAllByRole('button')
-          .map((el) => el.getAttribute('aria-label') || el.textContent?.trim()),
-      ).toEqual(expectedButtons);
-      expect(screen.queryByRole('alert')).toBeNull();
-      act(() => speech.dispatchEvent(new Event('ended')));
-      expect(warm).not.toHaveBeenCalled();
-
-      // 3. Round-7 Complete
-      await userEvent.click(screen.getByRole('button', { name: 'Next' }));
-      await screen.findByText('题三');
-      order.length = 0;
-      await holdAndRelease();
-      await screen.findByText('Recorded · 1.5s');
-      fakeSession.session.type = 'auto';
-      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-      expect(await screen.findByText('Correct · Complete')).toBeVisible();
-      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-3.mp3'));
-      expect(fakeSession.session.type).toBe('playback');
-      expect(order).toEqual(['suspend', 'playback:card-3']);
-      expect(speech.playCalls).toEqual([
-        '',
-        'https://audio.test/word-card-1.mp3',
-        'https://audio.test/word-card-2.mp3',
-        'https://audio.test/word-card-3.mp3',
-      ]);
-      expect(playbackRequests(sent)[2].body).toEqual({ kind: 'card-word', cardId: 'card-3' });
-      expect(
-        screen
-          .getAllByRole('button')
-          .map((el) => el.getAttribute('aria-label') || el.textContent?.trim()),
-      ).toEqual(expectedButtons);
-      expect(screen.queryByRole('alert')).toBeNull();
-      act(() => speech.dispatchEvent(new Event('ended')));
-      expect(warm).not.toHaveBeenCalled();
+        const expectedUrl = `https://audio.test/word-${item.question.cardId}.mp3`;
+        expectedPlayCalls.push(expectedUrl);
+        expect(await screen.findByText(item.banner)).toBeVisible();
+        await waitFor(() => expect(speech.src).toBe(expectedUrl));
+        expect(fakeSession.session.type).toBe('playback');
+        expect(order).toEqual(['suspend', `playback:${item.question.cardId}`]);
+        expect(speech.playCalls).toEqual(expectedPlayCalls);
+        expect(playbackRequests(sent)[index].body).toEqual({
+          kind: 'card-word',
+          cardId: item.question.cardId,
+        });
+        expect(
+          screen
+            .getAllByRole('button')
+            .map((el) => el.getAttribute('aria-label') || el.textContent?.trim()),
+        ).toEqual(expectedButtons);
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.queryByText("Audio isn't available right now.")).toBeNull();
+        act(() => speech.dispatchEvent(new Event('ended')));
+        expect(warm).not.toHaveBeenCalled();
+      }
     } finally {
       fakeSession.restore();
     }
@@ -2780,7 +2744,6 @@ describe('the Speak review', () => {
         }),
     ];
     let playbackIndex = 0;
-    let client!: QueryClient;
 
     const sent = standIn(
       fetchMock,
@@ -2797,16 +2760,7 @@ describe('the Speak review', () => {
       (request) =>
         request.path === '/api/media/playback' ? playbackResponses[playbackIndex++]() : undefined,
     );
-    renderWithCache(
-      <>
-        <CaptureQueryClient
-          onClient={(qc) => {
-            client = qc;
-          }}
-        />
-        {reviewPage('speak')}
-      </>,
-    );
+    const { queryClient: client } = renderWithCache(reviewPage('speak'));
 
     const networkFailures = [
       { meaning: '题503', cardId: 'card-503' },
@@ -2984,7 +2938,6 @@ describe('the Speak review', () => {
         ['card-4', deferredResponse()],
         ['card-rec-inflight', deferredResponse()],
       ]);
-      let client!: QueryClient;
       standIn(
         fetchMock,
         nextRoute(
@@ -3022,16 +2975,7 @@ describe('the Speak review', () => {
           });
         },
       );
-      renderWithCache(
-        <>
-          <CaptureQueryClient
-            onClient={(qc) => {
-              client = qc;
-            }}
-          />
-          {reviewPage('speak')}
-        </>,
-      );
+      const { queryClient: client } = renderWithCache(reviewPage('speak'));
 
       // 1a. Play example interrupts playing card-word from Q1.
       await screen.findByText('题1');
@@ -3157,7 +3101,6 @@ describe('the Speak review', () => {
       const speech = new FakeSpeech();
       setSpeechElementFactory(() => speech);
       const pendingPlayback = deferredResponse();
-      let client!: QueryClient;
 
       standIn(
         fetchMock,
@@ -3182,16 +3125,7 @@ describe('the Speak review', () => {
         },
       );
 
-      renderWithCache(
-        <>
-          <CaptureQueryClient
-            onClient={(qc) => {
-              client = qc;
-            }}
-          />
-          {leaveableReviewPage('speak')}
-        </>,
-      );
+      const { queryClient: client } = renderWithCache(leaveableReviewPage('speak'));
 
       await screen.findByText('题一');
       await holdAndRelease();

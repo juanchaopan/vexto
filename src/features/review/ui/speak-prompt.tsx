@@ -1010,7 +1010,6 @@ function useSpeakShortcuts(ctx: SpeakShortcutContext): void {
 
 function useSpeakPromptMicrophone() {
   const mountedRef = useRef(true);
-  const outcome = useSession('speak', (session) => session.outcome);
 
   const warmInBackgroundIfReady = useCallback(() => {
     if (
@@ -1024,12 +1023,6 @@ function useSpeakPromptMicrophone() {
     }
     void warmSpeakMicrophone();
   }, []);
-
-  useEffect(() => {
-    if (outcome?.kind === 'changed' || outcome?.kind === 'offline') {
-      suspendSpeakMicrophoneForPlayback();
-    }
-  }, [outcome]);
 
   useEffect(() => {
     mountedRef.current = true;

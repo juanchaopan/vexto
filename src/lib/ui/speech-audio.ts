@@ -91,6 +91,32 @@ let unlocked = false;
 let playToken = 0;
 let cancelInFlight: (() => void) | null = null;
 let activePlayback: ActivePlayback | null = null;
+const cachedClients = new Set<WeakRef<QueryClient>>();
+const trackedClients = new WeakSet<QueryClient>();
+
+function trackSpeechClient(queryClient: QueryClient): void {
+  if (trackedClients.has(queryClient)) {
+    return;
+  }
+  for (const ref of cachedClients) {
+    if (ref.deref() === undefined) {
+      cachedClients.delete(ref);
+    }
+  }
+  trackedClients.add(queryClient);
+  cachedClients.add(new WeakRef(queryClient));
+}
+
+function clearTrackedSpeechCaches(): void {
+  for (const ref of cachedClients) {
+    const client = ref.deref();
+    if (client) {
+      clearSpeechCache(client);
+      trackedClients.delete(client);
+    }
+    cachedClients.delete(ref);
+  }
+}
 
 function evictSpeechUrl(queryClient: QueryClient, locator: SpeechLocator): void {
   queryClient.removeQueries({ queryKey: speechQueryKey(locator), exact: true });
@@ -168,6 +194,7 @@ function cachedSpeechUrl(queryClient: QueryClient, locator: SpeechLocator): stri
 }
 
 async function fetchSpeechUrl(queryClient: QueryClient, locator: SpeechLocator): Promise<string> {
+  trackSpeechClient(queryClient);
   const entry = await queryClient.fetchQuery<CachedSpeech>({
     queryKey: speechQueryKey(locator),
     queryFn: async ({ signal }) => {
@@ -259,7 +286,10 @@ export function stopSpeech(): void {
   releaseAudioFocus(holder);
 }
 
-onSignOut(stopSpeech);
+onSignOut(() => {
+  stopSpeech();
+  clearTrackedSpeechCaches();
+});
 
 /** Gives the audio a stand-in element, for tests; the next play makes it. */
 export function setSpeechElementFactory(factory: () => SpeechElement): void {
@@ -334,14 +364,12 @@ export function useSpeech(options?: UseSpeechOptions): Speech {
       seqRef.current += 1;
       setPending(null);
       setFailure(null);
-      stopSpeech();
-      clearSpeechCache(queryClient);
     });
     return () => {
       seqRef.current += 1;
       removeSignOut();
     };
-  }, [queryClient]);
+  }, []);
 
   const play = useCallback(
     (key: string, locator: SpeechLocator) => {

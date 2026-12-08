@@ -452,7 +452,7 @@ describe('speech presigned URL cache', () => {
     expect(sentLocators).toHaveLength(2);
   });
 
-  it('refetches after queryClient.clear and cleans up sign-out registration on unmount', async () => {
+  it('refetches after queryClient.clear and clears tracked cache once on sign-out after unmount', async () => {
     mockWordPlayback();
     const rendered = renderHarness();
 
@@ -474,6 +474,13 @@ describe('speech presigned URL cache', () => {
 
     rendered.unmount();
     const removeSpy = vi.spyOn(queryClient, 'removeQueries');
+    act(() => {
+      runSignOutCleanups();
+    });
+    expect(queryClient.getQueryData(speechQueryKey(WORD_LOCATOR))).toBeUndefined();
+    expect(removeSpy).toHaveBeenCalledTimes(1);
+
+    removeSpy.mockClear();
     act(() => {
       runSignOutCleanups();
     });
@@ -1405,18 +1412,32 @@ describe('playSpeechSilently', () => {
     },
   );
 
-  it('stops active and in-flight silent playback on runSignOutCleanups even with no useSpeech mounted', async () => {
+  it('stops active and in-flight silent playback and clears cached URLs on runSignOutCleanups even with no useSpeech mounted', async () => {
     // Active silent playback with no React component mounted.
     mockWordPlayback();
+    queryClient.setQueryData(['other-query'], 'kept');
     playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
     await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
     expect(speech.playing).toBe(true);
+    expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeDefined();
     const pausesBefore = speech.pauses;
 
     runSignOutCleanups();
 
     expect(speech.playing).toBe(false);
     expect(speech.pauses).toBeGreaterThan(pausesBefore);
+    expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
+    expect(queryClient.getQueryData(['other-query'])).toBe('kept');
+
+    // A subsequent play after sign-out refetches instead of reusing the cleared cache entry.
+    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    await waitFor(() =>
+      expect(speech.plays).toEqual([
+        'https://audio.test/word-1.mp3',
+        'https://audio.test/word-2.mp3',
+      ]),
+    );
+    expect(sentLocators).toEqual([CARD_WORD_LOCATOR, CARD_WORD_LOCATOR]);
 
     // In-flight silent playback with no React component mounted.
     const signals = mockPendingThenWordPlayback('https://audio.test/unused.mp3');
@@ -1427,5 +1448,6 @@ describe('playSpeechSilently', () => {
 
     expect(signals[0]?.aborted).toBe(true);
     expect(queryClient.getQueryState(speechQueryKey(CARD_WORD_2_LOCATOR))).toBeUndefined();
+    expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
   });
 });
