@@ -1,7 +1,7 @@
 // The review requests (.docs/design/interfaces.md, 复习): Speak, Spell and Translate all have
 // next questions, a Spell answer is 1–80 characters of text, a Translate answer an option ID, a
-// Speak upload carries exact multipart fields with a whitelisted audio file up to 1 MiB, and
-// extra or invalid fields are refused.
+// Speak submission carries operationId, cardId and an optional whitelisted audio file up to 1 MiB
+// (omitting audio submits an empty answer), and extra or invalid fields are refused.
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../../lib/api/errors.ts';
@@ -125,7 +125,8 @@ describe('the Speak request', () => {
     expect(parsed.operationId).toBe(operationId);
     expect(parsed.cardId).toBe(cardId);
     expect(parsed.mimeType).toBe('audio/webm');
-    expect(Buffer.compare(parsed.audio, Buffer.from(bytes))).toBe(0);
+    expect(parsed.audio).toBeInstanceOf(Buffer);
+    expect(parsed.audio && Buffer.compare(parsed.audio, Buffer.from(bytes))).toBe(0);
   });
 
   it('accepts audio at the exact 1 MiB limit', async () => {
@@ -133,22 +134,46 @@ describe('the Speak request', () => {
     const parsed = await speakRequest(
       speakForm({ audio: new File([exactLimit], 'clip.m4a', { type: 'audio/mp4' }) }),
     );
-    expect(parsed.audio.byteLength).toBe(MAX_SPEAK_AUDIO_BYTES);
+    expect(parsed.audio?.byteLength).toBe(MAX_SPEAK_AUDIO_BYTES);
     expect(parsed.mimeType).toBe('audio/mp4');
   });
 
-  it('refuses missing, duplicate or extra fields', async () => {
-    await invalidAsync(() => speakRequest(speakForm({ audio: null })));
+  it('accepts omitting audio as an empty Speak submission', async () => {
+    const operationId = randomUUID();
+    const cardId = randomUUID();
+    const parsed = await speakRequest(speakForm({ operationId, cardId, audio: null }));
+
+    expect(parsed).toEqual({ operationId, cardId, audio: null, mimeType: null });
+  });
+
+  it('refuses missing required fields, duplicate fields or extra fields', async () => {
     await invalidAsync(() => speakRequest(speakForm({ cardId: null })));
     await invalidAsync(() => speakRequest(speakForm({ operationId: null })));
+    await invalidAsync(() => speakRequest(speakForm({ cardId: null, audio: null })));
+    await invalidAsync(() => speakRequest(speakForm({ operationId: null, audio: null })));
     await invalidAsync(() => speakRequest(speakForm({ extra: [['round', '6']] })));
+    await invalidAsync(() => speakRequest(speakForm({ audio: null, extra: [['round', '6']] })));
     await invalidAsync(() => speakRequest(speakForm({ duplicate: ['cardId', randomUUID()] })));
+    await invalidAsync(() => speakRequest(speakForm({ duplicate: ['operationId', randomUUID()] })));
+    await invalidAsync(() =>
+      speakRequest(
+        speakForm({
+          duplicate: [
+            'audio',
+            new File([new Uint8Array([1])], 'other.webm', { type: 'audio/webm' }),
+          ],
+        }),
+      ),
+    );
   });
 
   it('refuses invalid UUIDs, non-file audio, empty audio, oversized audio and bad MIME types', async () => {
     await invalidAsync(() => speakRequest(speakForm({ operationId: 'not-a-uuid' })));
     await invalidAsync(() => speakRequest(speakForm({ cardId: '1' })));
+    await invalidAsync(() => speakRequest(speakForm({ operationId: 'not-a-uuid', audio: null })));
+    await invalidAsync(() => speakRequest(speakForm({ cardId: '1', audio: null })));
     await invalidAsync(() => speakRequest(speakForm({ audio: 'plain-string' })));
+    await invalidAsync(() => speakRequest(speakForm({ audio: '' })));
     await invalidAsync(() =>
       speakRequest(speakForm({ audio: new File([], 'empty.webm', { type: 'audio/webm' }) })),
     );

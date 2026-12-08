@@ -1,14 +1,15 @@
 // The review endpoints (.docs/design/interfaces.md, 复习): the counts, the next question of a
-// mode, submitting a Spell or Translate answer, and submitting a Speak recording.
+// mode, submitting a Spell or Translate answer, and submitting a Speak recording or empty answer.
 //
 // The next question is read in one read-only snapshot, so the card chosen is the card shown even
-// while another device deletes or answers it. Spell and Translate submit in one transaction with
-// an operation receipt: lock the progress row, verify with database time that the question is
-// still open, judge the answer against the card as it is now, and move the round and due time on.
-// Speak keeps external OpenAI calls (blind transcription and optional homophone check) outside any
-// database transaction: check operation receipts and pre-check card/progress first, run the AI
-// pipeline, return invalid immediately with no receipt or progress update, and commit valid
-// verdicts in a short locked transaction with operation-receipt deduplication.
+// while another device deletes or answers it. Spell, Translate and empty Speak submissions commit
+// in one transaction with an operation receipt: lock the progress row, verify with database time
+// that the question is still open, judge the answer against the card as it is now, and move the
+// round and due time on. Recorded Speak submissions keep external OpenAI calls (blind
+// transcription and optional homophone check) outside any database transaction: check operation
+// receipts and pre-check card/progress first, run the AI pipeline, return invalid immediately with
+// no receipt or progress update, and commit valid verdicts in a short locked transaction with
+// operation-receipt deduplication.
 import { ApiError } from '../../../lib/api/errors.ts';
 import { dataResult, type ApiResult } from '../../../lib/api/responses.ts';
 import { getDatabase, inTransaction, type Transaction } from '../../../lib/db/client.ts';
@@ -136,14 +137,29 @@ export function submitAnswerResult(member: RequestMember, body: SubmitRequest): 
   );
 }
 
+function commitSpeakAnswer(
+  member: RequestMember,
+  operation: Operation,
+  cardId: string,
+  correct: boolean,
+): Promise<ApiResult> {
+  return inTransaction((tx) =>
+    runOperation(tx, { ...operation, requestId: member.requestId }, (work) =>
+      commitAnswer(work, member.ownerId, cardId, 'speak', (latest) => ({
+        correct,
+        answer: latest.lemma,
+      })),
+    ),
+  );
+}
+
 /** `POST /api/review/speak` for the member. */
 export async function speakAnswerResult(
   member: RequestMember,
   body: SpeakRequest,
   services?: ModelServices,
 ): Promise<ApiResult> {
-  const { ownerId, requestId } = member;
-  const database = getDatabase();
+  const { ownerId } = member;
   const operation: Operation = {
     ownerId,
     operationId: body.operationId,
@@ -151,9 +167,13 @@ export async function speakAnswerResult(
     request: {
       cardId: body.cardId.toLowerCase(),
       mode: 'speak',
-      audioSha256: sha256Hex(body.audio),
+      audioSha256: body.audio ? sha256Hex(body.audio) : null,
     },
   };
+  if (body.audio === null) {
+    return commitSpeakAnswer(member, operation, body.cardId, false);
+  }
+  const database = getDatabase();
   const replayed = await findOperationResult(database, operation);
   if (replayed) {
     return replayed;
@@ -175,13 +195,5 @@ export async function speakAnswerResult(
   if (verdict.kind === 'invalid') {
     return dataResult({ result: 'invalid' });
   }
-  const correct = verdict.kind === 'correct';
-  return inTransaction((tx) =>
-    runOperation(tx, { ...operation, requestId }, (work) =>
-      commitAnswer(work, ownerId, body.cardId, 'speak', (latest) => ({
-        correct,
-        answer: latest.lemma,
-      })),
-    ),
-  );
+  return commitSpeakAnswer(member, operation, body.cardId, verdict.kind === 'correct');
 }

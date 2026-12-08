@@ -938,6 +938,139 @@ describe('submitting a Speak recording', () => {
       'bestCandidate must be one of the entries in acceptable',
     );
   });
+
+  it('marks an empty Speak submission incorrect without calling OpenAI or writing usage', async () => {
+    const member = await signInAsMember();
+    const dueCard = await insertReviewCard(member.id, {
+      lemma: 'resilient',
+      progress: { speak: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+    const newCard = await insertReviewCard(member.id, {
+      lemma: 'currant',
+      progress: { speak: { round: 0, dueAt: null } },
+    });
+
+    const dueResult = await readSpeak(speakMultipart(dueCard.id, { omitAudio: true }));
+
+    expect(dueResult).toMatchObject({ result: 'incorrect', answer: 'resilient', round: 1 });
+    expect(
+      dueResult.result === 'incorrect' ? offFrom(dueResult.dueAt, 10 * 60_000) : Infinity,
+    ).toBeLessThan(60_000);
+    const dueProgress = await progressOf(dueCard.id, 'speak');
+    expect(dueProgress.round).toBe(1);
+    expect(dueProgress.dueAt?.toISOString()).toBe(
+      dueResult.result === 'incorrect' ? dueResult.dueAt : null,
+    );
+
+    const newResult = await readSpeak(speakMultipart(newCard.id, { omitAudio: true }));
+
+    expect(newResult).toMatchObject({ result: 'incorrect', answer: 'currant', round: 0 });
+    expect(
+      newResult.result === 'incorrect' ? offFrom(newResult.dueAt, 10 * 60_000) : Infinity,
+    ).toBeLessThan(60_000);
+    const newProgress = await progressOf(newCard.id, 'speak');
+    expect(newProgress.round).toBe(0);
+    expect(newProgress.dueAt?.toISOString()).toBe(
+      newResult.result === 'incorrect' ? newResult.dueAt : null,
+    );
+    expect(await readCounts()).toMatchObject({ speak: { due: 0, new: 0 } });
+    expect(await stateOf(newCard.id, newCard.lemma)).toEqual(['ongoing']);
+    expect(openai.transcriptionRequests).toHaveLength(0);
+    expect(openai.requests).toHaveLength(0);
+    expect(await cardUsage(dueCard.id)).toHaveLength(0);
+    expect(await cardUsage(newCard.id)).toHaveLength(0);
+  });
+
+  it('replays an empty Speak submission by operationId and rejects mismatched reuse', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'resilient',
+      progress: { speak: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+    const otherCard = await insertReviewCard(member.id, {
+      lemma: 'currant',
+      progress: { speak: { round: 1, dueAt: minutesFromNow(-HOUR) } },
+    });
+    const emptyOp = randomUUID();
+
+    const first = await readSpeak(
+      speakMultipart(card.id, { operationId: emptyOp, omitAudio: true }),
+    );
+    const replay = await readSpeak(
+      speakMultipart(card.id, { operationId: emptyOp, omitAudio: true }),
+    );
+
+    expect(replay).toEqual(first);
+    expect((await progressOf(card.id, 'speak')).round).toBe(1);
+
+    await expectApiError(
+      await speakUploadRequest(speakMultipart(card.id, { operationId: emptyOp })),
+      'OPERATION_MISMATCH',
+    );
+    await expectApiError(
+      await speakUploadRequest(
+        speakMultipart(otherCard.id, { operationId: emptyOp, omitAudio: true }),
+      ),
+      'OPERATION_MISMATCH',
+    );
+    expect(openai.transcriptionRequests).toHaveLength(0);
+    expect(openai.requests).toHaveLength(0);
+
+    const recordedOp = randomUUID();
+    openai.answerNextTranscription({ text: 'currant', languages: ['en'], seconds: 1.1 });
+    await readSpeak(speakMultipart(otherCard.id, { operationId: recordedOp }));
+    await expectApiError(
+      await speakUploadRequest(
+        speakMultipart(otherCard.id, { operationId: recordedOp, omitAudio: true }),
+      ),
+      'OPERATION_MISMATCH',
+    );
+  });
+
+  it('refuses an empty Speak submission for a not-due, complete or missing card', async () => {
+    const member = await signInAsMember();
+    const later = minutesFromNow(HOUR);
+    const notDue = await insertReviewCard(member.id, {
+      progress: { speak: { round: 3, dueAt: later } },
+    });
+    const complete = await insertReviewCard(member.id, {
+      progress: { speak: { round: 7, dueAt: null } },
+    });
+
+    await expectApiError(
+      await speakUploadRequest(speakMultipart(notDue.id, { omitAudio: true })),
+      'CONFLICT',
+    );
+    await expectApiError(
+      await speakUploadRequest(speakMultipart(complete.id, { omitAudio: true })),
+      'CONFLICT',
+    );
+    await expectApiError(
+      await speakUploadRequest(speakMultipart(randomUUID(), { omitAudio: true })),
+      'NOT_FOUND',
+    );
+    expect(await progressOf(notDue.id, 'speak')).toEqual({ round: 3, dueAt: later });
+    expect(await progressOf(complete.id, 'speak')).toEqual({ round: 7, dueAt: null });
+    expect(openai.transcriptionRequests).toHaveLength(0);
+    expect(openai.requests).toHaveLength(0);
+  });
+
+  it('lets one of two concurrent empty Speak submissions move the round; the other gets CONFLICT', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'resilient',
+      progress: { speak: { round: 3, dueAt: minutesFromNow(-1) } },
+    });
+
+    const responses = await Promise.all([
+      speakUploadRequest(speakMultipart(card.id, { omitAudio: true })),
+      speakUploadRequest(speakMultipart(card.id, { omitAudio: true })),
+    ]);
+
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
+    expect((await progressOf(card.id, 'speak')).round).toBe(2);
+    expect(openai.transcriptionRequests).toHaveLength(0);
+  });
 });
 
 describe('archiving', () => {
