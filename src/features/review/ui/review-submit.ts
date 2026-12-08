@@ -47,7 +47,7 @@ import {
   sessionOf,
   type ReviewSession,
 } from './review-session.ts';
-import { startReviewAutoAdvance } from './review-auto-advance.ts';
+import { startReviewAutoAdvance, usesReviewAutoAdvance } from './review-auto-advance.ts';
 import { suspendSpeakMicrophoneForPlayback } from './speak-recorder.ts';
 
 export const SELECT_OPTION = 'Select an option.';
@@ -150,22 +150,18 @@ function applyJudgedOutcome(
     sending: false,
     outcome: { kind: 'answered', result },
   });
-  if (
-    (submission.mode !== 'speak' && submission.mode !== 'spell') ||
-    question.mode !== submission.mode
-  ) {
+  if (!usesReviewAutoAdvance(submission.mode) || question.mode !== submission.mode) {
     return;
   }
   if (submission.mode === 'speak') {
     suspendSpeakMicrophoneForPlayback();
   }
-  const targetMode = submission.mode;
   startReviewAutoAdvance({
     queryClient,
     cardId: submission.cardId,
     exampleId: shownExampleId(question, session.getState().exampleIndex),
     isCurrent: current,
-    onAdvance: () => askNext(targetMode),
+    onAdvance: () => askNext(mode),
   });
 }
 
@@ -220,7 +216,7 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
     };
     dismissToast();
     pauseAllAudio();
-    if (submission.mode === 'speak' || submission.mode === 'spell') {
+    if (usesReviewAutoAdvance(submission.mode)) {
       unlockSpeechAudio();
     }
     session.setState({

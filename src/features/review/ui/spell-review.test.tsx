@@ -123,11 +123,6 @@ async function answer(text: string) {
   await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
 }
 
-type PlaybackBody = { kind: string; cardId: string; exampleId?: string };
-
-const playbackOk = (url: string) =>
-  json(200, { data: { url, expiresAt: futureExpiry(), durationMs: 1 } });
-
 const spellDeck = (...cards: Array<[cardId: string, meaningZh: string]>) =>
   nextRoute(
     ...cards.map(
@@ -137,21 +132,6 @@ const spellDeck = (...cards: Array<[cardId: string, meaningZh: string]>) =>
     ),
     () => noQuestionAnswer(null),
   );
-
-const spellPlaybackRoute =
-  (override?: (body: PlaybackBody) => Response | Promise<Response> | undefined): Route =>
-  (request) => {
-    if (request.path !== '/api/media/playback') {
-      return undefined;
-    }
-    const body = request.body as PlaybackBody;
-    const custom = override?.(body);
-    if (custom) {
-      return custom;
-    }
-    const tag = body.kind === 'card-word' ? 'word' : `ex-${body.exampleId ?? '1'}`;
-    return playbackOk(`https://audio.test/${tag}-${body.cardId}.mp3`);
-  };
 
 function ActiveVocabularyView({ load }: { load: () => Promise<string> }) {
   const { data } = useQuery({
@@ -1030,7 +1010,7 @@ describe('the Spell review', () => {
         ['card-6', '打断6-兜底等待'],
       ),
       submitRoute(() => resultAnswer({ round: 3 })),
-      spellPlaybackRoute((body) => {
+      cardWordUrlRoute((body) => {
         if (body.cardId === 'card-2' && body.kind === 'card-word') {
           return pendingWord2.promise;
         }
@@ -1102,7 +1082,7 @@ describe('the Spell review', () => {
     await answer('resilient');
     await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-4.mp3'));
     act(() => speech.dispatchEvent(new Event('ended')));
-    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-example-1-card-4.mp3'), {
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-card-4-example-1.mp3'), {
       timeout: 1500,
     });
     const pauses4 = speech.pauseCount;
@@ -1134,12 +1114,12 @@ describe('the Spell review', () => {
     await act(async () => {
       pendingExample5.resolve(
         json(200, {
-          data: { url: 'https://audio.test/ex-example-1-card-5.mp3', expiresAt: futureExpiry() },
+          data: { url: 'https://audio.test/ex-card-5-example-1.mp3', expiresAt: futureExpiry() },
         }),
       );
       await Promise.resolve();
     });
-    expect(speech.src).not.toBe('https://audio.test/ex-example-1-card-5.mp3');
+    expect(speech.src).not.toBe('https://audio.test/ex-card-5-example-1.mp3');
 
     // 6. Pressing Enter during the 1.5 s fallback wait advances immediately to No reviews due.
     await userEvent.fill(field(), 'resilient');
@@ -1176,7 +1156,7 @@ describe('the Spell review', () => {
         ['card-11', '横滑切例句取消'],
       ),
       submitRoute(() => resultAnswer({ round: 3 })),
-      spellPlaybackRoute((body) => {
+      cardWordUrlRoute((body) => {
         if (body.cardId === 'card-4' && body.kind === 'card-example' && failFirstExampleForCard4) {
           failFirstExampleForCard4 = false;
           return json(503, errorBody('UNAVAILABLE', true));
@@ -1197,7 +1177,7 @@ describe('the Spell review', () => {
     await screen.findByText('重听按钮取消');
     // Pre-submit switching keeps manual Play example playing.
     await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
-    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-example-1-card-1.mp3'));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-card-1-example-1.mp3'));
     const preSwitchPauses = speech.pauseCount;
     await userEvent.click(screen.getByRole('button', { name: 'Next example' }));
     expect(speech.pauseCount).toBe(preSwitchPauses);
@@ -1206,7 +1186,7 @@ describe('the Spell review', () => {
     await answer('resilient');
     await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
     await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
-    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-example-1-card-1.mp3'));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-card-1-example-1.mp3'));
     act(() => speech.dispatchEvent(new Event('ended')));
     await stayCheck('重听按钮取消', 1);
 
@@ -1220,7 +1200,7 @@ describe('the Spell review', () => {
     act(() => speech.dispatchEvent(new Event('ended')));
     expect(field()).toHaveFocus();
     await userEvent.keyboard('{Shift>}{Enter}{/Shift}');
-    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-example-1-card-2.mp3'));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-card-2-example-1.mp3'));
     act(() => speech.dispatchEvent(new Event('ended')));
     await stayCheck('ShiftEnter取消', 2);
 
@@ -1233,7 +1213,7 @@ describe('the Spell review', () => {
     await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-3.mp3'));
     await userEvent.keyboard('{Escape}');
     await userEvent.keyboard('e');
-    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-example-1-card-3.mp3'));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-card-3-example-1.mp3'));
     act(() => speech.dispatchEvent(new Event('ended')));
     await stayCheck('e键取消', 3);
 
@@ -1245,7 +1225,7 @@ describe('the Spell review', () => {
     await answer('resilient');
     await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-4.mp3'));
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-example-1-card-4.mp3'));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-card-4-example-1.mp3'));
     act(() => speech.dispatchEvent(new Event('ended')));
     await stayCheck('错误行Retry取消', 4);
 
@@ -1359,7 +1339,7 @@ describe('the Spell review', () => {
         ['card-both-fail', '两段均失败'],
       ),
       submitRoute(() => resultAnswer({ round: 3 })),
-      spellPlaybackRoute((body) => {
+      cardWordUrlRoute((body) => {
         if (body.cardId === 'card-503' && body.kind === 'card-word') {
           return json(503, errorBody('UNAVAILABLE', true));
         }
@@ -1385,7 +1365,7 @@ describe('the Spell review', () => {
       await screen.findByText(item.meaning);
       await answer('resilient');
       await waitFor(() =>
-        expect(speech.src).toBe(`https://audio.test/ex-example-1-${item.cardId}.mp3`),
+        expect(speech.src).toBe(`https://audio.test/ex-${item.cardId}-example-1.mp3`),
       );
       expect(screen.queryByText("Audio isn't available right now.")).toBeNull();
       expect(screen.queryByRole('alert')).toBeNull();
@@ -1400,7 +1380,7 @@ describe('the Spell review', () => {
     speech.nextPlayError = new DOMException('NotAllowedError', 'NotAllowedError');
     await answer('resilient');
     await waitFor(() =>
-      expect(speech.src).toBe('https://audio.test/ex-example-1-card-blocked.mp3'),
+      expect(speech.src).toBe('https://audio.test/ex-card-blocked-example-1.mp3'),
     );
     expect(screen.queryByText("Audio isn't available right now.")).toBeNull();
     act(() => speech.dispatchEvent(new Event('ended')));
@@ -1470,24 +1450,17 @@ describe('the Spell review', () => {
           () => noQuestionAnswer(null),
         ),
         submitRoute(() => resultAnswer({ round: 3 })),
-        (request) => {
-          if (request.path !== '/api/media/playback') {
-            return undefined;
-          }
-          const body = request.body as { kind: string };
-          if (body.kind === item.failKind) {
-            return json(item.status, errorBody(item.code));
-          }
-          return json(200, {
-            data: { url: 'https://audio.test/word-ok.mp3', expiresAt: futureExpiry() },
-          });
-        },
+        cardWordUrlRoute((body) =>
+          body.kind === item.failKind ? json(item.status, errorBody(item.code)) : undefined,
+        ),
       );
       renderWithCache(reviewPage('spell'), access);
       await screen.findByText('权限校验');
       await answer('resilient');
       if (item.failKind === 'card-example') {
-        await waitFor(() => expect(accessSpeech.src).toBe('https://audio.test/word-ok.mp3'));
+        await waitFor(() =>
+          expect(accessSpeech.src).toBe(`https://audio.test/word-card-${item.status}.mp3`),
+        );
         act(() => accessSpeech.dispatchEvent(new Event('ended')));
       }
       await waitFor(() => expect(access[item.callback]).toHaveBeenCalledOnce(), { timeout: 1500 });
@@ -1606,7 +1579,7 @@ describe('the Spell review', () => {
         fetchMock,
         spellDeck(['card-1', '清理测试']),
         submitRoute(() => resultAnswer({ round: 3 })),
-        spellPlaybackRoute(() => (phase === 'inflight' ? pending.promise : undefined)),
+        cardWordUrlRoute(() => (phase === 'inflight' ? pending.promise : undefined)),
       );
 
       const { queryClient: client } = renderWithCache(leaveableReviewPage('spell'));
@@ -1623,7 +1596,7 @@ describe('the Spell review', () => {
         act(() => speech.dispatchEvent(new Event('ended')));
       } else if (phase === 'post-example-wait') {
         act(() => speech.dispatchEvent(new Event('ended')));
-        await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-example-1-card-1.mp3'), {
+        await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-card-1-example-1.mp3'), {
           timeout: 1500,
         });
         act(() => speech.dispatchEvent(new Event('ended')));

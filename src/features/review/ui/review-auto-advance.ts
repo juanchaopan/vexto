@@ -16,6 +16,12 @@ import {
   stopSpeech,
   type SpeechLocator,
 } from '../../../lib/ui/speech-audio.ts';
+import type { ReviewableMode } from '../domain/schedule.ts';
+
+/** Whether a review mode runs post-judgment auto-playback and auto-advance. */
+export function usesReviewAutoAdvance(mode: ReviewableMode): mode is 'speak' | 'spell' {
+  return mode === 'speak' || mode === 'spell';
+}
 
 /** Delay between post-judgment word/example playback steps and before auto-advancing. */
 export const REVIEW_AUTO_STEP_DELAY_MS = 300;

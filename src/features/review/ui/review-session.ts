@@ -12,7 +12,7 @@ import { stopSpeech } from '../../../lib/ui/speech-audio.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import type { SentSubmission, SubmitResult } from './review-api.ts';
-import { cancelReviewAutoAdvance } from './review-auto-advance.ts';
+import { cancelReviewAutoAdvance, usesReviewAutoAdvance } from './review-auto-advance.ts';
 import { revokeClip, type RecordedClip } from './speak-recorder.ts';
 
 /** How a submitted answer came out, as the result row shows it. */
@@ -74,13 +74,9 @@ export function useSession<T>(mode: ReviewableMode, select: (session: ReviewSess
   return useStore(sessions[mode], select);
 }
 
-function usesAutoAdvance(mode: ReviewableMode): boolean {
-  return mode === 'speak' || mode === 'spell';
-}
-
 /** The screen shows: a new question is asked. */
 export function beginReview(mode: ReviewableMode): void {
-  if (usesAutoAdvance(mode)) {
+  if (usesReviewAutoAdvance(mode)) {
     cancelReviewAutoAdvance({ stopAudio: false });
   }
   revokeClip(sessions[mode].getState().recorded);
@@ -93,7 +89,7 @@ export function beginReview(mode: ReviewableMode): void {
 
 /** The screen is hidden or gone. */
 export function leaveReview(mode: ReviewableMode): void {
-  if (usesAutoAdvance(mode)) {
+  if (usesReviewAutoAdvance(mode)) {
     cancelReviewAutoAdvance();
     stopSpeech();
   }
@@ -103,7 +99,7 @@ export function leaveReview(mode: ReviewableMode): void {
 
 /** Asks for the next question. */
 export function askNext(mode: ReviewableMode): void {
-  if (usesAutoAdvance(mode)) {
+  if (usesReviewAutoAdvance(mode)) {
     cancelReviewAutoAdvance({ stopAudio: false });
     stopSpeech();
   }
@@ -112,7 +108,7 @@ export function askNext(mode: ReviewableMode): void {
 }
 
 export function showExample(mode: ReviewableMode, index: number): void {
-  if (usesAutoAdvance(mode)) {
+  if (usesReviewAutoAdvance(mode)) {
     cancelReviewAutoAdvance({ stopAudio: true });
   }
   sessions[mode].setState({ exampleIndex: index });

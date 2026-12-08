@@ -259,13 +259,24 @@ export function lastPlaybackSignal(
   return calls[calls.length - 1]?.[1]?.signal ?? undefined;
 }
 
-export function cardWordUrlRoute(): ReviewRoute {
+export function cardWordUrlRoute(
+  override?: (body: {
+    kind?: string;
+    cardId?: string;
+    exampleId?: string;
+  }) => Response | Promise<Response> | undefined,
+): ReviewRoute {
   return (request) => {
     if (request.path !== '/api/media/playback') {
       return undefined;
     }
-    const body = request.body as { kind?: string; cardId?: string; exampleId?: string } | undefined;
-    if (body?.kind === 'card-word') {
+    const body =
+      (request.body as { kind?: string; cardId?: string; exampleId?: string } | undefined) ?? {};
+    const custom = override?.(body);
+    if (custom !== undefined) {
+      return custom;
+    }
+    if (body.kind === 'card-word') {
       return answerJson(200, {
         data: {
           url: `https://audio.test/word-${body.cardId ?? 'unknown'}.mp3`,
@@ -276,7 +287,7 @@ export function cardWordUrlRoute(): ReviewRoute {
     }
     return answerJson(200, {
       data: {
-        url: `https://audio.test/ex-${body?.cardId ?? 'unknown'}-${body?.exampleId ?? '1'}.mp3`,
+        url: `https://audio.test/ex-${body.cardId ?? 'unknown'}-${body.exampleId ?? '1'}.mp3`,
         expiresAt: futureExpiry(),
         durationMs: 1,
       },
