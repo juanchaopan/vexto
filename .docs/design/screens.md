@@ -74,7 +74,7 @@ vexto 保持按手机屏幕尺寸（390×844 CSS 像素）设计的单栏布局�
 | 同上                                               | 阅读页 / 词卡详情 / 下一题                     | 内容的位置                                                                                                                                                                         | `Couldn't load this article.`（69）/ `Couldn't load this word.`（70）/ `Couldn't load the next review.`（71）                            | 是    |
 | 同上                                               | 文章的播放地址或播放出错                       | 短提示，播放器没在播                                                                                                                                                               | `Couldn't play this article.`（54）                                                                                                      | 是    |
 | `NOT_FOUND`                                        | 文章的播放地址                                 | 短提示，播放器没在播                                                                                                                                                               | `Couldn't play this article.`                                                                                                            | 否    |
-| `INTERNAL`、`UNAVAILABLE`、没有响应                | 单词、例句的读音                               | 浮窗和词卡详情里在词条下面的错误行（单词和例句的读音都在这里）；Spell 和 Speak 题里在例句区下面                                                                                    | `Audio isn't available right now.`（24）                                                                                                 | 是    |
+| `INTERNAL`、`UNAVAILABLE`、没有响应                | 单词、例句的读音                               | 浮窗和词卡详情里在词条下面的错误行（单词和例句的读音都在这里）；Spell 和 Speak 题里在例句区下面（Speak 判定后自动播读目标词条失败时静默忽略，不显示错误行也不弹短提示）            | `Audio isn't available right now.`（24）                                                                                                 | 是    |
 | `INTERNAL`、`UNAVAILABLE`                          | 查词                                           | 浮窗内                                                                                                                                                                             | `Couldn't explain this.`（25）                                                                                                           | 是    |
 | 没有响应                                           | 查词                                           | 浮窗内                                                                                                                                                                             | `You're offline. Connect to look up words.`（56）                                                                                        | 是    |
 | `INTERNAL`、`UNAVAILABLE`、没有响应                | 刷新例句                                       | 短提示，原来的例句不变                                                                                                                                                             | `Couldn't get a new example.`（57）                                                                                                      | 是    |
@@ -465,11 +465,12 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
   - 全程静音：显示 `No speech detected. Try again.`；
   - 预检未通过不发请求，再次按住录音时自动清除提示；如果此前已有录好的音频则保留，重录成功时替换。
 - 录完待提交（75）：按钮文字变为 `Hold to re-record`，下方显示已录状态栏：`Recorded · 1.8s` 和 `Play recording` 回听按钮（可访问名称 `Play your recording`，播放中切为停止图标与 `Stop recording`，再按停止）。没录音就点 `Submit →` 时弹短提示 `Hold the button to record your answer.`。
-- 提交判定中：`Submit →` 图标转圈并禁用，录音按钮与回听按钮禁用。
-- 答对（76）：录音区只读，显示 `Correct · Next review in 4 days`（或 `Correct · Complete`），按钮变为 `Next →`，顶栏到期或新词数字减 1。
-- 答错（77）：录音区只读，显示 `resilient · Try again in 10 mins`，按钮变为 `Next →`，顶栏数字减 1。
-- 服务端判无效录音（78）：黄色结果行 `Couldn't hear a word. Try again.`，进度和顶栏数字不变，录音区仍可操作（`Hold to re-record`），底部按钮仍为 `Submit →`。再次按住重录时清除该黄色结果行。
-- 断网提交（80）：录音区只读并保留已录音频，红色结果行 `Not saved. Reconnect to check the result.`，按钮换 `Retry` 用同一个 `operationId` 重发；服务端返回 `503`/`500` 时保留已录音频，弹短提示 `Couldn't save your answer.` 和 `Retry`（和 72 相同）。
+- 提交判定中：点击 `Submit →`（含键盘 `Enter` 提交及断网/失败后点击 `Retry`）时同步解锁浏览器语音播放；`Submit →` 图标转圈并禁用，录音按钮与回听按钮禁用。
+- 答对（76）：录音区只读，显示 `Correct · Next review in 4 days`（或 `Correct · Complete`），按钮变为 `Next →`，顶栏到期或新词数字减 1；同时自动静默播读一遍目标词条读音，界面不新增任何按钮、图标、加载态或文字提示。
+- 答错（77）：录音区只读，显示 `resilient · Try again in 10 mins`，按钮变为 `Next →`，顶栏数字减 1；同时自动静默播读一遍目标词条读音，界面不新增任何按钮、图标、加载态或文字提示。
+- 判定后自动播读行为：词条音频请求失败、不可用或被浏览器拦截时静默降级，不显示错误行也不弹短提示，绝不阻塞 `Next →` 或其他操作；点击 `Next →`（或按 `Enter`）进入下一题（含进入 `No reviews due.`）时不中断未播完的词条读音，让其自然播完；在当前已锁定题目或下一题点击 `Play example`、播放录音回听或按住 `Hold to speak` 开始录音时立即打断尚未播完的词条读音；离开 Speak 复习页（点击关闭、顶栏导航、`Shift+Escape`、跳转快捷键或页面卸载）、触发 `pagehide` 或退出登录时立即停止播读并取消在途请求。
+- 服务端判无效录音（78）：黄色结果行 `Couldn't hear a word. Try again.`，不触发目标词条自动播读，进度和顶栏数字不变，录音区仍可操作（`Hold to re-record`），底部按钮仍为 `Submit →`。再次按住重录时清除该黄色结果行。
+- 断网提交（80）：录音区只读并保留已录音频，红色结果行 `Not saved. Reconnect to check the result.`，不触发目标词条自动播读，按钮换 `Retry` 用同一个 `operationId` 重发；遇到 409、404 或服务端返回 `503`/`500` 时同样不触发目标词条自动播读（`503`/`500` 时保留已录音频，弹短提示 `Couldn't save your answer.` 和 `Retry`，和 72 相同）。
 
 ### Spell（43–45）
 
@@ -586,4 +587,4 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
 | 防误点         | 左滑之后 400–600 毫秒内、竖滑之后 350 毫秒内，点卡片不打开词卡详情；例句滑动后 400 毫秒内点词不查词                           |
 | Speak 移出取消 | 指针按住录音按钮期间移出按钮矩形外扩 12px 容差范围进入取消态（92），移回范围内恢复，范围外松手或触发 `pointercancel` 静默取消 |
 
-Last changed: #55 (2026-12-07)
+Last changed: #56 (2026-12-07)

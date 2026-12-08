@@ -3,14 +3,20 @@
 // speech, example audio switcher without leaking text or lemma, session microphone pre-warming and
 // lifecycle release, immediate Starting… feedback, hold-to-speak (pointer and keyboard), pointer
 // drag-out-to-cancel, local precheck failures, recording playback, correct/incorrect/complete/
-// invalid verdicts, offline and 503 retries reusing operationId, conflict, deleted card, and
-// closing back.
+// invalid verdicts, post-judgment auto word audio playback/unlock/degradation/cancellation,
+// offline and 503 retries reusing operationId, conflict, deleted card, and closing back.
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { takeAudioFocus } from '../../../lib/ui/audio-focus.ts';
 import { runSignOutCleanups } from '../../../lib/ui/sign-out-cleanup.ts';
-import { setSpeechElementFactory, type SpeechElement } from '../../../lib/ui/speech-audio.ts';
+import {
+  playSpeechSilently,
+  setSpeechElementFactory,
+  speechQueryKey,
+  stopSpeech,
+  type SpeechElement,
+} from '../../../lib/ui/speech-audio.ts';
 import { installFakeAudioSession } from '../../../lib/ui/testing.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import { clearVocabularyReturn, peekVocabularyReturn } from '../../../lib/ui/vocabulary-return.ts';
@@ -49,6 +55,9 @@ import {
   speakQuestion,
   speakSubmitRoute,
   speakSubmits,
+  spellQuestion,
+  submitRoute,
+  translateQuestion,
 } from './testing.tsx';
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }));
@@ -60,10 +69,63 @@ vi.mock('next/navigation', () => ({
 
 class FakeSpeech extends EventTarget implements SpeechElement {
   src = '';
+  playCalls: string[] = [];
+  pauseCount = 0;
+  nextPlayError: Error | null = null;
+
   play(): Promise<void> {
+    this.playCalls.push(this.src);
+    if (this.src !== '' && this.nextPlayError) {
+      const error = this.nextPlayError;
+      this.nextPlayError = null;
+      return Promise.reject(error);
+    }
     return Promise.resolve();
   }
-  pause(): void {}
+
+  pause(): void {
+    this.pauseCount += 1;
+  }
+}
+
+function futureExpiry(): string {
+  return new Date(Date.now() + 10 * 60 * 1000).toISOString();
+}
+
+function playbackRequests(sent: Array<{ path: string; body: unknown }>) {
+  return sent.filter((request) => request.path === '/api/media/playback');
+}
+
+function lastPlaybackSignal(): AbortSignal | undefined {
+  const calls = fetchMock.mock.calls.filter(
+    ([input]) => new URL(String(input), window.location.href).pathname === '/api/media/playback',
+  );
+  return calls[calls.length - 1]?.[1]?.signal ?? undefined;
+}
+
+function cardWordUrlRoute(): Route {
+  return (request) => {
+    if (request.path !== '/api/media/playback') {
+      return undefined;
+    }
+    const body = request.body as { kind?: string; cardId?: string; exampleId?: string } | undefined;
+    if (body?.kind === 'card-word') {
+      return json(200, {
+        data: {
+          url: `https://audio.test/word-${body.cardId ?? 'unknown'}.mp3`,
+          expiresAt: futureExpiry(),
+          durationMs: 1,
+        },
+      });
+    }
+    return json(200, {
+      data: {
+        url: `https://audio.test/ex-${body?.cardId ?? 'unknown'}-${body?.exampleId ?? '1'}.mp3`,
+        expiresAt: futureExpiry(),
+        durationMs: 1,
+      },
+    });
+  };
 }
 
 const fetchMock = vi.spyOn(window, 'fetch');
@@ -151,6 +213,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  stopSpeech();
   releaseSpeakMicrophone();
   delete recorderGlobal.__vextoSpeakRecorder;
   restoreDocumentVisibility();
@@ -938,6 +1001,12 @@ describe('the Speak review', () => {
         if (request.path !== '/api/media/playback') {
           return undefined;
         }
+        const body = request.body as { kind?: string } | undefined;
+        if (body?.kind === 'card-word') {
+          return json(200, {
+            data: { url: 'https://audio.test/word.mp3', expiresAt: '', durationMs: 1 },
+          });
+        }
         playbackAttempt += 1;
         if (playbackAttempt === 1) {
           return json(503, errorBody('UNAVAILABLE', true));
@@ -1103,7 +1172,8 @@ describe('the Speak review', () => {
       );
       await screen.findByText('第一题');
 
-      // 1. Invalid verdict keeps the mic warm without calling suspend or release.
+      // 1. Invalid verdict keeps the mic warm without calling suspend or release; Submit unlocked
+      // speech audio in 'playback' routing synchronously.
       await holdAndRelease();
       await screen.findByText('Recorded · 1.5s');
       fakeSession.session.type = 'auto';
@@ -1111,7 +1181,7 @@ describe('the Speak review', () => {
       expect(await screen.findByText("Couldn't hear a word. Try again.")).toBeVisible();
       expect(suspend).not.toHaveBeenCalled();
       expect(release).not.toHaveBeenCalled();
-      expect(fakeSession.session.type).toBe('auto');
+      expect(fakeSession.session.type).toBe('playback');
 
       // 2. Correct verdict suspends mic and restores playback.
       await holdAndRelease();
@@ -1756,7 +1826,8 @@ describe('the Speak review', () => {
     }
   });
 
-  it('stops Play recording on sign-out and never re-warms even if ended fires afterward', async () => {
+  it('stops Play recording and revokes the clip on sign-out and never re-warms even if ended fires afterward', async () => {
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL');
     const playedElements: HTMLMediaElement[] = [];
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (
       this: HTMLMediaElement,
@@ -1766,6 +1837,7 @@ describe('the Speak review', () => {
     });
     const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
     try {
+      const clip = makeClip(1.8);
       const warm = vi.fn(() => Promise.resolve());
       const release = vi.fn();
       recorderGlobal.__vextoSpeakRecorder = {
@@ -1774,7 +1846,7 @@ describe('the Speak review', () => {
         release,
         start: () =>
           Promise.resolve({
-            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.8) }),
+            stop: () => Promise.resolve({ ok: true, clip }),
             cancel() {},
           }),
       };
@@ -1789,7 +1861,9 @@ describe('the Speak review', () => {
       act(() => runSignOutCleanups());
 
       expect(release).toHaveBeenCalledTimes(1);
-      expect(screen.getByRole('button', { name: 'Play your recording' })).toBeVisible();
+      expect(revokeSpy).toHaveBeenCalledWith(clip.objectUrl);
+      expect(screen.queryByRole('button', { name: 'Stop recording' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Play your recording' })).toBeNull();
       expect(pauseSpy).toHaveBeenCalled();
 
       act(() => {
@@ -1797,6 +1871,7 @@ describe('the Speak review', () => {
       });
       expect(warm).not.toHaveBeenCalled();
     } finally {
+      revokeSpy.mockRestore();
       playSpy.mockRestore();
       pauseSpy.mockRestore();
     }
@@ -2253,5 +2328,968 @@ describe('the Speak review', () => {
     fireEvent.keyUp(document.body, { key: ' ' });
     expect(await screen.findByText('Recorded · 2.1s')).toBeVisible();
     expect(stopCount).toBe(2);
+  });
+
+  it('synchronously unlocks speech audio and sets playback audioSession on Speak Submit, Enter, offline Retry, and 503 Retry (and not for Spell or Translate)', async () => {
+    const fakeSession = installFakeAudioSession('auto');
+    try {
+      installRecorder(() => ({ ok: true, clip: makeClip(1.6) }));
+
+      // 1. Clicking Submit unlocks synchronously before POST /api/review/speak resolves.
+      let speech = new FakeSpeech();
+      setSpeechElementFactory(() => speech);
+      const clickSubmit = deferredResponse();
+      await openQuestion(
+        speakSubmitRoute(() => clickSubmit.promise),
+        cardWordUrlRoute(),
+      );
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.6s');
+      fakeSession.session.type = 'auto';
+
+      fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(speech.playCalls).toEqual(['']);
+      expect(speech.pauseCount).toBe(1);
+      expect(fakeSession.session.type).toBe('playback');
+
+      await act(async () => {
+        clickSubmit.resolve(resultAnswer({ round: 3 }));
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+      cleanup();
+
+      // 2. Pressing Enter to submit unlocks synchronously before POST /api/review/speak resolves.
+      speech = new FakeSpeech();
+      setSpeechElementFactory(() => speech);
+      const enterSubmit = deferredResponse();
+      await openQuestion(
+        speakSubmitRoute(() => enterSubmit.promise),
+        cardWordUrlRoute(),
+      );
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.6s');
+      fakeSession.session.type = 'auto';
+      (document.activeElement as HTMLElement | null)?.blur();
+
+      fireEvent.keyDown(document.body, { key: 'Enter' });
+      expect(speech.playCalls).toEqual(['']);
+      expect(speech.pauseCount).toBe(1);
+      expect(fakeSession.session.type).toBe('playback');
+
+      await act(async () => {
+        enterSubmit.resolve(resultAnswer({ round: 3 }));
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+      cleanup();
+
+      // 3. Offline Retry button and Enter both unlock synchronously before the retried request resolves.
+      const offlineRetryBtn = deferredResponse();
+      let offlineCall = 0;
+      await openQuestion(
+        speakSubmitRoute(() => {
+          offlineCall += 1;
+          return offlineCall === 1 ? noResponse() : offlineRetryBtn.promise;
+        }),
+        cardWordUrlRoute(),
+      );
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.6s');
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText('Not saved. Reconnect to check the result.')).toBeVisible();
+
+      speech = new FakeSpeech();
+      setSpeechElementFactory(() => speech);
+      fakeSession.session.type = 'auto';
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(speech.playCalls).toEqual(['']);
+      expect(speech.pauseCount).toBe(1);
+      expect(fakeSession.session.type).toBe('playback');
+      await act(async () => {
+        offlineRetryBtn.resolve(resultAnswer({ round: 3 }));
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+      cleanup();
+
+      const offlineRetryEnter = deferredResponse();
+      offlineCall = 0;
+      await openQuestion(
+        speakSubmitRoute(() => {
+          offlineCall += 1;
+          return offlineCall === 1 ? noResponse() : offlineRetryEnter.promise;
+        }),
+        cardWordUrlRoute(),
+      );
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.6s');
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText('Not saved. Reconnect to check the result.')).toBeVisible();
+
+      speech = new FakeSpeech();
+      setSpeechElementFactory(() => speech);
+      fakeSession.session.type = 'auto';
+      (document.activeElement as HTMLElement | null)?.blur();
+      fireEvent.keyDown(document.body, { key: 'Enter' });
+      expect(speech.playCalls).toEqual(['']);
+      expect(speech.pauseCount).toBe(1);
+      expect(fakeSession.session.type).toBe('playback');
+      await act(async () => {
+        offlineRetryEnter.resolve(resultAnswer({ round: 3 }));
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+      cleanup();
+
+      // 4. 503 toast Retry unlocks synchronously before the retried request resolves.
+      const toastRetry = deferredResponse();
+      let toastCall = 0;
+      await openQuestion(
+        speakSubmitRoute(() => {
+          toastCall += 1;
+          return toastCall === 1 ? json(503, errorBody('UNAVAILABLE', true)) : toastRetry.promise;
+        }),
+        cardWordUrlRoute(),
+      );
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.6s');
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText("Couldn't save your answer.")).toBeVisible();
+
+      speech = new FakeSpeech();
+      setSpeechElementFactory(() => speech);
+      fakeSession.session.type = 'auto';
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(speech.playCalls).toEqual(['']);
+      expect(speech.pauseCount).toBe(1);
+      expect(fakeSession.session.type).toBe('playback');
+      await act(async () => {
+        toastRetry.resolve(resultAnswer({ round: 3 }));
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+      cleanup();
+
+      // 5. Spell and Translate submits do not unlock speech audio or request card-word playback.
+      speech = new FakeSpeech();
+      setSpeechElementFactory(() => speech);
+      fakeSession.session.type = 'auto';
+      const spellSent = standIn(
+        fetchMock,
+        nextRoute(() => questionAnswer(spellQuestion())),
+        submitRoute(() => resultAnswer({ round: 3 })),
+        cardWordUrlRoute(),
+      );
+      renderWithCache(reviewPage('spell'));
+      await screen.findByText(MEANING);
+      await userEvent.fill(screen.getByRole('textbox', { name: 'Your answer' }), 'resilient');
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      expect(speech.playCalls).toEqual([]);
+      expect(fakeSession.session.type).toBe('auto');
+      expect(playbackRequests(spellSent)).toHaveLength(0);
+      cleanup();
+
+      speech = new FakeSpeech();
+      setSpeechElementFactory(() => speech);
+      fakeSession.session.type = 'auto';
+      const translateSent = standIn(
+        fetchMock,
+        nextRoute(() => questionAnswer(translateQuestion())),
+        submitRoute(() => resultAnswer({ answer: MEANING, round: 3 })),
+        cardWordUrlRoute(),
+      );
+      renderWithCache(reviewPage('translate'));
+      await screen.findByRole('group', { name: 'Options' });
+      await userEvent.click(screen.getByRole('button', { name: new RegExp(MEANING) }));
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      expect(speech.playCalls).toEqual([]);
+      expect(fakeSession.session.type).toBe('auto');
+      expect(playbackRequests(translateSent)).toHaveLength(0);
+    } finally {
+      fakeSession.restore();
+    }
+  });
+
+  it('auto-plays card-word once after correct, incorrect, and round-7 Complete, suspends mic first, adds no UI chrome, and does not warm mic on ended', async () => {
+    const fakeSession = installFakeAudioSession('auto');
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    try {
+      const order: string[] = [];
+      const warm = vi.fn(() => Promise.resolve());
+      const suspend = vi.fn(() => {
+        order.push('suspend');
+      });
+      recorderGlobal.__vextoSpeakRecorder = {
+        warm,
+        suspend,
+        release: vi.fn(),
+        start: () =>
+          Promise.resolve({
+            stop: () => Promise.resolve({ ok: true, clip: makeClip(1.5) }),
+            cancel() {},
+          }),
+      };
+
+      const cases = [
+        {
+          question: speakQuestion({ cardId: 'card-1', meaningZh: '题一' }),
+          verdict: () => resultAnswer({ round: 3 }),
+          banner: 'Correct · Next review in 4 days',
+        },
+        {
+          question: speakQuestion({ cardId: 'card-2', meaningZh: '题二' }),
+          verdict: () => resultAnswer({ result: 'incorrect', answer: 'resilient', round: 1 }),
+          banner: 'resilient · Try again in 10 mins',
+        },
+        {
+          question: speakQuestion({ cardId: 'card-3', meaningZh: '题三', nextRound: 7 }),
+          verdict: () => resultAnswer({ round: 7 }),
+          banner: 'Correct · Complete',
+        },
+      ];
+      let verdictIndex = 0;
+
+      const sent = await openSpeak(
+        nextRoute(
+          ...cases.map(
+            ({ question }) =>
+              () =>
+                questionAnswer(question),
+          ),
+        ),
+        speakSubmitRoute(() => cases[verdictIndex++].verdict()),
+        (request) => {
+          if (request.path !== '/api/media/playback') {
+            return undefined;
+          }
+          const body = request.body as { kind: string; cardId: string };
+          order.push(`playback:${body.cardId}`);
+          return json(200, {
+            data: {
+              url: `https://audio.test/word-${body.cardId}.mp3`,
+              expiresAt: futureExpiry(),
+              durationMs: 1,
+            },
+          });
+        },
+      );
+
+      const expectedButtons = [
+        'Close review and return to Vocabulary',
+        'Play the full example',
+        'Previous example',
+        'Next example',
+        'Hold to re-record',
+        'Play your recording',
+        'Next',
+      ];
+      const expectedPlayCalls = [''];
+
+      for (const [index, item] of cases.entries()) {
+        if (index > 0) {
+          await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+        }
+        await screen.findByText(item.question.meaningZh);
+        order.length = 0;
+        await holdAndRelease();
+        await screen.findByText('Recorded · 1.5s');
+        fakeSession.session.type = 'auto';
+        await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+
+        const expectedUrl = `https://audio.test/word-${item.question.cardId}.mp3`;
+        expectedPlayCalls.push(expectedUrl);
+        expect(await screen.findByText(item.banner)).toBeVisible();
+        await waitFor(() => expect(speech.src).toBe(expectedUrl));
+        expect(fakeSession.session.type).toBe('playback');
+        expect(order).toEqual(['suspend', `playback:${item.question.cardId}`]);
+        expect(speech.playCalls).toEqual(expectedPlayCalls);
+        expect(playbackRequests(sent)[index].body).toEqual({
+          kind: 'card-word',
+          cardId: item.question.cardId,
+        });
+        expect(
+          screen
+            .getAllByRole('button')
+            .map((el) => el.getAttribute('aria-label') || el.textContent?.trim()),
+        ).toEqual(expectedButtons);
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.queryByText("Audio isn't available right now.")).toBeNull();
+        act(() => speech.dispatchEvent(new Event('ended')));
+        expect(warm).not.toHaveBeenCalled();
+      }
+    } finally {
+      fakeSession.restore();
+    }
+  });
+
+  it('does not request or play card-word on invalid, 409, 404, offline, 500, 503, or when leaving during submit', async () => {
+    installRecorder(() => ({ ok: true, clip: makeClip(1.5) }));
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+
+    const outcomes: Array<() => Response> = [
+      () => speakInvalidAnswer(),
+      () => json(500, errorBody('INTERNAL', true)),
+      () => json(503, errorBody('UNAVAILABLE', true)),
+      () => noResponse(),
+      () => json(409, errorBody('CONFLICT')),
+      () => json(404, errorBody('NOT_FOUND')),
+    ];
+    let step = 0;
+    const sent = await openSpeak(
+      nextRoute(
+        () => questionAnswer(speakQuestion({ cardId: 'card-1', meaningZh: '第一题' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-2', meaningZh: '第二题' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-3', meaningZh: '第三题' })),
+        () => noQuestionAnswer(null),
+      ),
+      speakSubmitRoute(() => outcomes[step++]()),
+      cardWordUrlRoute(),
+    );
+    await screen.findByText('第一题');
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.5s');
+
+    // invalid
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText("Couldn't hear a word. Try again.")).toBeVisible();
+
+    // 500
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText("Couldn't save your answer.")).toBeVisible();
+
+    // 503
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText("Couldn't save your answer.")).toBeVisible();
+
+    // NO_RESPONSE (offline)
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText('Not saved. Reconnect to check the result.')).toBeVisible();
+
+    // 409 CONFLICT on a fresh question
+    cleanup();
+    const sentConflict = await openQuestion(
+      speakSubmitRoute(() => outcomes[step++]()),
+      cardWordUrlRoute(),
+    );
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.5s');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText('This word changed on another device.')).toBeVisible();
+
+    // 404 NOT_FOUND on a fresh question
+    cleanup();
+    const sentDeleted = await openSpeak(
+      nextRoute(
+        () => questionAnswer(speakQuestion({ cardId: 'card-4' })),
+        () => noQuestionAnswer(null),
+      ),
+      speakSubmitRoute(() => outcomes[step++]()),
+      cardWordUrlRoute(),
+    );
+    await screen.findByText(MEANING);
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.5s');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText('No reviews due.')).toBeVisible();
+
+    // Leaving Speak while submit is in flight
+    cleanup();
+    const pendingSubmit = deferredResponse();
+    const sentLeft = standIn(
+      fetchMock,
+      nextRoute(() => questionAnswer(speakQuestion({ cardId: 'card-5' }))),
+      speakSubmitRoute(() => pendingSubmit.promise),
+      cardWordUrlRoute(),
+    );
+    renderWithCache(leaveableReviewPage('speak'));
+    await screen.findByText(MEANING);
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.5s');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(speakSubmits(sentLeft)).toHaveLength(1));
+    await leaveAndSettle(pendingSubmit.resolve, resultAnswer({ round: 3 }));
+
+    expect(playbackRequests(sent)).toHaveLength(0);
+    expect(playbackRequests(sentConflict)).toHaveLength(0);
+    expect(playbackRequests(sentDeleted)).toHaveLength(0);
+    expect(playbackRequests(sentLeft)).toHaveLength(0);
+    expect(speech.src).toBe('');
+  });
+
+  it('degrades silently and evicts cache when card-word playback fails (503, 500, 404, offline, audio error, or autoplay rejection)', async () => {
+    installRecorder(() => ({ ok: true, clip: makeClip(1.5) }));
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+
+    const playbackResponses: Array<() => Response> = [
+      () => json(503, errorBody('UNAVAILABLE', true)),
+      () => json(500, errorBody('INTERNAL', true)),
+      () => json(404, errorBody('NOT_FOUND')),
+      () => noResponse(),
+      () =>
+        json(200, {
+          data: {
+            url: 'https://audio.test/word-err.mp3',
+            expiresAt: futureExpiry(),
+            durationMs: 1,
+          },
+        }),
+      () =>
+        json(200, {
+          data: {
+            url: 'https://audio.test/word-blocked.mp3',
+            expiresAt: futureExpiry(),
+            durationMs: 1,
+          },
+        }),
+    ];
+    let playbackIndex = 0;
+
+    const sent = standIn(
+      fetchMock,
+      nextRoute(
+        () => questionAnswer(speakQuestion({ cardId: 'card-503', meaningZh: '题503' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-500', meaningZh: '题500' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-404', meaningZh: '题404' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-offline', meaningZh: '题断网' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-err', meaningZh: '题音频错' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-blocked', meaningZh: '题拦截' })),
+        () => noQuestionAnswer(null),
+      ),
+      speakSubmitRoute(() => resultAnswer({ round: 3 })),
+      (request) =>
+        request.path === '/api/media/playback' ? playbackResponses[playbackIndex++]() : undefined,
+    );
+    const { queryClient: client } = renderWithCache(reviewPage('speak'));
+
+    const networkFailures = [
+      { meaning: '题503', cardId: 'card-503' },
+      { meaning: '题500', cardId: 'card-500' },
+      { meaning: '题404', cardId: 'card-404' },
+      { meaning: '题断网', cardId: 'card-offline' },
+    ];
+    for (const [idx, item] of networkFailures.entries()) {
+      await screen.findByText(item.meaning);
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      await waitFor(() => expect(playbackRequests(sent)).toHaveLength(idx + 1));
+      await act(async () => {
+        await new Promise((done) => setTimeout(done, 10));
+      });
+      expect(screen.queryByText("Audio isn't available right now.")).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(
+        client.getQueryData(speechQueryKey({ kind: 'card-word', cardId: item.cardId })),
+      ).toBeUndefined();
+      await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    }
+
+    // Audio element error event -> silent degradation + cache eviction.
+    await screen.findByText('题音频错');
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.5s');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/word-err.mp3'));
+    expect(
+      client.getQueryData(speechQueryKey({ kind: 'card-word', cardId: 'card-err' })),
+    ).toBeDefined();
+    act(() => speech.dispatchEvent(new Event('error')));
+    expect(
+      client.getQueryData(speechQueryKey({ kind: 'card-word', cardId: 'card-err' })),
+    ).toBeUndefined();
+    expect(screen.queryByText("Audio isn't available right now.")).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    // Autoplay rejection from audio.play() -> silent degradation + cache eviction + Next still advances.
+    await screen.findByText('题拦截');
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.5s');
+    speech.nextPlayError = new DOMException('NotAllowedError', 'NotAllowedError');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/word-blocked.mp3'));
+    await waitFor(() =>
+      expect(
+        client.getQueryData(speechQueryKey({ kind: 'card-word', cardId: 'card-blocked' })),
+      ).toBeUndefined(),
+    );
+    expect(screen.queryByText("Audio isn't available right now.")).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('No reviews due.')).toBeVisible();
+  });
+
+  it('keeps previous card-word playing or in-flight across Next (click and Enter) and into No reviews due. without warming mic on ended', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const warm = vi.fn(() => Promise.resolve());
+    recorderGlobal.__vextoSpeakRecorder = {
+      warm,
+      suspend: vi.fn(),
+      release: vi.fn(),
+      start: () =>
+        Promise.resolve({
+          stop: () => Promise.resolve({ ok: true, clip: makeClip(1.5) }),
+          cancel() {},
+        }),
+    };
+
+    const secondWord = deferredResponse();
+    const thirdWord = deferredResponse();
+    await openSpeak(
+      nextRoute(
+        () => questionAnswer(speakQuestion({ cardId: 'card-1', meaningZh: '第一题' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-2', meaningZh: '第二题' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-3', meaningZh: '第三题' })),
+        () => noQuestionAnswer(null),
+      ),
+      speakSubmitRoute(() => resultAnswer({ round: 3 })),
+      (request) => {
+        if (request.path !== '/api/media/playback') {
+          return undefined;
+        }
+        const body = request.body as { cardId: string };
+        if (body.cardId === 'card-1') {
+          return json(200, {
+            data: {
+              url: 'https://audio.test/word-1.mp3',
+              expiresAt: futureExpiry(),
+              durationMs: 1,
+            },
+          });
+        }
+        return body.cardId === 'card-2' ? secondWord.promise : thirdWord.promise;
+      },
+    );
+
+    // 1. Playing audio survives clicking Next into Q2, and natural ended on Q2 does not warm mic.
+    await screen.findByText('第一题');
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.5s');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/word-1.mp3'));
+    const pausesAfterStart = speech.pauseCount;
+
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('第二题');
+    expect(speech.pauseCount).toBe(pausesAfterStart);
+    expect(speech.src).toBe('https://audio.test/word-1.mp3');
+
+    act(() => speech.dispatchEvent(new Event('ended')));
+    expect(warm).not.toHaveBeenCalled();
+
+    // 2. In-flight playback request survives pressing Enter into Q3 and plays once resolved.
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.5s');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    await waitFor(() => expect(lastPlaybackSignal()).toBeDefined());
+    const signal2 = lastPlaybackSignal();
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    await userEvent.keyboard('{Enter}');
+    await screen.findByText('第三题');
+    expect(signal2?.aborted).toBe(false);
+
+    await act(async () => {
+      secondWord.resolve(
+        json(200, {
+          data: { url: 'https://audio.test/word-2.mp3', expiresAt: futureExpiry(), durationMs: 1 },
+        }),
+      );
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/word-2.mp3'));
+
+    // 3. In-flight playback request survives clicking Next into No reviews due. and plays once resolved.
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.5s');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    await waitFor(() => expect(lastPlaybackSignal()).not.toBe(signal2));
+    const signal3 = lastPlaybackSignal();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('No reviews due.')).toBeVisible();
+    expect(signal3?.aborted).toBe(false);
+
+    await act(async () => {
+      thirdWord.resolve(
+        json(200, {
+          data: { url: 'https://audio.test/word-3.mp3', expiresAt: futureExpiry(), durationMs: 1 },
+        }),
+      );
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(speech.src).toBe('https://audio.test/word-3.mp3'));
+  });
+
+  it('interrupts previous playing or in-flight card-word when clicking Play example, Hold to speak, or Play recording', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    installRecorder(() => ({ ok: true, clip: makeClip(1.5) }));
+    try {
+      const deferred = new Map<string, ReturnType<typeof deferredResponse>>([
+        ['card-2', deferredResponse()],
+        ['card-4', deferredResponse()],
+        ['card-rec-inflight', deferredResponse()],
+      ]);
+      standIn(
+        fetchMock,
+        nextRoute(
+          () => questionAnswer(speakQuestion({ cardId: 'card-1', meaningZh: '题1' })),
+          () => questionAnswer(speakQuestion({ cardId: 'card-2', meaningZh: '题2' })),
+          () => questionAnswer(speakQuestion({ cardId: 'card-3', meaningZh: '题3' })),
+          () => questionAnswer(speakQuestion({ cardId: 'card-4', meaningZh: '题4' })),
+          () => questionAnswer(speakQuestion({ cardId: 'card-5', meaningZh: '题5' })),
+        ),
+        speakSubmitRoute(() => resultAnswer({ round: 3 })),
+        (request) => {
+          if (request.path !== '/api/media/playback') {
+            return undefined;
+          }
+          const body = request.body as { kind: string; cardId: string; exampleId?: string };
+          if (body.kind === 'card-word') {
+            const pending = deferred.get(body.cardId);
+            if (pending) {
+              return pending.promise;
+            }
+            return json(200, {
+              data: {
+                url: `https://audio.test/word-${body.cardId}.mp3`,
+                expiresAt: futureExpiry(),
+                durationMs: 1,
+              },
+            });
+          }
+          return json(200, {
+            data: {
+              url: `https://audio.test/ex-${body.cardId}-${body.exampleId ?? '1'}.mp3`,
+              expiresAt: futureExpiry(),
+              durationMs: 1,
+            },
+          });
+        },
+      );
+      const { queryClient: client } = renderWithCache(reviewPage('speak'));
+
+      // 1a. Play example interrupts playing card-word from Q1.
+      await screen.findByText('题1');
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+      await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+      await screen.findByText('题2');
+      const pausesBeforeEx = speech.pauseCount;
+      await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+      expect(speech.pauseCount).toBeGreaterThan(pausesBeforeEx);
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-card-2-example-1.mp3'));
+
+      // 1b. Play example aborts in-flight card-word from Q2.
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      const signal2 = lastPlaybackSignal();
+      await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+      await screen.findByText('题3');
+      expect(signal2?.aborted).toBe(false);
+      await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+      expect(signal2?.aborted).toBe(true);
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-card-3-example-1.mp3'));
+      await act(async () => {
+        deferred.get('card-2')?.resolve(
+          json(200, {
+            data: { url: 'https://audio.test/word-card-2.mp3', expiresAt: futureExpiry() },
+          }),
+        );
+        await Promise.resolve();
+      });
+      expect(speech.src).toBe('https://audio.test/ex-card-3-example-1.mp3');
+
+      // 2a. Hold to speak interrupts playing card-word from Q3.
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-3.mp3'));
+      await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+      await screen.findByText('题4');
+      const pausesBeforeHold = speech.pauseCount;
+      const btn4 = holdButton();
+      fireEvent.pointerDown(btn4, { button: 0, pointerId: 1 });
+      expect(speech.pauseCount).toBeGreaterThan(pausesBeforeHold);
+      await screen.findByText('Recording… 0:00');
+      fireEvent.pointerUp(btn4, { button: 0, pointerId: 1 });
+      await screen.findByText('Recorded · 1.5s');
+
+      // 2b. Hold to speak aborts in-flight card-word from Q4.
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      const signal4 = lastPlaybackSignal();
+      await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+      await screen.findByText('题5');
+      expect(signal4?.aborted).toBe(false);
+      const btn5 = holdButton();
+      fireEvent.pointerDown(btn5, { button: 0, pointerId: 1 });
+      expect(signal4?.aborted).toBe(true);
+      await screen.findByText('Recording… 0:00');
+      fireEvent.pointerUp(btn5, { button: 0, pointerId: 1 });
+      await screen.findByText('Recorded · 1.5s');
+      await act(async () => {
+        deferred.get('card-4')?.resolve(
+          json(200, {
+            data: { url: 'https://audio.test/word-card-4.mp3', expiresAt: futureExpiry() },
+          }),
+        );
+        await Promise.resolve();
+      });
+      expect(speech.src).not.toBe('https://audio.test/word-card-4.mp3');
+
+      // 3a. Play recording interrupts a playing card-word via shared audio focus.
+      act(() => {
+        playSpeechSilently(client, { kind: 'card-word', cardId: 'card-rec-playing' });
+      });
+      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-rec-playing.mp3'));
+      const pausesBeforeRecPlay = speech.pauseCount;
+      await userEvent.click(screen.getByRole('button', { name: 'Play your recording' }));
+      expect(speech.pauseCount).toBeGreaterThan(pausesBeforeRecPlay);
+      expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeVisible();
+      await userEvent.click(screen.getByRole('button', { name: 'Stop recording' }));
+      expect(await screen.findByRole('button', { name: 'Play your recording' })).toBeVisible();
+
+      // 3b. Play recording aborts an in-flight card-word request immediately.
+      act(() => {
+        playSpeechSilently(client, { kind: 'card-word', cardId: 'card-rec-inflight' });
+      });
+      await waitFor(() => expect(lastPlaybackSignal()).not.toBe(signal4));
+      const recInflightSignal = lastPlaybackSignal();
+      expect(recInflightSignal?.aborted).toBe(false);
+      await userEvent.click(screen.getByRole('button', { name: 'Play your recording' }));
+      expect(recInflightSignal?.aborted).toBe(true);
+      expect(await screen.findByRole('button', { name: 'Stop recording' })).toBeVisible();
+      await act(async () => {
+        deferred.get('card-rec-inflight')?.resolve(
+          json(200, {
+            data: {
+              url: 'https://audio.test/word-card-rec-inflight.mp3',
+              expiresAt: futureExpiry(),
+            },
+          }),
+        );
+        await Promise.resolve();
+      });
+      expect(speech.src).not.toBe('https://audio.test/word-card-rec-inflight.mp3');
+    } finally {
+      playSpy.mockRestore();
+      pauseSpy.mockRestore();
+    }
+  });
+
+  it('stops playing and aborts in-flight card-word on Close, unmount, pagehide, and sign-out (both on question and on No reviews due.), clearing cache on sign-out', async () => {
+    installRecorder(() => ({ ok: true, clip: makeClip(1.5) }));
+
+    const runStopScenario = async (
+      mode: 'question' | 'empty',
+      phase: 'playing' | 'inflight',
+      trigger: 'close' | 'unmount' | 'pagehide' | 'signout',
+    ) => {
+      const speech = new FakeSpeech();
+      setSpeechElementFactory(() => speech);
+      const pendingPlayback = deferredResponse();
+
+      standIn(
+        fetchMock,
+        nextRoute(
+          () => questionAnswer(speakQuestion({ cardId: 'card-1', meaningZh: '题一' })),
+          () => noQuestionAnswer(null),
+        ),
+        speakSubmitRoute(() => resultAnswer({ round: 3 })),
+        (request) => {
+          if (request.path !== '/api/media/playback') {
+            return undefined;
+          }
+          return phase === 'playing'
+            ? json(200, {
+                data: {
+                  url: 'https://audio.test/word-card-1.mp3',
+                  expiresAt: futureExpiry(),
+                  durationMs: 1,
+                },
+              })
+            : pendingPlayback.promise;
+        },
+      );
+
+      const { queryClient: client } = renderWithCache(leaveableReviewPage('speak'));
+
+      await screen.findByText('题一');
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+
+      if (phase === 'playing') {
+        await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+      } else {
+        await waitFor(() => expect(lastPlaybackSignal()).toBeDefined());
+      }
+      const signal = lastPlaybackSignal();
+
+      if (mode === 'empty') {
+        await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+        expect(await screen.findByText('No reviews due.')).toBeVisible();
+      }
+
+      if (phase === 'playing') {
+        expect(
+          client.getQueryData(speechQueryKey({ kind: 'card-word', cardId: 'card-1' })),
+        ).toBeDefined();
+      } else {
+        expect(signal?.aborted).toBe(false);
+      }
+      const pausesBefore = speech.pauseCount;
+
+      if (trigger === 'close') {
+        await userEvent.click(
+          screen.getByRole('button', { name: 'Close review and return to Vocabulary' }),
+        );
+      } else if (trigger === 'unmount') {
+        fireEvent.click(screen.getByRole('button', { name: 'Leave review' }));
+        await screen.findByText('Other page');
+      } else if (trigger === 'pagehide') {
+        act(() => {
+          window.dispatchEvent(new Event('pagehide'));
+        });
+      } else {
+        act(() => {
+          runSignOutCleanups();
+        });
+      }
+
+      expect(speech.pauseCount).toBeGreaterThan(pausesBefore);
+      if (phase === 'inflight') {
+        expect(signal?.aborted).toBe(true);
+        await act(async () => {
+          pendingPlayback.resolve(
+            json(200, {
+              data: {
+                url: 'https://audio.test/word-card-1.mp3',
+                expiresAt: futureExpiry(),
+                durationMs: 1,
+              },
+            }),
+          );
+          await Promise.resolve();
+        });
+        expect(speech.src).toBe('');
+      }
+      if (trigger === 'signout') {
+        expect(
+          client.getQueryData(speechQueryKey({ kind: 'card-word', cardId: 'card-1' })),
+        ).toBeUndefined();
+      }
+
+      cleanup();
+    };
+
+    for (const mode of ['question', 'empty'] as const) {
+      for (const phase of ['playing', 'inflight'] as const) {
+        for (const trigger of ['close', 'unmount', 'pagehide', 'signout'] as const) {
+          await runStopScenario(mode, phase, trigger);
+        }
+      }
+    }
+  });
+
+  it('cancels post-judgment card-word auto-play when sign-out runs while POST /api/review/speak is in flight', async () => {
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL');
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    try {
+      const clip = makeClip(1.5);
+      installRecorder(() => ({ ok: true, clip }));
+      const pendingSubmit = deferredResponse();
+      const sent = standIn(
+        fetchMock,
+        nextRoute(() => questionAnswer(speakQuestion({ cardId: 'card-1' }))),
+        speakSubmitRoute(() => pendingSubmit.promise),
+        cardWordUrlRoute(),
+      );
+      const { queryClient: client } = renderWithCache(reviewPage('speak'));
+      await screen.findByText(MEANING);
+
+      await holdAndRelease();
+      await screen.findByText('Recorded · 1.5s');
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      await waitFor(() => expect(speakSubmits(sent)).toHaveLength(1));
+
+      // Sign-out cleanups run before Clerk signOut resolves and before ReviewScreen unmounts.
+      act(() => {
+        runSignOutCleanups();
+      });
+      expect(revokeSpy).toHaveBeenCalledWith(clip.objectUrl);
+
+      await act(async () => {
+        pendingSubmit.resolve(resultAnswer({ round: 3 }));
+        await new Promise((done) => setTimeout(done, 20));
+      });
+
+      expect(playbackRequests(sent)).toHaveLength(0);
+      expect(speech.src).toBe('');
+      expect(speech.playCalls).toEqual(['']);
+      expect(
+        client.getQueryData(speechQueryKey({ kind: 'card-word', cardId: 'card-1' })),
+      ).toBeUndefined();
+      expect(client.getQueriesData({ queryKey: ['playback', 'speech'] })).toEqual([]);
+      expect(screen.queryByText('Correct · Next review in 4 days')).toBeNull();
+    } finally {
+      revokeSpy.mockRestore();
+    }
+  });
+
+  it('cancels post-judgment card-word auto-play when Close is clicked while POST /api/review/speak is in flight', async () => {
+    const speech = new FakeSpeech();
+    setSpeechElementFactory(() => speech);
+    installRecorder(() => ({ ok: true, clip: makeClip(1.5) }));
+    const pendingSubmit = deferredResponse();
+    const sent = standIn(
+      fetchMock,
+      nextRoute(() => questionAnswer(speakQuestion({ cardId: 'card-1' }))),
+      speakSubmitRoute(() => pendingSubmit.promise),
+      cardWordUrlRoute(),
+    );
+    renderWithCache(reviewPage('speak'));
+    await screen.findByText(MEANING);
+
+    await holdAndRelease();
+    await screen.findByText('Recorded · 1.5s');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(speakSubmits(sent)).toHaveLength(1));
+
+    // Close triggers async navigation while ReviewScreen is still mounted.
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Close review and return to Vocabulary' }),
+    );
+    expect(router.replace).toHaveBeenCalledWith('/vocabulary');
+
+    await act(async () => {
+      pendingSubmit.resolve(resultAnswer({ round: 3 }));
+      await new Promise((done) => setTimeout(done, 20));
+    });
+
+    expect(playbackRequests(sent)).toHaveLength(0);
+    expect(speech.src).toBe('');
+    expect(speech.playCalls).toEqual(['']);
+    expect(screen.queryByText('Correct · Next review in 4 days')).toBeNull();
   });
 });

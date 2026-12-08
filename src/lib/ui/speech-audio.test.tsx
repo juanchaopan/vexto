@@ -13,10 +13,13 @@ import { createAccessHandledClient } from '../api/access-handling.ts';
 import { pauseAllAudio, takeAudioFocus } from './audio-focus.ts';
 import { runSignOutCleanups } from './sign-out-cleanup.ts';
 import {
+  playSpeechSilently,
   setSpeechElementFactory,
   SPEECH_URL_CACHE_MS,
   SPEECH_URL_EXPIRY_MARGIN_MS,
   speechQueryKey,
+  stopSpeech,
+  unlockSpeechAudio,
   useSpeech,
   type Speech,
   type SpeechElement,
@@ -27,6 +30,8 @@ import { SpeechFailureRow } from './speech-controls.tsx';
 import { installFakeAudioSession } from './testing.ts';
 
 const WORD_LOCATOR: SpeechLocator = { kind: 'lookup-word', lookupId: 'lookup-1' };
+const CARD_WORD_LOCATOR: SpeechLocator = { kind: 'card-word', cardId: 'card-1' };
+const CARD_WORD_2_LOCATOR: SpeechLocator = { kind: 'card-word', cardId: 'card-2' };
 const EXAMPLE_1_LOCATOR: SpeechLocator = {
   kind: 'lookup-example',
   lookupId: 'lookup-1',
@@ -48,13 +53,21 @@ function json(status: number, body: unknown) {
 class FakeSpeech extends EventTarget implements SpeechElement {
   src = '';
   plays: string[] = [];
+  unlockPlays = 0;
   pauses = 0;
   playing = false;
+  rejectUnlockPlay: Error | null = null;
   rejectNextPlay: Error | null = null;
   nextPlayPromise: Promise<void> | null = null;
 
   play(): Promise<void> {
     if (!this.src) {
+      this.unlockPlays += 1;
+      if (this.rejectUnlockPlay) {
+        const error = this.rejectUnlockPlay;
+        this.rejectUnlockPlay = null;
+        return Promise.reject(error);
+      }
       return Promise.resolve();
     }
     this.plays.push(this.src);
@@ -439,7 +452,7 @@ describe('speech presigned URL cache', () => {
     expect(sentLocators).toHaveLength(2);
   });
 
-  it('refetches after queryClient.clear and cleans up sign-out registration on unmount', async () => {
+  it('refetches after queryClient.clear and clears tracked cache once on sign-out after unmount', async () => {
     mockWordPlayback();
     const rendered = renderHarness();
 
@@ -461,6 +474,13 @@ describe('speech presigned URL cache', () => {
 
     rendered.unmount();
     const removeSpy = vi.spyOn(queryClient, 'removeQueries');
+    act(() => {
+      runSignOutCleanups();
+    });
+    expect(queryClient.getQueryData(speechQueryKey(WORD_LOCATOR))).toBeUndefined();
+    expect(removeSpy).toHaveBeenCalledTimes(1);
+
+    removeSpy.mockClear();
     act(() => {
       runSignOutCleanups();
     });
@@ -1010,5 +1030,424 @@ describe('speech audioSession and onEnded lifecycle', () => {
     } finally {
       fakeSession.restore();
     }
+  });
+});
+
+describe('unlockSpeechAudio', () => {
+  it('sets audioSession.type to playback and unlocks the singleton element once', async () => {
+    const fakeSession = installFakeAudioSession('auto');
+    const unhandled = vi.fn();
+    window.addEventListener('unhandledrejection', unhandled);
+    try {
+      let created = 0;
+      setSpeechElementFactory(() => {
+        created += 1;
+        return speech;
+      });
+      speech.rejectUnlockPlay = new DOMException('Empty media source', 'NotSupportedError');
+
+      unlockSpeechAudio();
+      await Promise.resolve();
+
+      expect(created).toBe(1);
+      expect(fakeSession.session.type).toBe('playback');
+      expect(speech.unlockPlays).toBe(1);
+      expect(speech.pauses).toBe(1);
+      expect(speech.plays).toEqual([]);
+      expect(unhandled).not.toHaveBeenCalled();
+
+      // Subsequent calls still restore audioSession.type without re-creating or re-unlocking.
+      fakeSession.session.type = 'auto';
+      unlockSpeechAudio();
+
+      expect(created).toBe(1);
+      expect(fakeSession.session.type).toBe('playback');
+      expect(speech.unlockPlays).toBe(1);
+      expect(speech.pauses).toBe(1);
+    } finally {
+      window.removeEventListener('unhandledrejection', unhandled);
+      fakeSession.restore();
+    }
+  });
+
+  it('does not pause active playback when called again after the first unlock', async () => {
+    mockWordPlayback();
+    unlockSpeechAudio();
+    const pausesAfterUnlock = speech.pauses;
+
+    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
+    const pausesWhilePlaying = speech.pauses;
+    expect(speech.playing).toBe(true);
+
+    unlockSpeechAudio();
+
+    expect(speech.playing).toBe(true);
+    expect(speech.unlockPlays).toBe(1);
+    expect(speech.pauses).toBe(pausesWhilePlaying);
+    expect(pausesAfterUnlock).toBe(1);
+  });
+});
+
+describe('playSpeechSilently', () => {
+  it('fetches card-word audio, plays once, takes and releases audio focus, and reuses the 5-minute cache', async () => {
+    const fakeSession = installFakeAudioSession('auto');
+    try {
+      mockWordPlayback();
+      const otherHolder = { pause: vi.fn() };
+      takeAudioFocus(otherHolder);
+
+      playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+
+      await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
+      expect(sentLocators).toEqual([CARD_WORD_LOCATOR]);
+      expect(otherHolder.pause).toHaveBeenCalledOnce();
+      expect(fakeSession.session.type).toBe('playback');
+      expect(speech.playing).toBe(true);
+
+      speech.dispatchEvent(new Event('ended'));
+      const pausesBeforePauseAll = speech.pauses;
+      pauseAllAudio();
+      expect(speech.pauses).toBe(pausesBeforePauseAll);
+
+      nowMs += SPEECH_URL_CACHE_MS - 1_000;
+      playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+
+      await waitFor(() =>
+        expect(speech.plays).toEqual([
+          'https://audio.test/word-1.mp3',
+          'https://audio.test/word-1.mp3',
+        ]),
+      );
+      expect(sentLocators).toEqual([CARD_WORD_LOCATOR]);
+    } finally {
+      fakeSession.restore();
+    }
+  });
+
+  it('does not update useSpeech pending/failure state or fire useSpeech onEnded', async () => {
+    mockWordPlayback();
+    const onEnded = vi.fn();
+    renderHarness(queryClient, { onEnded });
+
+    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
+    expect(screen.getByTestId('pending')).toHaveTextContent('none');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    act(() => {
+      speech.dispatchEvent(new Event('ended'));
+    });
+
+    expect(onEnded).not.toHaveBeenCalled();
+    expect(screen.getByTestId('pending')).toHaveTextContent('none');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('cancels in-flight fetch and pauses playback when stopSpeech() is called', async () => {
+    const signals = mockPendingThenWordPlayback('https://audio.test/card-after-stop.mp3');
+
+    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    await waitFor(() => expect(sentLocators).toHaveLength(1));
+
+    stopSpeech();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(queryClient.getQueryState(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
+
+    // Verify audio focus was released when stopped during fetch.
+    const pausesAfterStop = speech.pauses;
+    pauseAllAudio();
+    expect(speech.pauses).toBe(pausesAfterStop);
+
+    // Replay fetches cleanly and plays; calling stopSpeech() while playing pauses and keeps cache.
+    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/card-after-stop.mp3']));
+    expect(speech.playing).toBe(true);
+
+    stopSpeech();
+    expect(speech.playing).toBe(false);
+    expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeDefined();
+  });
+
+  it('is cancelled by another playSpeechSilently(), by useSpeech().play(), and by another AudioHolder', async () => {
+    const signals: Array<AbortSignal | null | undefined> = [];
+    mockPlayback((locator, _n, signal) => {
+      signals.push(signal);
+      if (locator.kind === 'card-word' && locator.cardId === 'card-1' && signals.length === 1) {
+        return abortablePendingResponse(signal);
+      }
+      const id =
+        locator.kind === 'card-word'
+          ? locator.cardId
+          : locator.kind === 'lookup-word'
+            ? locator.lookupId
+            : locator.kind;
+      return json(200, {
+        data: {
+          url: `https://audio.test/${id}-${signals.length}.mp3`,
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+      });
+    });
+
+    // Cancelled while in-flight by another playSpeechSilently().
+    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    await waitFor(() => expect(signals).toHaveLength(1));
+
+    playSpeechSilently(queryClient, CARD_WORD_2_LOCATOR);
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/card-2-2.mp3']));
+    expect(signals[0]?.aborted).toBe(true);
+    expect(speech.playing).toBe(true);
+
+    // Cancelled while playing by useSpeech().play().
+    renderHarness();
+    await userEvent.click(screen.getByRole('button', { name: 'Play word' }));
+    await waitFor(() =>
+      expect(speech.plays).toEqual([
+        'https://audio.test/card-2-2.mp3',
+        'https://audio.test/lookup-1-3.mp3',
+      ]),
+    );
+
+    // Cancelled while in-flight by useSpeech().play().
+    const silentSignals: Array<AbortSignal | null | undefined> = [];
+    mockPlayback((locator, _n, signal) => {
+      if (locator.kind === 'card-word') {
+        silentSignals.push(signal);
+        return abortablePendingResponse(signal);
+      }
+      return json(200, {
+        data: {
+          url: 'https://audio.test/example-1-interrupt.mp3',
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+      });
+    });
+    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    await waitFor(() => expect(silentSignals).toHaveLength(1));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play example 1' }));
+    await waitFor(() =>
+      expect(speech.plays.at(-1)).toBe('https://audio.test/example-1-interrupt.mp3'),
+    );
+    expect(silentSignals[0]?.aborted).toBe(true);
+
+    // Cancelled while playing by another AudioHolder taking focus.
+    playSpeechSilently(queryClient, CARD_WORD_2_LOCATOR);
+    await waitFor(() => expect(speech.plays).toHaveLength(4));
+    expect(speech.playing).toBe(true);
+
+    const otherHolder = { pause: vi.fn() };
+    takeAudioFocus(otherHolder);
+    expect(speech.playing).toBe(false);
+    expect(otherHolder.pause).not.toHaveBeenCalled();
+
+    // Cancelled while in-flight by another AudioHolder taking focus.
+    const inFlightSignals = mockPendingThenWordPlayback('https://audio.test/unused.mp3');
+    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    await waitFor(() => expect(inFlightSignals).toHaveLength(1));
+
+    takeAudioFocus({ pause: vi.fn() });
+    expect(inFlightSignals[0]?.aborted).toBe(true);
+  });
+
+  it.each([
+    { label: '503 UNAVAILABLE', respond: () => errorResponse(503, 'UNAVAILABLE', true) },
+    { label: '404 NOT_FOUND', respond: () => errorResponse(404, 'NOT_FOUND', false) },
+    { label: '500 INTERNAL', respond: () => errorResponse(500, 'INTERNAL', true) },
+    { label: 'network failure', respond: () => Promise.reject(new TypeError('Failed to fetch')) },
+  ])(
+    'degrades silently on $label without unhandled rejection, evicts cache, and releases focus',
+    async ({ respond }) => {
+      const unhandled = vi.fn();
+      window.addEventListener('unhandledrejection', unhandled);
+      try {
+        mockPlayback(() => respond());
+        renderHarness();
+
+        const otherHolder = { pause: vi.fn() };
+        takeAudioFocus(otherHolder);
+
+        playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+
+        await waitFor(() => expect(sentLocators).toHaveLength(1));
+        await waitFor(() =>
+          expect(queryClient.getQueryState(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined(),
+        );
+
+        // Allow microtasks to flush to confirm no unhandled rejection escapes.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(unhandled).not.toHaveBeenCalled();
+        expect(otherHolder.pause).toHaveBeenCalledOnce();
+        expect(screen.getByTestId('pending')).toHaveTextContent('none');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+        const pausesAfterError = speech.pauses;
+        pauseAllAudio();
+        expect(speech.pauses).toBe(pausesAfterError);
+      } finally {
+        window.removeEventListener('unhandledrejection', unhandled);
+      }
+    },
+  );
+
+  it('degrades silently on audio.play() rejection and audio error event, evicting cache and releasing focus', async () => {
+    const unhandled = vi.fn();
+    window.addEventListener('unhandledrejection', unhandled);
+    try {
+      mockWordPlayback();
+      renderHarness();
+
+      // play() rejection on initial play.
+      speech.rejectNextPlay = new DOMException('Playback blocked', 'NotAllowedError');
+      playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+
+      await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
+      await waitFor(() =>
+        expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined(),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+      const pausesAfterReject = speech.pauses;
+      pauseAllAudio();
+      expect(speech.pauses).toBe(pausesAfterReject);
+
+      // Audio element error event during playback.
+      playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+      await waitFor(() =>
+        expect(speech.plays).toEqual([
+          'https://audio.test/word-1.mp3',
+          'https://audio.test/word-2.mp3',
+        ]),
+      );
+      expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeDefined();
+
+      act(() => {
+        speech.dispatchEvent(new Event('error'));
+      });
+
+      expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+      const pausesAfterElementError = speech.pauses;
+      pauseAllAudio();
+      expect(speech.pauses).toBe(pausesAfterElementError);
+    } finally {
+      window.removeEventListener('unhandledrejection', unhandled);
+    }
+  });
+
+  it('keeps the query entry on 401 UNAUTHENTICATED so createAccessHandledClient handles session renewal and sign-in', async () => {
+    const unhandled = vi.fn();
+    window.addEventListener('unhandledrejection', unhandled);
+    try {
+      const { client, renewSession, openSignIn, accessChanged } = createAccessClient(true);
+      mockPlayback((_locator, n) =>
+        n === 1
+          ? errorResponse(401, 'UNAUTHENTICATED')
+          : json(200, {
+              data: {
+                url: 'https://audio.test/card-renewed.mp3',
+                expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+              },
+            }),
+      );
+
+      playSpeechSilently(client, CARD_WORD_LOCATOR);
+
+      await waitFor(() => expect(sentLocators).toHaveLength(2));
+      await waitFor(() =>
+        expect(client.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeDefined(),
+      );
+      expect(renewSession).toHaveBeenCalledTimes(1);
+      expect(openSignIn).not.toHaveBeenCalled();
+      expect(accessChanged).not.toHaveBeenCalled();
+      expect(unhandled).not.toHaveBeenCalled();
+
+      // When renewal fails, query stays in cache and openSignIn is triggered.
+      const failing = createAccessClient(false);
+      mockPlayback(() => errorResponse(401, 'UNAUTHENTICATED'));
+
+      playSpeechSilently(failing.client, CARD_WORD_2_LOCATOR);
+
+      await waitFor(() => expect(failing.openSignIn).toHaveBeenCalledTimes(1));
+      expect(
+        failing.client
+          .getQueryCache()
+          .find({ queryKey: speechQueryKey(CARD_WORD_2_LOCATOR), exact: true }),
+      ).toBeDefined();
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('unhandledrejection', unhandled);
+    }
+  });
+
+  it.each(['NOT_A_MEMBER', 'TERMS_REQUIRED'] as const)(
+    'keeps the query entry on 403 %s so createAccessHandledClient delegates to accessChanged',
+    async (code) => {
+      const unhandled = vi.fn();
+      window.addEventListener('unhandledrejection', unhandled);
+      try {
+        const { client, renewSession, openSignIn, accessChanged } = createAccessClient(true);
+        mockPlayback(() => errorResponse(403, code));
+
+        playSpeechSilently(client, CARD_WORD_LOCATOR);
+
+        await waitFor(() => expect(accessChanged).toHaveBeenCalledTimes(1));
+        const cachedQuery = client
+          .getQueryCache()
+          .find({ queryKey: speechQueryKey(CARD_WORD_LOCATOR), exact: true });
+        expect(cachedQuery).toBeDefined();
+        expect(accessChanged).toHaveBeenCalledWith(cachedQuery);
+        expect(renewSession).not.toHaveBeenCalled();
+        expect(openSignIn).not.toHaveBeenCalled();
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener('unhandledrejection', unhandled);
+      }
+    },
+  );
+
+  it('stops active and in-flight silent playback and clears cached URLs on runSignOutCleanups even with no useSpeech mounted', async () => {
+    // Active silent playback with no React component mounted.
+    mockWordPlayback();
+    queryClient.setQueryData(['other-query'], 'kept');
+    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/word-1.mp3']));
+    expect(speech.playing).toBe(true);
+    expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeDefined();
+    const pausesBefore = speech.pauses;
+
+    runSignOutCleanups();
+
+    expect(speech.playing).toBe(false);
+    expect(speech.pauses).toBeGreaterThan(pausesBefore);
+    expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
+    expect(queryClient.getQueryData(['other-query'])).toBe('kept');
+
+    // A subsequent play after sign-out refetches instead of reusing the cleared cache entry.
+    playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    await waitFor(() =>
+      expect(speech.plays).toEqual([
+        'https://audio.test/word-1.mp3',
+        'https://audio.test/word-2.mp3',
+      ]),
+    );
+    expect(sentLocators).toEqual([CARD_WORD_LOCATOR, CARD_WORD_LOCATOR]);
+
+    // In-flight silent playback with no React component mounted.
+    const signals = mockPendingThenWordPlayback('https://audio.test/unused.mp3');
+    playSpeechSilently(queryClient, CARD_WORD_2_LOCATOR);
+    await waitFor(() => expect(signals).toHaveLength(1));
+
+    runSignOutCleanups();
+
+    expect(signals[0]?.aborted).toBe(true);
+    expect(queryClient.getQueryState(speechQueryKey(CARD_WORD_2_LOCATOR))).toBeUndefined();
+    expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
   });
 });

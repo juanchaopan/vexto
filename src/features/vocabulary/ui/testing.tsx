@@ -148,10 +148,13 @@ export function renderWithCache(screen: ReactNode, access?: AccessHandling) {
   const queryClient = access
     ? createAccessHandledClient(access, defaultOptions)
     : new QueryClient({ defaultOptions });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      {screen}
-      <ToastViewport />
-    </QueryClientProvider>,
-  );
+  return {
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        {screen}
+        <ToastViewport />
+      </QueryClientProvider>,
+    ),
+    queryClient,
+  };
 }

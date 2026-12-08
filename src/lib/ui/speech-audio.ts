@@ -7,9 +7,12 @@
 // While a request runs, the tapped button spins; when a non-access failure occurs, the failure
 // shows with Retry when another try can help. The request goes through the query client, so access
 // errors keep their query entry for the client's renewal/redirect handling and show no local
-// failure row. One audio element plays every word and example; it takes the audio focus before it
-// plays, which pauses the article, and gives the focus up when it ends, so the article stays
-// paused (.docs/design/rules.md, 文章列表、搜索和播放).
+// failure row. Automatic playback (such as post-judgment word audio in Speak review) reuses the
+// same singleton element, audio focus, cancellation, and URL cache through `unlockSpeechAudio` and
+// `playSpeechSilently` without updating button state or reporting errors. One audio element plays
+// every word and example; it takes the audio focus before it plays, which pauses the article, and
+// gives the focus up when it ends, so the article stays paused (.docs/design/rules.md,
+// 文章列表、搜索和播放).
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
@@ -88,6 +91,32 @@ let unlocked = false;
 let playToken = 0;
 let cancelInFlight: (() => void) | null = null;
 let activePlayback: ActivePlayback | null = null;
+const cachedClients = new Set<WeakRef<QueryClient>>();
+const trackedClients = new WeakSet<QueryClient>();
+
+function trackSpeechClient(queryClient: QueryClient): void {
+  if (trackedClients.has(queryClient)) {
+    return;
+  }
+  for (const ref of cachedClients) {
+    if (ref.deref() === undefined) {
+      cachedClients.delete(ref);
+    }
+  }
+  trackedClients.add(queryClient);
+  cachedClients.add(new WeakRef(queryClient));
+}
+
+function clearTrackedSpeechCaches(): void {
+  for (const ref of cachedClients) {
+    const client = ref.deref();
+    if (client) {
+      clearSpeechCache(client);
+      trackedClients.delete(client);
+    }
+    cachedClients.delete(ref);
+  }
+}
 
 function evictSpeechUrl(queryClient: QueryClient, locator: SpeechLocator): void {
   queryClient.removeQueries({ queryKey: speechQueryKey(locator), exact: true });
@@ -145,10 +174,11 @@ function speechElement(): SpeechElement {
 }
 
 /**
- * Lets the browser play later what the tap asked for: some browsers start audio only from inside
- * the tap's own handler, so the element is started and paused there once, before anything waits.
+ * Lets the browser play later what a user gesture asked for: some browsers start audio only from
+ * inside the gesture's own handler, so the singleton element is started and paused there once,
+ * before anything waits, while routing the audio session to `'playback'`.
  */
-function unlock(): void {
+export function unlockSpeechAudio(): void {
   setAudioSessionType('playback');
   const target = speechElement();
   if (!unlocked) {
@@ -164,6 +194,7 @@ function cachedSpeechUrl(queryClient: QueryClient, locator: SpeechLocator): stri
 }
 
 async function fetchSpeechUrl(queryClient: QueryClient, locator: SpeechLocator): Promise<string> {
+  trackSpeechClient(queryClient);
   const entry = await queryClient.fetchQuery<CachedSpeech>({
     queryKey: speechQueryKey(locator),
     queryFn: async ({ signal }) => {
@@ -217,6 +248,7 @@ async function fetchAndPlay(
     setAudioSessionType('playback');
     target.src = url;
     await target.play();
+    unlocked = true;
   } catch (error) {
     if (playToken !== token) {
       return;
@@ -237,11 +269,27 @@ async function fetchAndPlay(
   }
 }
 
+/**
+ * Fetches and plays a word or example once without updating hook state or reporting errors.
+ * Shares the singleton audio element, audio focus, cancellation, and URL cache with `useSpeech`.
+ */
+export function playSpeechSilently(queryClient: QueryClient, locator: SpeechLocator): void {
+  void fetchAndPlay(queryClient, locator, {
+    onCancelled: () => undefined,
+    onPlaybackError: () => undefined,
+  }).catch(() => undefined);
+}
+
 /** Stops the word or example audio and cancels any in-flight request, as logging out does. */
 export function stopSpeech(): void {
   cancelSpeech();
   releaseAudioFocus(holder);
 }
+
+onSignOut(() => {
+  stopSpeech();
+  clearTrackedSpeechCaches();
+});
 
 /** Gives the audio a stand-in element, for tests; the next play makes it. */
 export function setSpeechElementFactory(factory: () => SpeechElement): void {
@@ -316,14 +364,12 @@ export function useSpeech(options?: UseSpeechOptions): Speech {
       seqRef.current += 1;
       setPending(null);
       setFailure(null);
-      stopSpeech();
-      clearSpeechCache(queryClient);
     });
     return () => {
       seqRef.current += 1;
       removeSignOut();
     };
-  }, [queryClient]);
+  }, []);
 
   const play = useCallback(
     (key: string, locator: SpeechLocator) => {
@@ -347,7 +393,7 @@ export function useSpeech(options?: UseSpeechOptions): Speech {
           setPending(null);
         }
       };
-      unlock();
+      unlockSpeechAudio();
       setPending(key);
       setFailure(null);
       fetchAndPlay(queryClient, locator, {

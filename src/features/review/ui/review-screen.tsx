@@ -21,6 +21,7 @@ import { isPageShortcutIgnored } from '../../../lib/ui/keyboard.ts';
 import { useCloseTo } from '../../../lib/ui/navigation-history.tsx';
 import { RetryStatus } from '../../../lib/ui/retry-status.tsx';
 import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
+import { stopSpeech } from '../../../lib/ui/speech-audio.ts';
 import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import { returnToVocabulary } from '../../../lib/ui/vocabulary-return.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
@@ -71,7 +72,7 @@ function NoReviews({ nextDueAt }: { nextDueAt: string | null }) {
   );
 }
 
-function useSpeakMicrophoneSession(mode: ReviewableMode): void {
+function useSpeakAudioSession(mode: ReviewableMode): void {
   useEffect(() => {
     if (mode !== 'speak') {
       return;
@@ -88,6 +89,7 @@ function useSpeakMicrophoneSession(mode: ReviewableMode): void {
     };
     const onPageHide = () => {
       releaseSpeakMicrophone();
+      stopSpeech();
     };
     const offSignOut = onSignOut(releaseSpeakMicrophone);
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -97,6 +99,7 @@ function useSpeakMicrophoneSession(mode: ReviewableMode): void {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', onPageHide);
       releaseSpeakMicrophone();
+      stopSpeech();
     };
   }, [mode]);
 }
@@ -108,9 +111,13 @@ function isShiftEscapeExit(event: KeyboardEvent): boolean {
 export function ReviewScreen({ mode }: { mode: ReviewableMode }) {
   const close = useCloseTo(VOCABULARY_PATH);
   const next = useNextQuestion(mode);
-  useSpeakMicrophoneSession(mode);
+  useSpeakAudioSession(mode);
 
   const returnToList = useCallback(() => {
+    if (mode === 'speak') {
+      stopSpeech();
+    }
+    leaveReview(mode);
     returnToVocabulary(modeButtonSelector(mode));
     close();
   }, [close, mode]);
@@ -125,7 +132,11 @@ export function ReviewScreen({ mode }: { mode: ReviewableMode }) {
   useLayoutEffect(() => {
     pauseAllAudio();
     beginReview(mode);
-    return () => leaveReview(mode);
+    const offSignOut = onSignOut(() => leaveReview(mode));
+    return () => {
+      offSignOut();
+      leaveReview(mode);
+    };
   }, [mode]);
 
   let body = null;

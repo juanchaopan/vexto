@@ -1010,7 +1010,6 @@ function useSpeakShortcuts(ctx: SpeakShortcutContext): void {
 
 function useSpeakPromptMicrophone() {
   const mountedRef = useRef(true);
-  const outcome = useSession('speak', (session) => session.outcome);
 
   const warmInBackgroundIfReady = useCallback(() => {
     if (
@@ -1024,12 +1023,6 @@ function useSpeakPromptMicrophone() {
     }
     void warmSpeakMicrophone();
   }, []);
-
-  useEffect(() => {
-    if (outcome !== null && outcome.kind !== 'invalid') {
-      suspendSpeakMicrophoneForPlayback();
-    }
-  }, [outcome]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1080,11 +1073,6 @@ export function SpeakPrompt({ question }: { question: SpeakQuestion }) {
     onBeforePlay: prepareForExamplePlay,
     onEnded: warmInBackgroundIfReady,
   });
-  const { stop: stopSpeechPlayback } = speech;
-  useEffect(() => {
-    window.addEventListener('pagehide', stopSpeechPlayback);
-    return () => window.removeEventListener('pagehide', stopSpeechPlayback);
-  }, [stopSpeechPlayback]);
   const hold = useHoldRecorder(locked, speech);
   const holdButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {

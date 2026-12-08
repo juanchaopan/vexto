@@ -3,7 +3,9 @@
 // Submitting an answer (.docs/design/screens.md, 复习 and 错误的显示). An empty answer is not sent:
 // `Hold the button to record your answer.`, `Enter your answer.` or `Select an option.` says what
 // is missing. A sent answer gets a new operationId; then:
-//   - judged: the result row, and the answer stays read-only;
+//   - judged: the result row, and the answer stays read-only (Speak also suspends any cached
+//     microphone stream and silently plays the target word audio once, unlocked synchronously on
+//     submit/retry);
 //   - invalid (Speak): yellow `Couldn't hear a word. Try again.`, progress and counts unchanged,
 //     controls unlocked for re-recording;
 //   - no response: the answer stays read-only with `Not saved. Reconnect to check the result.`,
@@ -24,6 +26,7 @@ import { leavesPage } from '../../../lib/api/access-handling.ts';
 import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
 import { pauseAllAudio } from '../../../lib/ui/audio-focus.ts';
 import { refreshReviewCounts } from '../../../lib/ui/review-counts.ts';
+import { playSpeechSilently, unlockSpeechAudio } from '../../../lib/ui/speech-audio.ts';
 import { dismissToast, showToast } from '../../../lib/ui/toast.tsx';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import {
@@ -41,6 +44,7 @@ import {
   sessionOf,
   type ReviewSession,
 } from './review-session.ts';
+import { suspendSpeakMicrophoneForPlayback } from './speak-recorder.ts';
 
 export const RECORD_ANSWER = 'Hold the button to record your answer.';
 export const ENTER_ANSWER = 'Enter your answer.';
@@ -109,6 +113,42 @@ function canRetrySubmission(state: ReviewSession, submission: SentSubmission): b
   return submission.mode !== 'speak' || state.recorded?.blob === submission.audio;
 }
 
+function lockedFailureKind(error: unknown): 'offline' | 'changed' | null {
+  if (hasErrorCode(error, 'NO_RESPONSE')) {
+    return 'offline';
+  }
+  if (hasErrorCode(error, 'CONFLICT')) {
+    return 'changed';
+  }
+  return null;
+}
+
+function handleSubmitFailure(
+  mode: ReviewableMode,
+  error: unknown,
+  submission: SentSubmission,
+  again: () => void,
+): void {
+  const session = sessionOf(mode);
+  const lockedKind = lockedFailureKind(error);
+  if (lockedKind !== null) {
+    session.setState({ sending: false, outcome: { kind: lockedKind } });
+    if (submission.mode === 'speak') {
+      suspendSpeakMicrophoneForPlayback();
+    }
+    return;
+  }
+  if (hasErrorCode(error, 'NOT_FOUND')) {
+    showToast(DELETED);
+    askNext(mode);
+    return;
+  }
+  session.setState({ sending: false, outcome: null, ...answerOf(submission) });
+  if (!leavesPage(error)) {
+    showToast(SUBMIT_FAILED, offersRetry(error) ? { retry: again } : {});
+  }
+}
+
 export type Answering = {
   /** Sends the answer written, chosen or recorded, or says what is missing. */
   submit(): void;
@@ -126,22 +166,6 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
   });
   const session = sessionOf(mode);
 
-  const failed = (error: unknown, submission: SentSubmission, again: () => void) => {
-    if (hasErrorCode(error, 'NO_RESPONSE')) {
-      session.setState({ sending: false, outcome: { kind: 'offline' } });
-    } else if (hasErrorCode(error, 'CONFLICT')) {
-      session.setState({ sending: false, outcome: { kind: 'changed' } });
-    } else if (hasErrorCode(error, 'NOT_FOUND')) {
-      showToast(DELETED);
-      askNext(mode);
-    } else {
-      session.setState({ sending: false, outcome: null, ...answerOf(submission) });
-      if (!leavesPage(error)) {
-        showToast(SUBMIT_FAILED, offersRetry(error) ? { retry: again } : {});
-      }
-    }
-  };
-
   const send = async (submission: SentSubmission): Promise<void> => {
     const visit = session.getState().visit;
     const current = () => {
@@ -150,6 +174,9 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
     };
     dismissToast();
     pauseAllAudio();
+    if (submission.mode === 'speak') {
+      unlockSpeechAudio();
+    }
     session.setState({
       sending: true,
       sent: submission,
@@ -175,13 +202,17 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
           sending: false,
           outcome: { kind: 'answered', result },
         });
+        if (submission.mode === 'speak') {
+          suspendSpeakMicrophoneForPlayback();
+          playSpeechSilently(queryClient, { kind: 'card-word', cardId: submission.cardId });
+        }
       }
     } catch (error) {
       if (hasErrorCode(error, 'CONFLICT') || hasErrorCode(error, 'NOT_FOUND')) {
         progressChanged(queryClient);
       }
       if (current()) {
-        failed(error, submission, () => {
+        handleSubmitFailure(mode, error, submission, () => {
           const state = session.getState();
           if (current() && canRetrySubmission(state, submission)) {
             void send(submission);
