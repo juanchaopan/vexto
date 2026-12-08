@@ -408,7 +408,7 @@
 - 作答前，目标词、可接受词形、例句正文和音频地址不出现在接口数据、页面元素、可访问名称和提示文字里；例句音频按 `card-example` 定位通过 `POST /api/media/playback` 取得，对象键不含原文。
 - 录音、音频会话与本地预检：
   - 浏览器音频会话（`navigator.audioSession`）与正常音量播放：在支持 `navigator.audioSession` 的浏览器（如 iOS Safari 16.4+）上，全站播放文章、词条、例句或 Speak 录音回听前，以及释放或挂起 Speak 麦克风流后，均显式将 `navigator.audioSession.type` 设为 `'playback'`，保证走主扬声器正常媒体音量，并防止离开 Speak 后同标签页继续卡在通话/听筒低音量态；发起 `getUserMedia({ audio: true })` 前先将其切回 `'auto'`，让系统正常采集当前麦克风或外设。不支持 `navigator.audioSession` 或赋值抛出异常时静默忽略。
-  - 播放优先与播完静默预热：进入 `/review/speak`、切到下一题（`Next →`）或从后台回到前台时，不立即打开麦克风，保持 `'playback'` 状态以便先听例句时满音量播放。在 Speak 页面点击 `Play example` 或 `Play recording` 播放前，先同步挂起当前已缓存的麦克风流（调用 `track.stop()` 并使在途预热请求失效）且显式设为 `'playback'`；当 `Play example` 自然播完（`ended`）或 `Play recording` 播完/手动停止时，若仍停留在前台可见的 `/review/speak` 页面、当前题目未锁定且未开始录音或其他播放，则在后台静默调用 `getUserMedia({ audio: true })` 预热麦克风流。静默后台预热期间不禁用录音按钮，且预热失败时静默忽略不报错。
+  - 播放优先与播完静默预热：进入 `/review/speak`、切到下一题（`Next →`）或从后台回到前台时，不立即打开麦克风，保持 `'playback'` 状态以便先听例句时满音量播放。在 Speak 页面点击 `Play example` 或 `Play recording` 播放前，先同步挂起当前已缓存的麦克风流（调用 `track.stop()` 并使在途预热请求失效）且显式设为 `'playback'`；当 `Play example` 自然播完（`ended`）或 `Play recording` 播完/手动停止时，若仍停留在前台可见的 `/review/speak` 页面、当前题目未锁定且未开始录音或其他播放，则在后台静默调用 `getUserMedia({ audio: true })` 预热麦克风流（判定后自动播读的目标词条读音自然播完时不触发后台麦克风预热，以免切到下一题先听例句时拉低音量）。静默后台预热期间不禁用录音按钮，且预热失败时静默忽略不报错。
   - 会话内复用与按住无缝衔接：已预热且轨道仍活动（`readyState === 'live'`）的麦克风流在当前题目内（含同题重录与服务端判 `invalid` 后重录，只要中间未再播放音频）直接复用，按下即录、不再重复调用 `getUserMedia`；若在后台预热尚未返回时用户已提前按下录音按钮，则复用该在途 `getUserMedia` 请求并立即展示启动中反馈，就绪后自动进入录音；若无可用缓存流或缓存流已失效，按住时按需重新请求。
   - 麦克风释放：当前题目锁定（收到 `correct`、`incorrect`、`changed` 或 `offline` 等非 `invalid` 结果）、切到下一题、离开 Speak 页面、组件卸载、退出登录或页面进入后台（`visibilitychange` 变为 `hidden` 或触发 `pagehide`）时，立即取消进行中的录音、调用全部轨道的 `track.stop()` 释放麦克风，并显式将 `navigator.audioSession.type` 切回 `'playback'`。若在 `getUserMedia` 返回前已开始播放音频、题目已锁定、已离开页面、进入后台或已有更新的活动流，则立即停止该返回流的全部轨道，不泄漏麦克风；若返回时仍停留在前台可见的 `/review/speak`、题目未锁定且未在播放音频（即使本次按住已提前松手或移出取消），则收归为当前题目的预热流供下次按住复用。
   - 按住录音、松手停止（最长 10 秒，到 10 秒自动停止）；浏览器用 `MediaRecorder` 原生录制（Android Chrome 优先 `audio/webm;codecs=opus`，iOS Safari 用 `audio/mp4`），客户端与服务端均不转码。每次正常松手或取消时仅停止本次 `MediaRecorder` 并关闭本次 `AudioContext` 音量计，保留当前题目的预热麦克风流。
@@ -422,6 +422,12 @@
   3. 规范化精确匹配：对转写文本和词卡的全部 `accepted_forms` 做规范化（NFC、弯撇号换直撇号、转小写、连字符换空格、去掉标点、合并连续空白并去首尾空白）；命中任一可接受词形即判 `correct`。
   4. 严格同音词判定：仅当转写非空且未精确命中时，复用 `runModelTask` 调用 `gpt-6-luna`（Responses API、严格 JSON schema、`store: false`、`reasoning: { effort: 'low' }`，同样 15 秒超时 + 1 次临时错误重试 + 1 次语义修复）。严格 JSON schema 按“先音标与理由、后结论”顺序输出 `{ heardIpa, bestCandidate, candidateIpa, reason, match }`（全部文本字段非空，服务端通过 Zod 校验），要求模型按标准美式/英式英语音标逐音素比对 `heard` 与 `acceptable` 中最接近的单个词形，命中列表中任一可接受词形即判 `true`（不得因其他词形带额外音素而否定；接受标准同音词、同音短语如 `fishing resistant`/`phishing-resistant`、`current`/`currant` 以及字母/数字读音如 `C`/`see`、`4`/`four`，严格拒绝近音最小对立词、截断碎片与多余词）。判定为同音词即 `correct`，否则 `incorrect`。
 - 原始录音只在请求内存中流转，判定完立即丢弃，不保存。
+- 判定后自动播读目标词条读音：
+  - 点击 `Submit →`、按键盘 `Enter` 提交、断网后点击 `Retry`（或按 `Enter`）及失败短提示点 `Retry` 的交互瞬间，同步调用浏览器语音解锁逻辑（并将 `navigator.audioSession.type` 设为 `'playback'`），避免移动浏览器在等待服务端判定返回后拦截自动播放。
+  - 当 `POST /api/review/speak` 返回 `correct` 或 `incorrect` 且当前仍停留在 Speak 复习页本题时，先同步挂起已缓存的麦克风流以恢复 `'playback'` 正常音量路由，再自动按 `{ kind: 'card-word', cardId }` 复用 `POST /api/media/playback`、5 分钟预签名地址内存缓存与全站单例语音播放器静默播读该词卡的目标词条/词组读音一次。
+  - 当判定结果为 `invalid`，或出现 409 `CONFLICT`、404 `NOT_FOUND`、断网（`NO_RESPONSE`）、500/503 或访问错误时，不触发自动播读，避免提前剧透目标词读音。
+  - 切题、互斥与离开清理：点击 `Next →`（或按 `Enter`）进入下一题（含全部答完进入 `No reviews due.`）时，不中断上一题尚未播完或仍在请求中的词条读音，让其自然播完（播完不触发后台麦克风预热）；在当前已锁定题目或下一题点击 `Play example`、播放录音回听、按住 `Hold to speak` 开始录音，或下一题产生新的自动播读时，按全站单一音频焦点规则立即停止/取消前一次自动播读与在途请求；离开 Speak 复习页（关闭按钮、顶栏导航、`Shift+Escape`、跳转快捷键或页面卸载）、触发 `pagehide` 或退出登录时，立即停止自动播读并取消在途请求（退出登录同时清空预签名地址缓存）。
+  - 错误处理：自动播读遇到非访问错误（404、500/503、断网、音频加载错误或 `audio.play()` 被浏览器拒绝）时静默忽略，不显示错误行或短提示、不阻断 `Next →`，并清除该定位的内存缓存；遇到访问错误（401 `UNAUTHENTICATED`、403 `NOT_A_MEMBER`、`TERMS_REQUIRED`）时沿用 `queryClient` 全局会话续期或切页处理，本地不显示错误行。
 
 ### Spell
 
@@ -496,4 +502,4 @@
 - 文章朗读由收集任务记录，`owner_id` 为空；其余记录当时的用户。
 - 第一版不做费用看板，项目所有者直接查表。
 
-Last changed: #54 (2026-12-07)
+Last changed: #56 (2026-12-07)
