@@ -225,7 +225,7 @@ worker.Dockerfile         Cloud Run 镜像
 | production | Vercel 项目 `lingocurrent-production`                                                                                                                           | 待定                                                        | Neon 项目 `lingocurrent-production-db`（ID `misty-art-39773764`，aws-us-east-2），分支 `production`（`br-mute-sea-bdqamwb7`）；存储桶 `lingocurrent-production-audio`（私有）；Google Cloud 项目以后单独建                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 - staging 在每次合并到 main 且 CI 通过后由 CD 自动部署，部署后由独立的冒烟测试任务跑全部冒烟测试。main 上每个提交各自跑一次 CI，互不取消；部署和随后的冒烟测试合在一起按目标排队，一次只跑一个，轮到某个提交部署时，如果它已经不是 main 的最新提交，就跳过部署和冒烟测试，留给更新的提交。
-- 一次部署按这个顺序：同步 Web 应用运行时值 → 迁移数据库 → 构建 Web 应用 → 登录 Google Cloud → 同步 Cloud Run 密钥 → 构建并推送镜像 → 更新 Cloud Run 任务和服务 → 清空 Artifact Registry 镜像（即使构建推送或更新 Cloud Run 失败也尽力清理，见 0027）→ 部署 Vercel → 取得朗读服务身份令牌并加密输出 → 独立的冒烟测试任务（没有 `id-token: write`，运行在固定版本的 Playwright Linux 容器里）解密令牌并跑冒烟测试。Web 应用和 Cloud Run 总是同一个提交，代码和数据库结构的版本一致。
+- 一次部署按这个顺序：同步 Web 应用运行时值 → 迁移数据库 → 构建 Web 应用 → 登录 Google Cloud → 同步 Cloud Run 密钥 → 构建并推送镜像 → 更新 Cloud Run 任务和服务 → 部署 Vercel → 取得朗读服务身份令牌并加密输出 → 清空 Artifact Registry 镜像（位于 `deploy` 任务末尾，即使构建推送、更新 Cloud Run、部署 Vercel 或签发令牌失败也尽力清理，且清理失败不会阻断 Vercel 部署导致版本分裂，见 0027）→ 独立的冒烟测试任务（没有 `id-token: write`，运行在固定版本的 Playwright Linux 容器里）解密令牌并跑冒烟测试。Web 应用和 Cloud Run 总是同一个提交，代码和数据库结构的版本一致。
 - 每个目标都有一个手动启动的部署任务；生产只部署 main 上通过 CI 的版本标签。手动部署不检查是不是最新提交，可以有意部署旧版本。
 - 生产的改名、地址、环境和密钥以后单独搭建，在那之前运行生产部署任务会在检查设置的一步失败。搭建时先建 GitHub 环境 `production` 并限定只允许 main 部署，再放密钥。
 - 资源用 `vercel`、`neon`、`gcloud` 和 `gh` 命令行直接创建和修改，不用基础设施即代码。#1 执行过的操作：
@@ -267,10 +267,9 @@ worker.Dockerfile         Cloud Run 镜像
   - 在 `vexto-deploy` 自己身上把 `roles/iam.serviceAccountTokenCreator` 授给 `vexto-deploy`，删掉 `roles/iam.serviceAccountOpenIdTokenCreator` 的绑定，因为冒烟测试扮演 `vexto-deploy` 自己取 `vexto-tts` 的身份令牌，gcloud 要先为它自己取得访问令牌。
 - #12 执行过的操作：
   - 经所有者确认，在 Neon 项目 `vexto-staging-db`（ID `bold-water-71503400`）上删掉 Neon 集成遗留的分支 `vercel-dev`（`br-blue-pine-bdh140tz`）和 `preview/HEAD`（`br-purple-mud-bd711vqw`），只保留默认分支 `production`（`br-cool-king-bdzirfp0`）。
-- #71 规划的变更（由 scaffold 经所有者确认后执行）：
-  - 在 `vexto-staging` 的 Artifact Registry 仓库 `vexto` 上，将 `vexto-deploy` 的角色从 `roles/artifactregistry.writer` 换为仓库级 `roles/artifactregistry.repoAdmin`，并将仓库清理策略调整为删除超过 1 小时（`3600s`）的全部版本作为服务端兜底；
-  - 在 `vexto-staging` 项目上为 `vexto-billing-guard` 补充 `roles/browser`（与现有 `roles/billing.projectManager` 配合，提供 `resourcemanager.projects.get` 权限，修复 `GET /v1/projects/vexto-staging/billingInfo` 的 `403`）；
-  - 推进（seek）Pub/Sub 订阅 `vexto-budget-push` 至当前时间，清除因历史 `403` 积压的重试消息。
+- #71 执行的操作（经所有者确认，按两阶段安全顺序执行，避免旧版线上 `vexto-billing-guard` 的 `costAmount > 0` 逻辑在新版部署前误停 staging 结算）：
+  - 部署前（scaffold 已执行）：在 `vexto-staging` 的 Artifact Registry 仓库 `vexto` 上，将 `vexto-deploy` 的角色从 `roles/artifactregistry.writer` 换为仓库级 `roles/artifactregistry.repoAdmin`，并将仓库清理策略调整为 `delete-leftovers`（删除超过 1 小时 `3600s` 的全部版本作为服务端兜底）；
+  - 新版 `vexto-billing-guard`（`costAmount >= budgetAmount`）部署到 staging 后执行：在 `vexto-staging` 项目上为 `vexto-billing-guard` 补充 `roles/browser`（与现有 `roles/billing.projectManager` 配合，提供 `resourcemanager.projects.get` 权限，修复 `GET /v1/projects/vexto-staging/billingInfo` 的 `403`），并推进（seek）Pub/Sub 订阅 `vexto-budget-push` 至当前时间，清除历史 `403` 积压重试消息。
 - Node 版本由 `package.json` 的 `engines`（26.x）决定，函数地区由 `vercel.json` 决定，都不在 Vercel 项目设置里改。
 
 ### Google Cloud 的费用

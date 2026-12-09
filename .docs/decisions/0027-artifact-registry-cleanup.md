@@ -21,7 +21,7 @@ Google Cloud Artifact Registry 的免费存储额度只有 0.5 GB。此前部署
 - **规则**：每次部署完成后必须清空目标 Artifact Registry 仓库 `vexto` 中的全部 Docker 镜像和标签；部署不再推送或拉取 `:latest` 缓存标签。
 - **部署自动化**：
   - `.github/workflows/deploy-target.yml` 的 `Build and push the worker image` 步骤只构建并推送当前提交 SHA 对应的镜像（`<region>-docker.pkg.dev/<project>/vexto/worker:<commit>`），不再使用 `CACHE_FROM` 拉取或推送 `:latest`。
-  - 在 `Update the Cloud Run job and services` 之后立即运行清理步骤（`node scripts/cleanup-artifact-registry.ts`），枚举并删除目标 `vexto` 仓库中全部 Docker 镜像摘要及其标签；该步骤在工作流未被取消且已完成 gcloud 登录的条件下运行（即使构建推送部分完成或 Cloud Run 更新失败，也会尽力清理残留镜像，且在后续 Vercel 部署或令牌签发步骤失败前已完成清理）。
+  - 在 `deploy` 任务末尾（`Deploy the web application` 与 `Seal the speech service identity token for smoke tests` 之后）运行清理步骤（`node scripts/cleanup-artifact-registry.ts`），枚举并尽力删除目标 `vexto` 仓库中全部 Docker 镜像摘要及其标签（遇单条删除失败不提前中止，并在结束后重查一次仓库以幂等容忍与 1 小时兜底策略并发触发的 `NOT_FOUND`）；该步骤在工作流未被取消且已完成 gcloud 登录的条件下运行（无论构建推送、Cloud Run 更新、Vercel 部署还是令牌签发失败，都会尽力清理残留镜像；同时清理自身失败时不会跳过 Vercel 部署造成 Web 应用与 Cloud Run 版本分裂，作业仍以失败显式暴露问题）。
 - **权限与兜底策略**：
   - `vexto-deploy` 在 `vexto` Artifact Registry 仓库上的角色由 `roles/artifactregistry.writer` 调整为 `roles/artifactregistry.repoAdmin`（仍然只绑定在 `vexto` 仓库级别，不授予项目级 Artifact Registry 权限）。
   - 将 `vexto` 仓库的服务端清理策略调整为删除超过 1 小时（`3600s`）的全部版本，避免与进行中的部署竞态，同时作为部署作业被强制取消时的服务端兜底清理。
@@ -43,7 +43,7 @@ Google Cloud Artifact Registry 的免费存储额度只有 0.5 GB。此前部署
 
 - 部署完成后仓库内日常镜像占用始终为 0，从根本上消除 Artifact Registry 镜像存储费用。
 - Cloud Run 在部署时已将镜像复制到内部存储，清空仓库不影响 `vexto-collect`、`vexto-tts` 和 `vexto-billing-guard` 的正常运行与冷启动。
-- 清理步骤放在 `Update the Cloud Run job and services` 之后并覆盖失败场景，确保异常中断也不会留下孤立镜像；1 小时兜底清理策略覆盖工作流被强行取消的极端情况。
+- 清理步骤放在 `deploy` 任务末尾并覆盖失败场景，既避免清理自身瞬时异常阻断 Vercel 部署导致版本分裂，又能确保异常中断不留下孤立镜像；1 小时兜底清理策略覆盖工作流被强行取消的极端情况。
 - 仓库级 `roles/artifactregistry.repoAdmin` 是 Google Cloud 官方提供的最小预定义读写删角色，且权限严格限制在单个 `vexto` 仓库内。
 
 ## 代价
