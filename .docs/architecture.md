@@ -225,7 +225,7 @@ worker.Dockerfile         Cloud Run 镜像
 | production | Vercel 项目 `lingocurrent-production`                                                                                                                           | 待定                                                        | Neon 项目 `lingocurrent-production-db`（ID `misty-art-39773764`，aws-us-east-2），分支 `production`（`br-mute-sea-bdqamwb7`）；存储桶 `lingocurrent-production-audio`（私有）；Google Cloud 项目以后单独建                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 - staging 在每次合并到 main 且 CI 通过后由 CD 自动部署，部署后由独立的冒烟测试任务跑全部冒烟测试。main 上每个提交各自跑一次 CI，互不取消；部署和随后的冒烟测试合在一起按目标排队，一次只跑一个，轮到某个提交部署时，如果它已经不是 main 的最新提交，就跳过部署和冒烟测试，留给更新的提交。
-- 一次部署按这个顺序：同步 Web 应用运行时值 → 迁移数据库 → 构建 Web 应用 → 登录 Google Cloud → 同步 Cloud Run 密钥 → 构建并推送镜像 → 更新 Cloud Run 任务和服务 → 部署 Vercel → 取得朗读服务身份令牌并加密输出 → 独立的冒烟测试任务（没有 `id-token: write`，运行在固定版本的 Playwright Linux 容器里）解密令牌并跑冒烟测试。Web 应用和 Cloud Run 总是同一个提交，代码和数据库结构的版本一致。
+- 一次部署按这个顺序：同步 Web 应用运行时值 → 迁移数据库 → 构建 Web 应用 → 登录 Google Cloud → 同步 Cloud Run 密钥 → 构建并推送镜像 → 更新 Cloud Run 任务和服务 → 清空 Artifact Registry 镜像（即使构建推送或更新 Cloud Run 失败也尽力清理，见 0027）→ 部署 Vercel → 取得朗读服务身份令牌并加密输出 → 独立的冒烟测试任务（没有 `id-token: write`，运行在固定版本的 Playwright Linux 容器里）解密令牌并跑冒烟测试。Web 应用和 Cloud Run 总是同一个提交，代码和数据库结构的版本一致。
 - 每个目标都有一个手动启动的部署任务；生产只部署 main 上通过 CI 的版本标签。手动部署不检查是不是最新提交，可以有意部署旧版本。
 - 生产的改名、地址、环境和密钥以后单独搭建，在那之前运行生产部署任务会在检查设置的一步失败。搭建时先建 GitHub 环境 `production` 并限定只允许 main 部署，再放密钥。
 - 资源用 `vercel`、`neon`、`gcloud` 和 `gh` 命令行直接创建和修改，不用基础设施即代码。#1 执行过的操作：
@@ -267,28 +267,35 @@ worker.Dockerfile         Cloud Run 镜像
   - 在 `vexto-deploy` 自己身上把 `roles/iam.serviceAccountTokenCreator` 授给 `vexto-deploy`，删掉 `roles/iam.serviceAccountOpenIdTokenCreator` 的绑定，因为冒烟测试扮演 `vexto-deploy` 自己取 `vexto-tts` 的身份令牌，gcloud 要先为它自己取得访问令牌。
 - #12 执行过的操作：
   - 经所有者确认，在 Neon 项目 `vexto-staging-db`（ID `bold-water-71503400`）上删掉 Neon 集成遗留的分支 `vercel-dev`（`br-blue-pine-bdh140tz`）和 `preview/HEAD`（`br-purple-mud-bd711vqw`），只保留默认分支 `production`（`br-cool-king-bdzirfp0`）。
+- #71 规划的变更（由 scaffold 经所有者确认后执行）：
+  - 在 `vexto-staging` 的 Artifact Registry 仓库 `vexto` 上，将 `vexto-deploy` 的角色从 `roles/artifactregistry.writer` 换为仓库级 `roles/artifactregistry.repoAdmin`，并将仓库清理策略调整为删除超过 1 小时（`3600s`）的全部版本作为服务端兜底；
+  - 在 `vexto-staging` 项目上为 `vexto-billing-guard` 补充 `roles/browser`（与现有 `roles/billing.projectManager` 配合，提供 `resourcemanager.projects.get` 权限，修复 `GET /v1/projects/vexto-staging/billingInfo` 的 `403`）；
+  - 推进（seek）Pub/Sub 订阅 `vexto-budget-push` 至当前时间，清除因历史 `403` 积压的重试消息。
 - Node 版本由 `package.json` 的 `engines`（26.x）决定，函数地区由 `vercel.json` 决定，都不在 Vercel 项目设置里改。
 
 ### Google Cloud 的费用
 
 Google Cloud 必须绑定结算账户才能使用。正常使用全部在免费额度以内：
 
-| 资源              | 免费额度                                       | vexto 的用法                                                                      |
-| ----------------- | ---------------------------------------------- | --------------------------------------------------------------------------------- |
-| Cloud Run 任务    | 每月 24 万 vCPU 秒、45 万 GiB 秒               | 一篇 5 分钟的文章约 680 vCPU 秒；每 15 分钟启动一次，没有到点的订阅源时不加载模型 |
-| Cloud Run 服务    | 每月 18 万 vCPU 秒、36 万 GiB 秒、200 万次请求 | 单词和例句的读音、结算保护                                                        |
-| 出站流量          | 北美每月 1 GB                                  | 上传到 Neon 的 MP3，每月约 0.4 GB                                                 |
-| Cloud Scheduler   | 每个结算账户 3 个任务                          | 1 个                                                                              |
-| Cloud Storage     | us-central1 每月 5 GB，同地区读取不收流量费    | 模型约 400 MB                                                                     |
-| Artifact Registry | 0.5 GB                                         | 一个不含模型和网页专用包的镜像，压缩后约 120 MB，只保留最近两个版本               |
-| Secret Manager    | 6 个活动版本                                   | 3 个密钥，值没变就不写新版本，写了新版本就删掉旧版本                              |
+| 资源              | 免费额度                                       | vexto 的用法                                                                                                                                                                                         |
+| ----------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cloud Run 任务    | 每月 24 万 vCPU 秒、45 万 GiB 秒               | 一篇 5 分钟的文章约 680 vCPU 秒；每 15 分钟启动一次，没有到点的订阅源时不加载模型                                                                                                                    |
+| Cloud Run 服务    | 每月 18 万 vCPU 秒、36 万 GiB 秒、200 万次请求 | 单词和例句的读音、结算保护                                                                                                                                                                           |
+| 出站流量          | 北美每月 1 GB                                  | 上传到 Neon 的 MP3，每月约 0.4 GB                                                                                                                                                                    |
+| Cloud Scheduler   | 每个结算账户 3 个任务                          | 1 个                                                                                                                                                                                                 |
+| Cloud Storage     | us-central1 每月 5 GB，同地区读取不收流量费    | 模型约 400 MB                                                                                                                                                                                        |
+| Artifact Registry | 0.5 GB                                         | 每次部署更新 Cloud Run 后自动清空 `vexto` 仓库内全部 Docker 镜像与标签（Cloud Run 部署时已内部复制镜像），不再保留 `:latest`；仓库另配兜底清理策略删除超过 1 小时的残留版本，日常占用为 0（见 0027） |
+| Secret Manager    | 6 个活动版本                                   | 3 个密钥，值没变就不写新版本，写了新版本就删掉旧版本                                                                                                                                                 |
 
 限量和保护：
 
 - 收集任务每次执行用 2 vCPU、2 GiB 内存，最长 60 分钟，失败不自动重试；一次只运行 1 个，并行度为 1。朗读服务用 2 vCPU、2 GiB 内存并开启启动 CPU 加速（`--cpu-boost`），最多 1 个实例，没人用时缩到 0（18 万免费 vCPU 秒约合每月 25 实例小时，36 万 GiB 秒约合 50 实例小时，正常规模仍在免费额度内）；结算保护用 1 vCPU、256 MiB 内存，最多 1 个实例。
 - 文章合成按月记账：收集任务记录本月（UTC 日历月）文章合成的运行时间，折算成 vCPU 秒和 GiB 秒，任何一项到 Cloud Run 任务免费额度的 80% 就不再开始合成新文章，已收集的文章等到下个月再合成。订阅源配置的校验按配置里的平均文章长度估算每月用量，超过同一个 80% 就失败（见 0019）。
-- 预算：费用一旦大于 0，就给项目所有者发邮件，同时通知结算保护，由它停用项目的结算。停用之后 Cloud Run、Cloud Scheduler 和模型存储桶都会停下来，新文章和单词读音不再生成，Web 应用里已有的内容照常可用。Google 的费用数据有几小时延迟，所以最多可能产生几美分。
+- 预算：当月累计费用达到预算金额（`costAmount >= budgetAmount`，staging 当前预算为 1 CAD，可按需在预算设置里调整）时，通过 Pub/Sub 通知结算保护，由它停用项目的结算；未达预算金额但产生费用时仍由低阈值规则（1%）向项目所有者发邮件提醒（见 0019）。停用之后 Cloud Run、Cloud Scheduler 和模型存储桶都会停下来，新文章和单词读音不再生成，Web 应用里已有的内容照常可用。Google 的费用数据有几小时延迟，实际停用时可能略高于预算金额。
 - 手动停用结算：Google Cloud 控制台 → 结算（Billing）→ 我的项目（My projects）→ `vexto-staging` 那一行的「⋮」→ 停用结算（Disable billing）。恢复时在同一个页面重新关联结算账户。
+- 手动核查与清空 Artifact Registry 镜像（每次部署后仓库应为空，0 items）：
+  - 列出镜像：`gcloud artifacts docker images list <GCP_REGION>-docker.pkg.dev/<GCP_PROJECT_ID>/vexto --include-tags`
+  - 删除单个镜像摘要及标签：`gcloud artifacts docker images delete <GCP_REGION>-docker.pkg.dev/<GCP_PROJECT_ID>/vexto/worker@<DIGEST> --delete-tags --quiet`
 
 ## 数据迁移
 
@@ -450,10 +457,10 @@ AI 评审只在本机做：开 PR 前做精简、正确性评审（级别 medium
 
 Google Cloud 的身份：不用任何长期的服务账号密钥。
 
-- GitHub 的部署任务通过 Workload Identity Federation 登录，提供方只接受本仓库、GitHub 环境 `staging` 的令牌，换成部署用的服务账号 `vexto-deploy`，有权推送镜像、更新 Cloud Run 和写 Secret Manager。仓库的 OIDC 设置 `use_immutable_subject` 是打开的，GitHub 签发的令牌用带所有者和仓库编号的不可变主体，所以 `vexto-deploy` 上的 `iam.workloadIdentityUser` 只授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，改名或重建的同名仓库对不上它。`vexto-deploy` 在它自己身上有 `iam.serviceAccountTokenCreator`：部署任务在部署完成后扮演它自己取 `vexto-tts` 的身份令牌，用 `S3_SECRET_ACCESS_KEY` 经 HKDF-SHA256 派生的一次性密钥做 AES-256-GCM 认证加密（AAD 绑定仓库、运行 ID 和目标名），以 Base64 密文经 job outputs 交给没有 `id-token: write` 的独立 `smoke` 任务（见下文的冒烟测试和 0020）。
+- GitHub 的部署任务通过 Workload Identity Federation 登录，提供方只接受本仓库、GitHub 环境 `staging` 的令牌，换成部署用的服务账号 `vexto-deploy`，有权推送和删除 `vexto` 仓库的镜像（仓库级 `roles/artifactregistry.repoAdmin`）、更新 Cloud Run 和写 Secret Manager。仓库的 OIDC 设置 `use_immutable_subject` 是打开的，GitHub 签发的令牌用带所有者和仓库编号的不可变主体，所以 `vexto-deploy` 上的 `iam.workloadIdentityUser` 只授给主体 `repo:juanchaopan@21237599/vexto@1467057535:environment:staging`，改名或重建的同名仓库对不上它。`vexto-deploy` 在它自己身上有 `iam.serviceAccountTokenCreator`：部署任务在部署完成后扮演它自己取 `vexto-tts` 的身份令牌，用 `S3_SECRET_ACCESS_KEY` 经 HKDF-SHA256 派生的一次性密钥做 AES-256-GCM 认证加密（AAD 绑定仓库、运行 ID 和目标名），以 Base64 密文经 job outputs 交给没有 `id-token: write` 的独立 `smoke` 任务（见下文的冒烟测试和 0020）。
 - Web 应用用 Vercel 的 OIDC 令牌（Vercel 项目要开启 OIDC 联合），提供方只接受团队 `juanchaopan1` 的项目 `vexto-staging` 的 Production 环境，换成只有 `vexto-tts` 调用权限（Run Invoker）的服务账号。
 - 朗读服务和结算保护设成需要认证，只有 Run Invoker 能调用；Cloud Scheduler 和预算通知用各自的服务账号调用。
-- 收集任务和朗读服务的运行身份只能读模型存储桶和它们自己的 Secret Manager 密钥；结算保护的运行身份只能停用本项目的结算。
+- 收集任务和朗读服务的运行身份只能读模型存储桶和它们自己的 Secret Manager 密钥；结算保护的运行身份在目标项目上拥有 `roles/billing.projectManager`（解除本项目结算）与 `roles/browser`（仅含 `resourcemanager.projects.get` 等只读项目元数据权限，供 `isBillingEnabled` 查询结算状态，不含任何数据访问权限），不在结算账号级别授予权限。
 
 环境变量和密钥按环境存放，每个值只在一个地方修改：
 
@@ -492,4 +499,4 @@ Vercel 项目 `vexto-staging` 的 Production 环境里只有部署写进去的�
 
 - 生产环境的搭建：包括改名、地址、GitHub 环境 `production` 和它的密钥、生产的 Google Cloud 项目、生产用的 Clerk 应用（沿用 lingocurrent 现有的 `lingocurrent-production-auth`，还是在 Clerk 应用 `vexto` 里建生产实例），以及 Clerk 生产实例的邮件问题。
 
-Last changed: #53 (2026-12-06)
+Last changed: #71 (2026-12-09)
