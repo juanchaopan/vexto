@@ -5,7 +5,10 @@
 // with `Round <n>`, the round a right answer reaches, and the main button: `Submit →` while
 // answering (and after Speak invalid), `Next →` once the outcome is known, and `Retry` while the
 // answer is unsaved for lack of a response. The result rows:
-//   - right: `Correct · Next review in <time>`, or `Correct · Complete` on reaching the last round;
+//   - right (Spell / Translate): `Correct · Next review in <time>`, or `Correct · Complete` on
+//     reaching the last round;
+//   - right (Speak): `Correct · <right answer> · Next review in <time>`, or
+//     `Correct · <right answer> · Complete` on reaching the last round;
 //   - wrong: `<right answer> · Try again in 10 mins`;
 //   - invalid (Speak): `Couldn't hear a word. Try again.` in yellow;
 //   - no response: `Not saved. Reconnect to check the result.` in red;
@@ -47,7 +50,7 @@ export function waitText(wait: Wait): string {
 type Row = { tone: 'plain' | 'error' | 'warn'; text: string };
 
 /** What the result row says about an outcome. */
-export function resultRow(outcome: Outcome): Row {
+export function resultRow(outcome: Outcome, mode: ReviewableMode): Row {
   if (outcome.kind === 'offline') {
     return { tone: 'error', text: NOT_SAVED };
   }
@@ -62,11 +65,13 @@ export function resultRow(outcome: Outcome): Row {
     const wait = waitText({ unit: 'minute', amount: RETRY_WAIT_MINUTES });
     return { tone: 'plain', text: `${result.answer} · Try again in ${wait}` };
   }
-  // No wait means the round reached completes the mode.
+  // No wait means the round reached completes the mode. Speak includes the target word so the
+  // learner can confirm its spelling after answering from meaning and audio alone.
   const wait = waitToReach(result.round);
+  const tail = wait ? `Next review in ${waitText(wait)}` : 'Complete';
   return {
     tone: 'plain',
-    text: wait ? `Correct · Next review in ${waitText(wait)}` : 'Correct · Complete',
+    text: mode === 'speak' ? `Correct · ${result.answer} · ${tail}` : `Correct · ${tail}`,
   };
 }
 
@@ -78,7 +83,7 @@ const tones: Record<Row['tone'], string> = {
 
 function ResultRow({ mode }: { mode: ReviewableMode }) {
   const outcome = useSession(mode, (session) => session.outcome);
-  const row = outcome ? resultRow(outcome) : null;
+  const row = outcome ? resultRow(outcome, mode) : null;
   return (
     <div role="status" className="mt-[13px] min-h-0 empty:hidden">
       {row ? (
