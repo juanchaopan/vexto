@@ -2,12 +2,14 @@
 # web application's runtime values into the target's Vercel project, applies the database
 # migrations, builds the web application, logs in to Google Cloud, copies the Cloud Run secrets
 # into Secret Manager, builds and pushes the commit's worker image (without keeping a :latest
-# tag), points the Cloud Run job and services at it, empties the Artifact Registry repository,
-# deploys the web application, and seals an identity token for vexto-tts. The smoke job then
-# runs on a separate runner in the pinned Playwright Linux container without id-token: write,
-# unseals the token, masks it, and runs the smoke tests against the target. The web application
-# and Cloud Run always run the same commit. Called by ci for staging after every passing push to
-# main, and by the manual deploy workflow.
+# tag), points the Cloud Run job and services at it, deploys the web application, seals an
+# identity token for vexto-tts, and empties the Artifact Registry repository at the end (so a
+# cleanup failure cannot skip the Vercel deploy and leave web and Cloud Run on different commits,
+# while earlier step failures still trigger cleanup). The smoke job then runs on a separate runner
+# in the pinned Playwright Linux container without id-token: write, unseals the token, masks it,
+# and runs the smoke tests against the target. The web application and Cloud Run always run the
+# same commit. Called by ci for staging after every passing push to main, and by the manual deploy
+# workflow.
 #
 # ci's runs on main do not cancel each other, so an older commit's run can reach its staging
 # deployment after a newer commit's. Callers hold the deploy-<target> concurrency group across both
@@ -305,13 +307,6 @@ jobs:
           S3_BUCKET_STORED_AS_SECRET: ${{ secrets.S3_BUCKET != '' }}
         run: node scripts/deploy-cloud-run.ts
 
-      # Cloud Run copies the deployed image into its own storage during deploy, so every image in
-      # Artifact Registry can be removed right away. Runs even if building, pushing or updating
-      # Cloud Run failed so partial uploads are not left behind.
-      - name: Clean up Artifact Registry images
-        if: "!cancelled() && steps.head.outputs.deploy == 'true' && steps.gcloud.outcome == 'success'"
-        run: node scripts/cleanup-artifact-registry.ts
-
       - name: Deploy the web application
         if: steps.head.outputs.deploy == 'true'
         env:
@@ -345,6 +340,15 @@ jobs:
             exit 1
           fi
           echo "token=$SEALED_TTS_ID_TOKEN" >> "$GITHUB_OUTPUT"
+
+      # Cloud Run copies the deployed image into its own storage during deploy, so every image in
+      # Artifact Registry can be removed without affecting running revisions or jobs. Placed at the
+      # end of the deploy job so a cleanup failure cannot skip the Vercel deploy and cause version
+      # skew between web and Cloud Run, while running even if earlier steps failed so leftover
+      # images are still cleaned up.
+      - name: Clean up Artifact Registry images
+        if: "!cancelled() && steps.head.outputs.deploy == 'true' && steps.gcloud.outcome == 'success'"
+        run: node scripts/cleanup-artifact-registry.ts
 
   # Runs the smoke tests on a separate runner in the pinned Playwright Linux container without
   # id-token: write, so the tests and their packages cannot request OIDC tokens or access Google

@@ -6,11 +6,7 @@
 // Reads from its environment:
 //   GCP_PROJECT_ID, GCP_REGION  the target's Google Cloud project and region
 // gcloud must be logged in with an account that may list and delete images in the repository.
-import {
-  deleteDockerImageArgs,
-  listDockerImagesArgs,
-  parseDockerImages,
-} from './lib/artifact-registry.ts';
+import { cleanupDockerImages } from './lib/artifact-registry.ts';
 import { gcloud } from './lib/gcloud.ts';
 import { artifactRepositoryPath, parseGoogleCloudTarget } from './lib/google-cloud.ts';
 
@@ -20,27 +16,16 @@ try {
     region: process.env.GCP_REGION,
   });
   const repositoryPath = artifactRepositoryPath(target);
-  const { code: listCode, output } = await gcloud(listDockerImagesArgs(target), {
-    captureOutput: true,
-  });
-  if (listCode !== 0) {
-    throw new Error(
-      `Listing Artifact Registry images in ${repositoryPath} failed (gcloud exited with ${listCode}).`,
-    );
-  }
-  const digests = parseDockerImages(output, repositoryPath);
-  if (digests.length === 0) {
+  const { listed, deleted } = await cleanupDockerImages(target, gcloud);
+  if (listed === 0) {
     console.log(`No Docker images found in ${repositoryPath}; nothing to delete.`);
-  } else {
-    for (const digest of digests) {
-      console.log(`Deleting ${digest}...`);
-      const { code: deleteCode } = await gcloud(deleteDockerImageArgs(digest));
-      if (deleteCode !== 0) {
-        throw new Error(`Deleting ${digest} failed (gcloud exited with ${deleteCode}).`);
-      }
-    }
+  } else if (deleted === listed) {
     console.log(
-      `Deleted ${digests.length} Docker image${digests.length === 1 ? '' : 's'} from ${repositoryPath}.`,
+      `Deleted ${deleted} Docker image${deleted === 1 ? '' : 's'} from ${repositoryPath}.`,
+    );
+  } else {
+    console.log(
+      `Cleaned up ${repositoryPath}: deleted ${deleted} of ${listed} listed Docker image(s); repository is now empty.`,
     );
   }
 } catch (error) {

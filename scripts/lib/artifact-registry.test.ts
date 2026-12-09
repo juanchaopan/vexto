@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  cleanupDockerImages,
   deleteDockerImageArgs,
   listDockerImagesArgs,
   parseDockerImages,
+  type GcloudRunner,
 } from './artifact-registry.ts';
 import { artifactRepositoryPath } from './google-cloud.ts';
 
@@ -92,6 +94,27 @@ describe('parseDockerImages', () => {
         repositoryPath,
       ),
     ).toThrow('invalid or outside');
+
+    expect(() =>
+      parseDockerImages(
+        JSON.stringify([{ package: `${repositoryPath}/.`, version: digestA }]),
+        repositoryPath,
+      ),
+    ).toThrow('invalid or outside');
+
+    expect(() =>
+      parseDockerImages(
+        JSON.stringify([{ package: `${repositoryPath}//worker`, version: digestA }]),
+        repositoryPath,
+      ),
+    ).toThrow('invalid or outside');
+
+    expect(() =>
+      parseDockerImages(
+        JSON.stringify([{ package: `${repositoryPath}/worker/`, version: digestA }]),
+        repositoryPath,
+      ),
+    ).toThrow('invalid or outside');
   });
 
   it('rejects invalid image digests', () => {
@@ -146,5 +169,103 @@ describe('gcloud arguments', () => {
       '--delete-tags',
       '--quiet',
     ]);
+  });
+});
+
+describe('cleanupDockerImages', () => {
+  const imageA = `${repositoryPath}/worker@${digestA}`;
+  const imageB = `${repositoryPath}/worker@${digestB}`;
+  const twoImagesJson = JSON.stringify([
+    { package: `${repositoryPath}/worker`, version: digestA },
+    { package: `${repositoryPath}/worker`, version: digestB },
+  ]);
+
+  it('returns { listed: 0, deleted: 0 } without calling delete when the repository is empty', async () => {
+    const runGcloud = vi.fn<GcloudRunner>().mockResolvedValueOnce({ code: 0, output: '[]' });
+
+    await expect(cleanupDockerImages(target, runGcloud)).resolves.toEqual({
+      listed: 0,
+      deleted: 0,
+    });
+    expect(runGcloud).toHaveBeenCalledTimes(1);
+    expect(runGcloud).toHaveBeenCalledWith(listDockerImagesArgs(target), { captureOutput: true });
+  });
+
+  it('deletes all listed images without re-listing when every delete succeeds', async () => {
+    const runGcloud = vi
+      .fn<GcloudRunner>()
+      .mockResolvedValueOnce({ code: 0, output: twoImagesJson })
+      .mockResolvedValueOnce({ code: 0, output: '' })
+      .mockResolvedValueOnce({ code: 0, output: '' });
+
+    await expect(cleanupDockerImages(target, runGcloud)).resolves.toEqual({
+      listed: 2,
+      deleted: 2,
+    });
+    expect(runGcloud).toHaveBeenCalledTimes(3);
+    expect(runGcloud).toHaveBeenNthCalledWith(2, deleteDockerImageArgs(imageA));
+    expect(runGcloud).toHaveBeenNthCalledWith(3, deleteDockerImageArgs(imageB));
+  });
+
+  it('attempts every delete and succeeds idempotently when a failed delete is gone on re-list', async () => {
+    const runGcloud = vi
+      .fn<GcloudRunner>()
+      .mockResolvedValueOnce({ code: 0, output: twoImagesJson })
+      .mockResolvedValueOnce({ code: 1, output: '' })
+      .mockResolvedValueOnce({ code: 0, output: '' })
+      .mockResolvedValueOnce({ code: 0, output: '[]' });
+
+    await expect(cleanupDockerImages(target, runGcloud)).resolves.toEqual({
+      listed: 2,
+      deleted: 1,
+    });
+    expect(runGcloud).toHaveBeenCalledTimes(4);
+    expect(runGcloud).toHaveBeenNthCalledWith(2, deleteDockerImageArgs(imageA));
+    expect(runGcloud).toHaveBeenNthCalledWith(3, deleteDockerImageArgs(imageB));
+    expect(runGcloud).toHaveBeenNthCalledWith(4, listDockerImagesArgs(target), {
+      captureOutput: true,
+    });
+  });
+
+  it('attempts every delete and throws naming remaining digests when re-list is non-empty', async () => {
+    const runGcloud = vi
+      .fn<GcloudRunner>()
+      .mockResolvedValueOnce({ code: 0, output: twoImagesJson })
+      .mockResolvedValueOnce({ code: 1, output: '' })
+      .mockResolvedValueOnce({ code: 0, output: '' })
+      .mockResolvedValueOnce({
+        code: 0,
+        output: JSON.stringify([{ package: `${repositoryPath}/worker`, version: digestA }]),
+      });
+
+    await expect(cleanupDockerImages(target, runGcloud)).rejects.toThrow(
+      `deleted 1 image(s) with 1 failure(s) [${imageA} (exit 1)]; remaining image(s): ${imageA}`,
+    );
+    expect(runGcloud).toHaveBeenCalledTimes(4);
+    expect(runGcloud).toHaveBeenNthCalledWith(2, deleteDockerImageArgs(imageA));
+    expect(runGcloud).toHaveBeenNthCalledWith(3, deleteDockerImageArgs(imageB));
+  });
+
+  it('throws when the initial list command fails', async () => {
+    const runGcloud = vi.fn<GcloudRunner>().mockResolvedValueOnce({ code: 1, output: '' });
+
+    await expect(cleanupDockerImages(target, runGcloud)).rejects.toThrow(
+      `Listing Artifact Registry images in ${repositoryPath} failed (gcloud exited with 1).`,
+    );
+    expect(runGcloud).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws when the re-list command fails after a delete failure', async () => {
+    const runGcloud = vi
+      .fn<GcloudRunner>()
+      .mockResolvedValueOnce({ code: 0, output: twoImagesJson })
+      .mockResolvedValueOnce({ code: 1, output: '' })
+      .mockResolvedValueOnce({ code: 0, output: '' })
+      .mockResolvedValueOnce({ code: 2, output: '' });
+
+    await expect(cleanupDockerImages(target, runGcloud)).rejects.toThrow(
+      `Re-listing Artifact Registry images in ${repositoryPath} failed (gcloud exited with 2).`,
+    );
+    expect(runGcloud).toHaveBeenCalledTimes(4);
   });
 });
