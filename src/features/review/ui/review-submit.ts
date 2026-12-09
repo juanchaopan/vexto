@@ -1,12 +1,13 @@
 'use client';
 
 // Submitting an answer (.docs/design/screens.md, 复习 and 错误的显示). Empty Translate answers
-// are not sent: `Select an option.` says what is missing. Speak and Spell submit directly even
-// without a recording or typed text, sending an empty submission that is judged incorrect.
+// are not sent: `Select an option.` says what is missing. Speak submits recorded audio (or an
+// empty answer when locally silent) automatically on release, while Speak's Submit button/Enter
+// and Spell submit an empty answer directly to be judged incorrect.
 // A sent answer gets a new operationId; then:
 //   - judged: the result row, and the answer stays read-only (Speak and Spell run the
 //     post-judgment word -> current example -> auto-advance chain, unlocked synchronously on
-//     submit/retry; Speak also suspends any cached microphone stream);
+//     release/submit/retry; Speak also suspends any cached microphone stream);
 //   - invalid (Speak): yellow `Couldn't hear a word. Try again.`, progress and counts unchanged,
 //     controls unlocked for re-recording;
 //   - no response: the answer stays read-only with `Not saved. Reconnect to check the result.`,
@@ -60,27 +61,25 @@ export const SELECT_OPTION = 'Select an option.';
 export const SUBMIT_FAILED = "Couldn't save your answer.";
 export const DELETED = 'This word was deleted.';
 
+/** Audio recorded on Hold-to-speak release, or null to submit an empty Speak answer. */
+export type SpeakSubmitPayload = { audio: Blob; mimeType: string } | null;
+
 function progressChanged(queryClient: QueryClient) {
   refreshReviewCounts(queryClient);
   queryClient.removeQueries({ queryKey: ['vocabulary'], type: 'inactive' });
   void queryClient.invalidateQueries({ queryKey: ['vocabulary'], refetchType: 'active' });
 }
 
-function buildSpeakSubmission(state: ReviewSession, question: SpeakQuestion): SentSubmission {
-  const audio = state.recorded?.blob ?? null;
-  const mimeType = state.recorded?.mimeType ?? null;
-  const operationId =
-    state.sent?.mode === 'speak' &&
-    state.sent.cardId === question.cardId &&
-    state.sent.audio === audio
-      ? state.sent.operationId
-      : crypto.randomUUID();
+function buildSpeakSubmission(
+  question: SpeakQuestion,
+  payload: SpeakSubmitPayload = null,
+): SentSubmission {
   return {
-    operationId,
+    operationId: crypto.randomUUID(),
     cardId: question.cardId,
     mode: 'speak',
-    audio,
-    mimeType,
+    audio: payload?.audio ?? null,
+    mimeType: payload?.mimeType ?? null,
   };
 }
 
@@ -89,7 +88,7 @@ function buildSubmission(
   question: Question,
 ): { submission: SentSubmission } | { missing: string } {
   if (question.mode === 'speak') {
-    return { submission: buildSpeakSubmission(state, question) };
+    return { submission: buildSpeakSubmission(question) };
   }
   if (question.mode === 'spell') {
     return {
@@ -118,7 +117,7 @@ function canRetrySubmission(state: ReviewSession, submission: SentSubmission): b
   if (isLocked(state) || isSpeakBusy(state)) {
     return false;
   }
-  return submission.mode !== 'speak' || (state.recorded?.blob ?? null) === submission.audio;
+  return submission.mode !== 'speak' || state.sent === submission;
 }
 
 function lockedFailureKind(error: unknown): 'offline' | 'changed' | null {
@@ -220,8 +219,10 @@ function handleSubmitFailure(
 }
 
 export type Answering = {
-  /** Sends the answer written, chosen or recorded, or says what is missing. */
+  /** Sends the answer written or chosen, or an empty Speak answer, or says what is missing. */
   submit(): void;
+  /** Sends a Speak recording (or empty answer when silent) directly on release. */
+  submitSpeak(payload: SpeakSubmitPayload): void;
   /** Sends the last submit again, as it was. */
   retry(): void;
 };
@@ -309,6 +310,13 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
         return;
       }
       void send(prepared.submission);
+    },
+    submitSpeak(payload: SpeakSubmitPayload) {
+      const state = session.getState();
+      if (question.mode !== 'speak' || isLocked(state) || isSpeakBusy(state)) {
+        return;
+      }
+      void send(buildSpeakSubmission(question, payload));
     },
     retry() {
       const state = session.getState();

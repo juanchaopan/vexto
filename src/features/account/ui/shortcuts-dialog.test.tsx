@@ -1,7 +1,7 @@
 // The keyboard shortcuts reference modal (.docs/design/screens.md, 浮层和对话框, 93): opens as
 // a native modal dialog, focuses the close button, traps Tab, renders all 6 shortcut groups
 // including literal `/` keycaps, closes on Escape/?/X/backdrop, and restores focus.
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
@@ -54,6 +54,15 @@ describe('ShortcutsDialog', () => {
     // Literal `/` in both Articles and Vocabulary "Focus search" rows renders as a <kbd> badge.
     const slashBadges = [...dialog.querySelectorAll('kbd')].filter((el) => el.textContent === '/');
     expect(slashBadges).toHaveLength(2);
+
+    // Review group shows Play example with `e` only (no recording playback shortcut).
+    const reviewSection = screen.getByRole('region', { name: 'Review' });
+    const playExampleLabel = within(reviewSection).getByText('Play example');
+    expect(playExampleLabel).toBeVisible();
+    expect(within(reviewSection).queryByText('Play example / recording')).toBeNull();
+    const playExampleRow = playExampleLabel.closest('li');
+    expect(playExampleRow).not.toBeNull();
+    expect([...playExampleRow!.querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['e']);
 
     // Tab and Shift+Tab remain trapped on the close button.
     await userEvent.keyboard('{Tab}');

@@ -123,9 +123,15 @@ function MainButton({ mode, retry }: { mode: ReviewableMode; retry: () => void }
   );
 }
 
-function Prompt({ question }: { question: Question }) {
+function Prompt({
+  question,
+  onAutoSubmitSpeak,
+}: {
+  question: Question;
+  onAutoSubmitSpeak: Answering['submitSpeak'];
+}) {
   if (question.mode === 'speak') {
-    return <SpeakPrompt question={question} />;
+    return <SpeakPrompt question={question} onAutoSubmit={onAutoSubmitSpeak} />;
   }
   if (question.mode === 'spell') {
     return <SpellPrompt question={question} />;
@@ -226,7 +232,7 @@ export function ReviewQuestion({ mode, question }: { mode: ReviewableMode; quest
       }}
     >
       <div className="flex-1 px-[3px] pt-2">
-        <Prompt question={question} />
+        <Prompt question={question} onAutoSubmitSpeak={answering.submitSpeak} />
         <ResultRow mode={mode} />
       </div>
       <div className="mt-3 flex items-center justify-between gap-2.5 border-t border-line pt-2.5">
