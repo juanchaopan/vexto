@@ -60,17 +60,35 @@ describe('vexto-billing-guard', () => {
     expect(await response.json()).toEqual({ status: 'ok' });
   });
 
-  it('disables billing when a pushed notification reports a cost above zero', async () => {
-    const response = await postNotification(0.07, 0.01);
+  it('disables billing when a pushed notification reports cost equal to the budget', async () => {
+    const response = await postNotification(1, 1);
 
     expect(response.status).toBe(204);
+    expect(billing.isBillingEnabled).toHaveBeenCalledWith('vexto-staging');
     expect(billing.disableBilling).toHaveBeenCalledWith('vexto-staging');
   });
 
-  it('keeps billing when a pushed notification reports no cost', async () => {
-    const response = await postNotification(0, 0.01);
+  it('disables billing when a pushed notification reports cost over the budget', async () => {
+    const response = await postNotification(1.05, 1);
 
     expect(response.status).toBe(204);
+    expect(billing.isBillingEnabled).toHaveBeenCalledWith('vexto-staging');
+    expect(billing.disableBilling).toHaveBeenCalledWith('vexto-staging');
+  });
+
+  it('keeps billing enabled when positive cost is still below the budget', async () => {
+    const response = await postNotification(0.17, 1);
+
+    expect(response.status).toBe(204);
+    expect(billing.isBillingEnabled).not.toHaveBeenCalled();
+    expect(billing.disableBilling).not.toHaveBeenCalled();
+  });
+
+  it('keeps billing enabled when a pushed notification reports no cost', async () => {
+    const response = await postNotification(0, 1);
+
+    expect(response.status).toBe(204);
+    expect(billing.isBillingEnabled).not.toHaveBeenCalled();
     expect(billing.disableBilling).not.toHaveBeenCalled();
   });
 
