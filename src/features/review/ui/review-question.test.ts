@@ -51,7 +51,7 @@ describe('resultRow', () => {
     },
   );
 
-  it('keeps incorrect, invalid, offline, and changed result rows unchanged', () => {
+  it('formats incorrect, invalid, offline, and changed result rows', () => {
     expect(
       resultRow(
         {
