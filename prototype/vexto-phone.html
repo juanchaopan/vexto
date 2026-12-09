@@ -1280,21 +1280,6 @@
           animation: none;
         }
       }
-      .recorded-bar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        padding: 4px 4px 4px 10px;
-        border: 1px solid var(--line);
-        border-radius: 4px;
-        background: var(--surface);
-        font-size: 12px;
-        color: var(--muted);
-      }
-      .recorded-bar span {
-        font-variant-numeric: tabular-nums;
-      }
       .submit-row {
         display: flex;
         align-items: center;
@@ -3327,7 +3312,6 @@
             recording: false,
             cancelling: false,
             recordElapsed: 0,
-            recordedSeconds: null,
             localError: null,
             feedback: null,
             result: null,
@@ -3358,18 +3342,12 @@
                 ? `${icon('loader-circle', 'spin')}Starting…`
                 : r.recording
                   ? `<span class="record-dot" aria-hidden="true"></span>${icon('mic')}Recording… ${timerText}`
-                  : r.recordedSeconds != null
-                    ? `${icon('mic')}Hold to re-record`
-                    : `${icon('mic')}Hold to speak`;
-          const recordedBar =
-            !busy && r.recordedSeconds != null
-              ? `<div class="recorded-bar"><span>Recorded · ${r.recordedSeconds.toFixed(1)}s</span><button class="flat" data-action="play-recording" aria-label="Play your recording" ${locked ? 'disabled' : ''}>${icon('play')}Play recording</button></div>`
-              : '';
+                  : `${icon('mic')}Hold to speak`;
           const localError = r.localError
             ? `<div class="inline-status error" role="alert">${icon('circle-alert')}<span>${esc(r.localError)}</span></div>`
             : '';
           const busyAttr = r.starting && !r.cancelling ? ' aria-busy="true"' : '';
-          return `<div class="speak-recorder"><button class="record-button${btnStateClass}" data-action="hold-record"${busyAttr} ${locked ? 'disabled' : ''}>${btnContent}</button>${recordedBar}${localError}</div>`;
+          return `<div class="speak-recorder"><button class="record-button${btnStateClass}" data-action="hold-record"${busyAttr} ${locked ? 'disabled' : ''}>${btnContent}</button>${localError}</div>`;
         }
         // After a wrong Translate answer the chosen option is marked wrong; the feedback names the right one.
         function reviewPage() {
@@ -3534,7 +3512,7 @@
             title: 'Review',
             items: [
               ['Hold to record (Speak)', ['Space']],
-              ['Play example / recording', ['e', 'or', 'p']],
+              ['Play example', ['e']],
               ['Replay in input (Spell)', ['Shift', '+', 'Enter']],
               ['Leave / focus input (Spell)', ['Esc', 'or', 'i']],
               ['Choose option (Translate)', ['1', '–', '4']],
@@ -4245,18 +4223,9 @@
           const r = s.review;
           const w = reviewWord();
           const i = modeIndex(r.mode);
-          if (r.mode === 'Speak') {
-            if (r.recordedSeconds == null) {
-              notify('Hold the button to record your answer.');
-              return;
-            }
-          } else if (r.mode === 'Spell') {
+          if (r.mode === 'Spell') {
             r.answer = app.querySelector('[data-answer]')?.value || '';
-            if (!r.answer.trim()) {
-              notify('Enter your answer.');
-              return;
-            }
-          } else if (r.option == null) {
+          } else if (r.mode === 'Translate' && r.option == null) {
             notify('Select an option.');
             return;
           }
@@ -4267,7 +4236,7 @@
           }
           const correct =
             r.mode === 'Speak'
-              ? true
+              ? false
               : r.mode === 'Spell'
                 ? w.forms.includes(normalise(r.answer))
                 : r.option === w.correct;
@@ -5300,25 +5269,13 @@
             'Speak: recording in progress',
             review('Speak', { recording: true, recordElapsed: 2 }),
           ],
-          [
-            'review-speak-recorded',
-            'Speak: recording ready to submit',
-            review('Speak', { recordedSeconds: 1.8 }),
-          ],
-          [
-            'review-speak-correct',
-            'Speak: correct',
-            review('Speak', { recordedSeconds: 1.8, feedback: 'correct' }),
-          ],
-          [
-            'review-speak-wrong',
-            'Speak: wrong',
-            review('Speak', { recordedSeconds: 1.8, feedback: 'incorrect' }),
-          ],
+          ['review-speak-recorded', 'Retired: Speak recorded clip bar removed in #69', null],
+          ['review-speak-correct', 'Speak: correct', review('Speak', { feedback: 'correct' })],
+          ['review-speak-wrong', 'Speak: wrong', review('Speak', { feedback: 'incorrect' })],
           [
             'review-speak-invalid',
             'Speak: invalid recording',
-            review('Speak', { recordedSeconds: 1.2, feedback: 'invalid' }),
+            review('Speak', { feedback: 'invalid' }),
           ],
           [
             'review-speak-mic-denied',
@@ -5328,7 +5285,7 @@
           [
             'review-speak-offline',
             'Speak: offline submit',
-            review('Speak', { recordedSeconds: 1.8, feedback: 'offline' }),
+            review('Speak', { feedback: 'offline' }),
           ],
           [
             'reader-keyboard-focus',
@@ -5390,10 +5347,24 @@
               st.dialog = { kind: 'shortcuts' };
             },
           ],
-        ].map(([name, title, apply, after]) => ({ name, title, apply, after }));
+          [
+            'review-speak-timeout',
+            'Speak: 10-second recording limit reached',
+            review('Speak', {
+              localError: 'Recording reached the 10s limit. Hold and try again.',
+            }),
+          ],
+        ].map(([name, title, apply, after], index) => ({
+          number: index + 1,
+          name,
+          title,
+          retired: apply == null,
+          apply,
+          after,
+        }));
 
         function show(name) {
-          const preset = PRESETS.find((x) => x.name === name);
+          const preset = PRESETS.find((x) => !x.retired && x.name === name);
           if (!preset) return false;
           clearTimeout(timer);
           clearTimeout(noticeTimer);
@@ -5410,7 +5381,11 @@
           return true;
         }
         window.vexto = {
-          presets: PRESETS.map(({ name, title }) => ({ name, title })),
+          presets: PRESETS.filter((x) => !x.retired).map(({ number, name, title }) => ({
+            number,
+            name,
+            title,
+          })),
           show,
           relayout,
         };

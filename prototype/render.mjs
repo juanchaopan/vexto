@@ -88,7 +88,8 @@ const presets = await page.evaluate(() => window.vexto.presets);
 const problems = [];
 
 for (const [index, preset] of presets.entries()) {
-  const file = `${String(index + 1).padStart(2, '0')}-${preset.name}.png`;
+  const num = preset.number ?? index + 1;
+  const file = `${String(num).padStart(2, '0')}-${preset.name}.png`;
   if (only && !only.has(preset.name)) continue;
   await page.setViewportSize(VIEWPORT);
   await page.goto('about:blank');
