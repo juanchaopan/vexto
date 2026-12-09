@@ -3376,7 +3376,7 @@
               ? `<div class="option-list">${w.options.map(option).join('')}</div>`
               : `<label class="small muted answer-label">Your answer<input class="answer" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-answer ${locked ? 'disabled' : ''} value="${esc(r.answer)}"></label>`;
           const feedback = {
-            correct: ['', r.result],
+            correct: ['', esc(r.result)],
             incorrect: [
               '',
               `${esc(translate ? w.options[w.correct] : w.word)} · Try again in 10 mins`,
@@ -4206,7 +4206,7 @@
         }
         const normalise = (t) => t.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
         // Moves one mode's progress after an answer; returns the result text of a right answer.
-        function moveProgress(x, correct) {
+        function moveProgress(x, correct, answerWord = null) {
           if (!correct) {
             x.round = Math.max(0, x.round - 1);
             x.mins = 10;
@@ -4215,9 +4215,8 @@
           const wait = REVIEW_STAGES[x.round];
           x.round += 1;
           x.mins = wait == null ? null : wait * 1440;
-          return wait == null
-            ? 'Correct · Complete'
-            : `Correct · Next review in ${duration(wait * 1440)}`;
+          const tail = wait == null ? 'Complete' : `Next review in ${duration(wait * 1440)}`;
+          return answerWord ? `Correct · ${answerWord} · ${tail}` : `Correct · ${tail}`;
         }
         function submitAnswer() {
           const r = s.review;
@@ -4240,7 +4239,7 @@
               : r.mode === 'Spell'
                 ? w.forms.includes(normalise(r.answer))
                 : r.option === w.correct;
-          r.result = moveProgress(w.m[i], correct);
+          r.result = moveProgress(w.m[i], correct, r.mode === 'Speak' ? w.word : null);
           r.feedback = correct ? 'correct' : 'incorrect';
           render();
         }
@@ -4811,8 +4810,13 @@
             st.review = Object.assign(nextQuestionFor(st, mode), extra);
             const { feedback, cardId } = st.review;
             if (!['correct', 'incorrect', 'changed'].includes(feedback)) return;
-            const progress = st.words.find((w) => w.id === cardId).m[modeIndex(mode)];
-            const result = moveProgress(progress, feedback !== 'incorrect');
+            const word = st.words.find((w) => w.id === cardId);
+            const progress = word.m[modeIndex(mode)];
+            const result = moveProgress(
+              progress,
+              feedback !== 'incorrect',
+              mode === 'Speak' ? word.word : null,
+            );
             if (feedback === 'correct') st.review.result = result;
           };
         // A state after a failed action: the notice with Retry over the screen the action left.
