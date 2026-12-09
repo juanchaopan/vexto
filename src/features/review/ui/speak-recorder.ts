@@ -1,14 +1,16 @@
 'use client';
 
-// Browser audio capture, audio session routing, session-scoped microphone pre-warming, playback
-// suspension, and local prechecks for Speak review (.docs/design/rules.md, Speak, and
-// .docs/design/screens.md, Speak): records natively with MediaRecorder without transcoding, sets
-// `navigator.audioSession.type` to `'auto'` before opening AudioContext, calling `getUserMedia`, or
-// reusing a cached stream, restores `'playback'` when entering a session, suspending for playback,
-// or releasing the microphone, reuses a warmed MediaStream across recordings within an active Speak
-// session, monitors peak and RMS levels with AudioContext + AnalyserNode (resuming if a route
-// transition suspends the context), enforces the 10-second maximum and 250-millisecond minimum,
-// rejects silent clips locally, and keeps audio only in memory. Automated tests can supply a
+// Browser audio capture, audio session routing, single-use microphone pre-warming, playback
+// suspension, complete teardown, and local prechecks for Speak review (.docs/design/rules.md,
+// Speak, and .docs/design/screens.md, Speak): records natively with MediaRecorder without
+// transcoding, sets `navigator.audioSession.type` to `'auto'` before opening AudioContext,
+// calling `getUserMedia`, or consuming a pre-warmed stream, restores `'playback'` when entering a
+// session, suspending for playback, completing or cancelling a recording, or releasing the
+// microphone, consumes each pre-warmed MediaStream at most once so subsequent recordings acquire a
+// fresh stream after prior AudioContext/MediaRecorder/track teardown, monitors peak and RMS levels
+// with AudioContext + AnalyserNode (resuming if a route transition suspends the context), enforces
+// the 10-second timeout and 250-millisecond minimum, classifies silent clips so callers can
+// auto-submit an empty answer, and keeps audio only in memory. Automated tests can supply a
 // deterministic controller via `globalThis.__vextoSpeakRecorder`.
 import { setAudioSessionType } from '../../../lib/ui/audio-session.ts';
 
@@ -19,19 +21,23 @@ export const SILENCE_PEAK_THRESHOLD = 0.02;
 
 export const MIC_ACCESS_ERROR = 'Microphone access is needed for Speak review.';
 export const TOO_SHORT_ERROR = 'Recording was too short. Hold and try again.';
-export const NO_SPEECH_ERROR = 'No speech detected. Try again.';
+export const TIMEOUT_ERROR = 'Recording reached the 10s limit. Hold and try again.';
 
 const METER_INTERVAL_MS = 50;
+const CANCEL_STOP_TIMEOUT_MS = 150;
+export const STOP_TIMEOUT_MS = 1_000;
 const PREFERRED_MIMES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'] as const;
 
 export type RecordedClip = {
   blob: Blob;
   mimeType: string;
   durationSeconds: number;
-  objectUrl: string;
 };
 
-export type RecordingOutcome = { ok: true; clip: RecordedClip } | { ok: false; message: string };
+export type RecordingOutcome =
+  | { ok: true; kind: 'clip'; clip: RecordedClip }
+  | { ok: true; kind: 'silent' }
+  | { ok: false; reason: 'too-short' | 'timeout' | 'mic'; message: string };
 
 export type ActiveRecording = {
   stop(): Promise<RecordingOutcome>;
@@ -51,13 +57,6 @@ export type SpeakRecorderController = {
 export type SpeakRecorderWindow = typeof globalThis & {
   __vextoSpeakRecorder?: SpeakRecorderController;
 };
-
-/** Releases the in-memory object URL of a recorded clip when it is replaced or discarded. */
-export function revokeClip(clip: RecordedClip | null): void {
-  if (clip?.objectUrl && typeof URL.revokeObjectURL === 'function') {
-    URL.revokeObjectURL(clip.objectUrl);
-  }
-}
 
 function pickMimeType(): string {
   if (typeof MediaRecorder.isTypeSupported !== 'function') {
@@ -86,7 +85,10 @@ function hasBrowserCaptureSupport(): boolean {
 
 function isStreamLive(stream: MediaStream): boolean {
   const tracks = stream.getTracks();
-  return tracks.length > 0 && tracks.every((track) => track.readyState !== 'ended');
+  return (
+    tracks.length > 0 &&
+    tracks.every((track) => track.readyState === 'live' && track.enabled !== false && !track.muted)
+  );
 }
 
 function requestAudioStream(): Promise<MediaStream> {
@@ -102,35 +104,38 @@ type InFlightAudioRequest = {
   generation: number;
   fromWarm: boolean;
   waiters: number;
+  consumed: boolean;
   promise: Promise<MediaStream>;
 };
 
-// Session-scoped microphone state shared across Speak recordings until the user leaves or hides
-// the Speak screen. A monotonic generation prevents late getUserMedia resolutions from leaking
-// tracks after releaseSpeakMicrophone() or suspendSpeakMicrophoneForPlayback().
+// Session-scoped microphone state. A pre-warmed stream is cached untouched until consumed by one
+// recording or cleared on playback/release; a monotonic generation prevents late getUserMedia
+// resolutions from leaking tracks after releaseSpeakMicrophone() or
+// suspendSpeakMicrophoneForPlayback().
 let sessionActive = false;
 let sessionGeneration = 0;
 let cachedStream: MediaStream | null = null;
 let cachedStreamCleanup: (() => void) | null = null;
 let inFlightWarmPromise: Promise<void> | null = null;
 let inFlightAudioRequest: InFlightAudioRequest | null = null;
-const activeRecorderStreams = new Map<MediaStream, number>();
+let activeCaptureCount = 0;
+let activeRecorderCount = 0;
+const pendingTeardowns = new Set<Promise<void>>();
+const activeRecordingForceReleases = new Set<() => void>();
 
-function retainRecorderStream(stream: MediaStream): void {
-  activeRecorderStreams.set(stream, (activeRecorderStreams.get(stream) ?? 0) + 1);
+function isMicrophoneBusy(): boolean {
+  return (
+    activeCaptureCount > 0 ||
+    activeRecorderCount > 0 ||
+    inFlightAudioRequest !== null ||
+    cachedStream !== null
+  );
 }
 
-function unretainRecorderStream(stream: MediaStream): void {
-  const remaining = (activeRecorderStreams.get(stream) ?? 0) - 1;
-  if (remaining > 0) {
-    activeRecorderStreams.set(stream, remaining);
-  } else {
-    activeRecorderStreams.delete(stream);
+function restorePlaybackIfIdle(expectedGeneration: number): void {
+  if (sessionGeneration === expectedGeneration && !isMicrophoneBusy()) {
+    setAudioSessionType('playback');
   }
-}
-
-function hasActiveRecorders(stream: MediaStream): boolean {
-  return (activeRecorderStreams.get(stream) ?? 0) > 0;
 }
 
 function detachCachedStreamListeners(): void {
@@ -156,6 +161,7 @@ function setCachedStream(stream: MediaStream): void {
   const onEnded = () => {
     if (cachedStream === stream) {
       clearCachedStream();
+      restorePlaybackIfIdle(sessionGeneration);
     }
   };
   const unsubscribers: Array<() => void> = [];
@@ -174,7 +180,7 @@ function setCachedStream(stream: MediaStream): void {
   };
 }
 
-function getLiveCachedStream(): MediaStream | null {
+function peekLiveCachedStream(): MediaStream | null {
   if (!cachedStream) {
     return null;
   }
@@ -185,37 +191,55 @@ function getLiveCachedStream(): MediaStream | null {
   return cachedStream;
 }
 
-function cacheOrReuseStream(stream: MediaStream): MediaStream {
-  const existing = getLiveCachedStream();
-  if (existing) {
-    if (existing !== stream) {
-      stopTracks(stream);
-    }
-    return existing;
+// Transfers exclusive single-use ownership of a pre-warmed stream to one recording so it is never
+// reused after a MediaRecorder or AudioContext has been attached to it.
+function takeLiveCachedStream(): MediaStream | null {
+  const stream = peekLiveCachedStream();
+  if (!stream) {
+    return null;
   }
-  setCachedStream(stream);
+  cachedStream = null;
+  detachCachedStreamListeners();
   return stream;
 }
 
-function discardStream(stream: MediaStream): void {
-  if (hasActiveRecorders(stream)) {
-    return;
-  }
-  if (cachedStream === stream) {
-    clearCachedStream();
-    return;
-  }
-  stopTracks(stream);
+function createPendingTeardown(): { complete: () => void } {
+  let resolveTeardown!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    resolveTeardown = resolve;
+  });
+  pendingTeardowns.add(promise);
+  let completed = false;
+  return {
+    complete() {
+      if (completed) {
+        return;
+      }
+      completed = true;
+      pendingTeardowns.delete(promise);
+      resolveTeardown();
+    },
+  };
 }
 
-function releaseRecordingStream(stream: MediaStream): void {
-  if (hasActiveRecorders(stream)) {
-    return;
+function waitForPendingTeardown(): Promise<void> {
+  if (pendingTeardowns.size === 0) {
+    return Promise.resolve();
   }
-  if (sessionActive && cachedStream === stream) {
-    return;
-  }
-  stopTracks(stream);
+  const snapshot = [...pendingTeardowns];
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finishWait = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finishWait, CANCEL_STOP_TIMEOUT_MS);
+    void Promise.all(snapshot).then(finishWait);
+  });
 }
 
 /** Reports whether a Speak review microphone session is currently active. */
@@ -228,12 +252,36 @@ export function hasWarmSpeakMicrophone(): boolean {
   return sessionActive && cachedStream !== null && isStreamLive(cachedStream);
 }
 
-function adoptCapturedStream(fetched: MediaStream, captureGeneration: number): MediaStream {
+function cacheWarmStream(fetched: MediaStream): MediaStream {
+  const existing = peekLiveCachedStream();
+  if (existing) {
+    if (existing !== fetched) {
+      stopTracks(fetched);
+    }
+    return existing;
+  }
+  setCachedStream(fetched);
+  return fetched;
+}
+
+function adoptCapturedStream(
+  fetched: MediaStream,
+  captureGeneration: number,
+  entry: InFlightAudioRequest,
+): MediaStream {
   if (sessionGeneration !== captureGeneration || !isStreamLive(fetched)) {
     stopTracks(fetched);
     throw new Error(MIC_ACCESS_ERROR);
   }
-  return sessionActive ? cacheOrReuseStream(fetched) : fetched;
+  // Streams handed to active recording waiters are consumed once and never cached.
+  if (entry.waiters > 0) {
+    return fetched;
+  }
+  if (entry.fromWarm && sessionActive) {
+    return cacheWarmStream(fetched);
+  }
+  stopTracks(fetched);
+  throw new Error(MIC_ACCESS_ERROR);
 }
 
 function getOrStartAudioRequest(generation: number, fromWarm: boolean): InFlightAudioRequest {
@@ -244,19 +292,24 @@ function getOrStartAudioRequest(generation: number, fromWarm: boolean): InFlight
     generation,
     fromWarm,
     waiters: 0,
-    promise: requestAudioStream()
-      .then(
-        (stream) => adoptCapturedStream(stream, generation),
-        () => {
-          throw new Error(MIC_ACCESS_ERROR);
-        },
-      )
-      .finally(() => {
-        if (inFlightAudioRequest === entry) {
-          inFlightAudioRequest = null;
-        }
-      }),
+    consumed: false,
+    promise: Promise.resolve() as unknown as Promise<MediaStream>,
   };
+  entry.promise = requestAudioStream()
+    .then(
+      (stream) => adoptCapturedStream(stream, generation, entry),
+      () => {
+        throw new Error(MIC_ACCESS_ERROR);
+      },
+    )
+    .finally(() => {
+      if (inFlightAudioRequest === entry) {
+        inFlightAudioRequest = null;
+      }
+      if (entry.fromWarm && entry.waiters === 0) {
+        restorePlaybackIfIdle(generation);
+      }
+    });
   // Prevent unhandled rejections if every consumer stops observing after a generation reset.
   entry.promise.catch(() => undefined);
   inFlightAudioRequest = entry;
@@ -298,17 +351,24 @@ function warmWithController(
 }
 
 function warmBrowserMicrophone(generation: number): Promise<void> {
-  if (getLiveCachedStream() || !hasBrowserCaptureSupport()) {
+  if (peekLiveCachedStream() || !hasBrowserCaptureSupport()) {
     return Promise.resolve();
   }
-  return trackWarm(generation, () =>
-    getOrStartAudioRequest(generation, true).promise.then(() => undefined),
-  );
+  return trackWarm(generation, async () => {
+    if (pendingTeardowns.size > 0) {
+      await waitForPendingTeardown();
+      if (!sessionActive || sessionGeneration !== generation || peekLiveCachedStream()) {
+        return;
+      }
+    }
+    await getOrStartAudioRequest(generation, true).promise;
+  });
 }
 
 /**
- * Starts or reuses a session-scoped microphone stream so pressing Hold to speak begins recording
- * immediately. Failures are silently ignored so permission errors only surface on an active hold.
+ * Pre-warms a single untouched microphone stream for the active Speak session so the next
+ * Hold to speak starts recording without getUserMedia latency. Failures are silently ignored so
+ * permission errors only surface on an active hold.
  */
 export function warmSpeakMicrophone(): Promise<void> {
   const controller = getController();
@@ -324,12 +384,15 @@ function resetMicrophoneCapture(): void {
   inFlightWarmPromise = null;
   inFlightAudioRequest = null;
   clearCachedStream();
+  for (const forceRelease of [...activeRecordingForceReleases]) {
+    forceRelease();
+  }
   setAudioSessionType('playback');
 }
 
 /**
  * Marks a Speak review session active and requests `'playback'` audio routing without opening the
- * microphone, so a direct hold can still cache its acquired stream for same-question re-recording.
+ * microphone, keeping example playback at full media volume until pre-warming or recording.
  */
 export function activateSpeakMicrophoneSession(): void {
   sessionActive = true;
@@ -387,6 +450,17 @@ function frameLevels(samples: Float32Array): { peak: number; rms: number } {
   return { peak, rms: Math.sqrt(sumSquares / samples.length) };
 }
 
+function disconnectNode(node: AudioNode | null): void {
+  if (!node || typeof node.disconnect !== 'function') {
+    return;
+  }
+  try {
+    node.disconnect();
+  } catch {
+    // Ignore disconnect errors while releasing the audio meter.
+  }
+}
+
 function closeAudioContext(context: AudioContext | null): void {
   if (!context || context.state === 'closed') {
     return;
@@ -430,13 +504,17 @@ function createAudioMeter(stream: MediaStream, context: AudioContext | null): Au
   if (!context) {
     return noopMeter;
   }
+  let source: MediaStreamAudioSourceNode | null = null;
+  let analyser: AnalyserNode | null = null;
   try {
-    const source = context.createMediaStreamSource(stream);
-    const analyser = context.createAnalyser();
-    analyser.fftSize = 2048;
-    source.connect(analyser);
+    const mediaSource = context.createMediaStreamSource(stream);
+    source = mediaSource;
+    const node = context.createAnalyser();
+    analyser = node;
+    node.fftSize = 2048;
+    mediaSource.connect(node);
 
-    const buffer = new Float32Array(analyser.fftSize);
+    const buffer = new Float32Array(node.fftSize);
     let sampled = false;
     let maxPeak = 0;
     let maxRms = 0;
@@ -447,7 +525,11 @@ function createAudioMeter(stream: MediaStream, context: AudioContext | null): Au
       if (context.state !== 'running') {
         return;
       }
-      analyser.getFloatTimeDomainData(buffer);
+      try {
+        node.getFloatTimeDomainData(buffer);
+      } catch {
+        return;
+      }
       const { peak, rms } = frameLevels(buffer);
       if (peak > maxPeak) {
         maxPeak = peak;
@@ -469,10 +551,14 @@ function createAudioMeter(stream: MediaStream, context: AudioContext | null): Au
         }
         closed = true;
         clearInterval(timer);
+        disconnectNode(source);
+        disconnectNode(analyser);
         closeAudioContext(context);
       },
     };
   } catch {
+    disconnectNode(source);
+    disconnectNode(analyser);
     closeAudioContext(context);
     return noopMeter;
   }
@@ -485,54 +571,157 @@ function evaluateRecording(
   silent: boolean,
 ): RecordingOutcome {
   if (durationMs < MIN_RECORD_MS) {
-    return { ok: false, message: TOO_SHORT_ERROR };
+    return { ok: false, reason: 'too-short', message: TOO_SHORT_ERROR };
   }
   if (silent) {
-    return { ok: false, message: NO_SPEECH_ERROR };
+    return { ok: true, kind: 'silent' };
   }
   const blob = new Blob(chunks, { type: mimeType });
   if (blob.size === 0) {
-    return { ok: false, message: TOO_SHORT_ERROR };
+    return { ok: false, reason: 'too-short', message: TOO_SHORT_ERROR };
   }
   return {
     ok: true,
+    kind: 'clip',
     clip: {
       blob,
       mimeType,
       durationSeconds: durationMs / 1000,
-      objectUrl: URL.createObjectURL(blob),
     },
   };
 }
 
-function stopMediaRecorder(recorder: MediaRecorder): Promise<void> {
+type StopResult = 'stopped' | 'error' | 'timeout' | 'aborted';
+
+type StopRecorderHandle = {
+  finishedSynchronously: boolean;
+  abort: () => void;
+};
+
+// Stops a MediaRecorder and invokes onDone once with the stop outcome. Returns whether it
+// finished synchronously and an abort callback that immediately settles an in-flight stop.
+function stopRecorder(
+  recorder: MediaRecorder,
+  onDone: (result: StopResult) => void,
+  timeoutMs: number,
+): StopRecorderHandle {
   if (recorder.state === 'inactive') {
-    return Promise.resolve();
+    onDone('stopped');
+    return { finishedSynchronously: true, abort: () => {} };
   }
-  return new Promise((resolve, reject) => {
-    const cleanup = () => {
-      recorder.removeEventListener('stop', done);
-      recorder.removeEventListener('error', done);
-    };
-    const done = () => {
-      cleanup();
-      resolve();
-    };
-    recorder.addEventListener('stop', done);
-    recorder.addEventListener('error', done);
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const cleanup = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    recorder.removeEventListener('stop', onStop);
+    recorder.removeEventListener('error', onError);
+  };
+
+  const settle = (result: StopResult) => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    cleanup();
+    onDone(result);
+  };
+
+  const onStop = () => settle('stopped');
+  const onError = () => settle('error');
+
+  recorder.addEventListener('stop', onStop);
+  recorder.addEventListener('error', onError);
+  try {
+    recorder.stop();
+  } catch {
+    settle('error');
+  }
+  if (settled) {
+    return { finishedSynchronously: true, abort: () => {} };
+  }
+  timer = setTimeout(() => settle('timeout'), timeoutMs);
+  return {
+    finishedSynchronously: false,
+    abort: () => settle('aborted'),
+  };
+}
+
+function stopRecorderQuietly(recorder: MediaRecorder): void {
+  if (recorder.state !== 'inactive') {
     try {
       recorder.stop();
-    } catch (error) {
-      cleanup();
-      reject(error instanceof Error ? error : new Error(MIC_ACCESS_ERROR));
+    } catch {
+      // Ignore secondary stop errors while force-releasing or recovering from a recorder failure.
     }
+  }
+}
+
+function stopMediaRecorder(
+  recorder: MediaRecorder,
+  hasFailed: () => boolean,
+  timeoutMs: number,
+): { promise: Promise<void>; abort: () => void } {
+  if (hasFailed()) {
+    stopRecorderQuietly(recorder);
+    return {
+      promise: Promise.reject(new Error(MIC_ACCESS_ERROR)),
+      abort: () => {},
+    };
+  }
+  let abortStop = () => {};
+  const promise = new Promise<void>((resolve, reject) => {
+    const handle = stopRecorder(
+      recorder,
+      (result) => {
+        if (result === 'stopped' && !hasFailed()) {
+          resolve();
+        } else {
+          reject(new Error(MIC_ACCESS_ERROR));
+        }
+      },
+      timeoutMs,
+    );
+    abortStop = handle.abort;
   });
+  return { promise, abort: abortStop };
+}
+
+// Waits for MediaRecorder to finish stopping before releasing tracks on cancel so hardware audio
+// units tear down cleanly. Calls onFinished synchronously if the recorder stops synchronously;
+// otherwise tracks the async teardown with a bounded safety timeout and returns an abort handle.
+function stopRecorderForCancel(
+  recorder: MediaRecorder,
+  onFinished: () => void,
+  timeoutMs: number,
+): { abort: () => void; teardown: { complete: () => void } | null } {
+  let teardown: { complete: () => void } | null = null;
+  const handle = stopRecorder(
+    recorder,
+    () => {
+      try {
+        onFinished();
+      } finally {
+        teardown?.complete();
+      }
+    },
+    timeoutMs,
+  );
+  if (!handle.finishedSynchronously) {
+    teardown = createPendingTeardown();
+  }
+  return { abort: handle.abort, teardown };
 }
 
 function openRecorder(stream: MediaStream): {
   recorder: MediaRecorder;
   chosenMime: string;
   chunks: Blob[];
+  hasFailed: () => boolean;
+  cleanup: () => void;
 } {
   const chosenMime = pickMimeType();
   try {
@@ -540,27 +729,42 @@ function openRecorder(stream: MediaStream): {
       ? new MediaRecorder(stream, { mimeType: chosenMime })
       : new MediaRecorder(stream);
     const chunks: Blob[] = [];
-    recorder.addEventListener('dataavailable', (event) => {
+    let failed = false;
+    const onDataAvailable = (event: BlobEvent) => {
       if (event.data.size > 0) {
         chunks.push(event.data);
       }
-    });
+    };
+    const onError = () => {
+      failed = true;
+    };
+    recorder.addEventListener('dataavailable', onDataAvailable);
+    recorder.addEventListener('error', onError);
     recorder.start();
-    return { recorder, chosenMime, chunks };
+    return {
+      recorder,
+      chosenMime,
+      chunks,
+      hasFailed: () => failed,
+      cleanup: () => {
+        recorder.removeEventListener('dataavailable', onDataAvailable);
+        recorder.removeEventListener('error', onError);
+      },
+    };
   } catch {
     throw new Error(MIC_ACCESS_ERROR);
   }
 }
 
-type AcquiredStream = {
-  stream: MediaStream;
-  remainingWaiters: number;
-};
+function isCaptureCancelled(captureGeneration: number, signal?: AbortSignal): boolean {
+  return Boolean(signal?.aborted) || sessionGeneration !== captureGeneration;
+}
 
 async function awaitAudioRequest(
   entry: InFlightAudioRequest,
   captureGeneration: number,
-): Promise<AcquiredStream> {
+  signal?: AbortSignal,
+): Promise<MediaStream> {
   entry.waiters += 1;
   let stream: MediaStream;
   try {
@@ -568,76 +772,287 @@ async function awaitAudioRequest(
   } finally {
     entry.waiters -= 1;
   }
-  if (sessionGeneration !== captureGeneration || !isStreamLive(stream)) {
+  if (entry.consumed) {
+    if (isCaptureCancelled(captureGeneration, signal)) {
+      throw new Error(MIC_ACCESS_ERROR);
+    }
+    return awaitAudioRequest(
+      getOrStartAudioRequest(captureGeneration, false),
+      captureGeneration,
+      signal,
+    );
+  }
+  if (isCaptureCancelled(captureGeneration, signal) || !isStreamLive(stream)) {
     if (entry.waiters === 0) {
-      releaseRecordingStream(stream);
+      stopTracks(stream);
     }
     throw new Error(MIC_ACCESS_ERROR);
   }
-  return { stream, remainingWaiters: entry.waiters };
+  entry.consumed = true;
+  return stream;
 }
 
 async function awaitOrRetryExistingRequest(
   existing: InFlightAudioRequest,
   captureGeneration: number,
   signal?: AbortSignal,
-): Promise<AcquiredStream> {
+): Promise<MediaStream> {
   try {
-    return await awaitAudioRequest(existing, captureGeneration);
+    return await awaitAudioRequest(existing, captureGeneration, signal);
   } catch (error) {
     // A non-gesture warm can fail where a fresh request under the active user gesture succeeds.
-    if (!existing.fromWarm || signal?.aborted || sessionGeneration !== captureGeneration) {
+    if (!existing.fromWarm || existing.consumed || isCaptureCancelled(captureGeneration, signal)) {
       throw error;
     }
-    const warmed = getLiveCachedStream();
+    const warmed = takeLiveCachedStream();
     if (warmed) {
       setAudioSessionType('auto');
-      return { stream: warmed, remainingWaiters: 0 };
+      return warmed;
     }
-    return awaitAudioRequest(getOrStartAudioRequest(captureGeneration, false), captureGeneration);
+    return awaitAudioRequest(
+      getOrStartAudioRequest(captureGeneration, false),
+      captureGeneration,
+      signal,
+    );
   }
 }
 
 function acquireRecordingStream(
   captureGeneration: number,
   signal?: AbortSignal,
-): Promise<AcquiredStream> {
+): Promise<MediaStream> {
   const existing =
     inFlightAudioRequest?.generation === captureGeneration ? inFlightAudioRequest : null;
   if (existing) {
     return awaitOrRetryExistingRequest(existing, captureGeneration, signal);
   }
-  if (signal?.aborted || sessionGeneration !== captureGeneration) {
+  if (isCaptureCancelled(captureGeneration, signal)) {
     return Promise.reject(new Error(MIC_ACCESS_ERROR));
   }
-  return awaitAudioRequest(getOrStartAudioRequest(captureGeneration, false), captureGeneration);
+  return awaitAudioRequest(
+    getOrStartAudioRequest(captureGeneration, false),
+    captureGeneration,
+    signal,
+  );
 }
 
-async function obtainRecordingStream(
-  captureGeneration: number,
-  audioContext: AudioContext | null,
-  signal?: AbortSignal,
-): Promise<AcquiredStream> {
-  const existing = getLiveCachedStream();
-  if (existing) {
-    setAudioSessionType('auto');
-    return { stream: existing, remainingWaiters: 0 };
-  }
-  let acquired: AcquiredStream;
+type RecordingSession = {
+  stream: MediaStream;
+  recorder: MediaRecorder;
+  chosenMime: string;
+  chunks: Blob[];
+  hasFailed: () => boolean;
+  cleanupRecorder: () => void;
+  meter: AudioMeter;
+  captureGeneration: number;
+  onAutoStop: (outcome: RecordingOutcome) => void;
+};
+
+// Samples and closes the meter synchronously before any await so callers inside a
+// pointerup/keyup gesture can unlock speech playback without corrupting the last sample.
+function sampleAndCloseMeter(meter: AudioMeter, autoStopped: boolean): boolean {
+  let silent = false;
   try {
-    acquired = await acquireRecordingStream(captureGeneration, signal);
-  } catch (error) {
-    closeAudioContext(audioContext);
-    throw error;
-  }
-  if (signal?.aborted) {
-    closeAudioContext(audioContext);
-    if (acquired.remainingWaiters === 0) {
-      releaseRecordingStream(acquired.stream);
+    if (!autoStopped) {
+      meter.sample();
+      silent = meter.isSilent();
     }
-    throw new Error(MIC_ACCESS_ERROR);
+  } finally {
+    meter.close();
   }
-  return acquired;
+  return silent;
+}
+
+async function finalizeRecordingOutcome(
+  session: Pick<RecordingSession, 'recorder' | 'chosenMime' | 'chunks'>,
+  stopPromise: Promise<void>,
+  durationMs: number,
+  silent: boolean,
+  autoStopped: boolean,
+  onSettled: () => void,
+): Promise<RecordingOutcome> {
+  try {
+    if (autoStopped) {
+      await stopPromise.catch(() => undefined);
+      return { ok: false, reason: 'timeout', message: TIMEOUT_ERROR };
+    }
+    try {
+      await stopPromise;
+    } catch {
+      return { ok: false, reason: 'mic', message: MIC_ACCESS_ERROR };
+    }
+    const mimeType =
+      session.recorder.mimeType || session.chosenMime || session.chunks[0]?.type || 'audio/webm';
+    return evaluateRecording(session.chunks, mimeType, durationMs, silent);
+  } finally {
+    onSettled();
+  }
+}
+
+function scheduleAutoStop(
+  isCancelled: () => boolean,
+  finishAuto: () => Promise<RecordingOutcome>,
+  onAutoStop: (outcome: RecordingOutcome) => void,
+): ReturnType<typeof setTimeout> {
+  return setTimeout(() => {
+    if (isCancelled()) {
+      return;
+    }
+    void finishAuto()
+      .then((outcome) => {
+        if (!isCancelled()) {
+          onAutoStop(outcome);
+        }
+      })
+      .catch(() => {
+        if (!isCancelled()) {
+          onAutoStop({ ok: false, reason: 'mic', message: MIC_ACCESS_ERROR });
+        }
+      });
+  }, MAX_RECORD_MS);
+}
+
+type PendingStopState = {
+  teardown: { complete: () => void } | null;
+  abort: (() => void) | null;
+};
+
+function startCancelTeardown(
+  recorder: MediaRecorder,
+  pending: PendingStopState,
+  releaseStreamOnce: () => void,
+): void {
+  const cancelHandle = stopRecorderForCancel(
+    recorder,
+    () => {
+      pending.abort = null;
+      pending.teardown = null;
+      releaseStreamOnce();
+    },
+    CANCEL_STOP_TIMEOUT_MS,
+  );
+  if (cancelHandle.teardown) {
+    pending.abort = cancelHandle.abort;
+    pending.teardown = cancelHandle.teardown;
+  }
+}
+
+function createActiveRecording(session: RecordingSession): ActiveRecording {
+  const { stream, recorder, hasFailed, cleanupRecorder, meter, captureGeneration, onAutoStop } =
+    session;
+  const startedAt = Date.now();
+  let stopPromise: Promise<RecordingOutcome> | null = null;
+  let cancelled = false;
+  let streamReleased = false;
+  const pending: PendingStopState = { teardown: null, abort: null };
+
+  const releaseStreamOnce = () => {
+    if (streamReleased) {
+      return;
+    }
+    streamReleased = true;
+    activeRecordingForceReleases.delete(forceRelease);
+    cleanupRecorder();
+    activeRecorderCount -= 1;
+    stopTracks(stream);
+    restorePlaybackIfIdle(captureGeneration);
+  };
+
+  const forceRelease = () => {
+    cancelled = true;
+    clearTimeout(maxTimer);
+    meter.close();
+    const abort = pending.abort;
+    pending.abort = null;
+    if (abort) {
+      abort();
+    } else {
+      stopRecorderQuietly(recorder);
+    }
+    releaseStreamOnce();
+    pending.teardown?.complete();
+    pending.teardown = null;
+  };
+
+  activeRecordingForceReleases.add(forceRelease);
+
+  const finish = (autoStopped: boolean): Promise<RecordingOutcome> => {
+    if (stopPromise) {
+      return stopPromise;
+    }
+    if (cancelled) {
+      return Promise.resolve({ ok: false, reason: 'too-short', message: TOO_SHORT_ERROR });
+    }
+    clearTimeout(maxTimer);
+    const durationMs = autoStopped ? MAX_RECORD_MS : Date.now() - startedAt;
+    const silent = sampleAndCloseMeter(meter, autoStopped);
+    const teardown = createPendingTeardown();
+    pending.teardown = teardown;
+    const stopHandle = stopMediaRecorder(
+      recorder,
+      hasFailed,
+      autoStopped ? CANCEL_STOP_TIMEOUT_MS : STOP_TIMEOUT_MS,
+    );
+    pending.abort = stopHandle.abort;
+
+    stopPromise = finalizeRecordingOutcome(
+      session,
+      stopHandle.promise,
+      durationMs,
+      silent,
+      autoStopped,
+      () => {
+        pending.abort = null;
+        releaseStreamOnce();
+        teardown.complete();
+        if (pending.teardown === teardown) {
+          pending.teardown = null;
+        }
+      },
+    );
+    return stopPromise;
+  };
+
+  const maxTimer = scheduleAutoStop(
+    () => cancelled,
+    () => finish(true),
+    onAutoStop,
+  );
+
+  return {
+    stop: () => finish(false),
+    cancel() {
+      if (cancelled) {
+        return;
+      }
+      if (stopPromise) {
+        forceRelease();
+        return;
+      }
+      cancelled = true;
+      clearTimeout(maxTimer);
+      meter.close();
+      startCancelTeardown(recorder, pending, releaseStreamOnce);
+    },
+  };
+}
+
+async function obtainValidatedStream(
+  captureGeneration: number,
+  signal?: AbortSignal,
+): Promise<MediaStream> {
+  if (pendingTeardowns.size > 0) {
+    await waitForPendingTeardown();
+    if (isCaptureCancelled(captureGeneration, signal)) {
+      throw new Error(MIC_ACCESS_ERROR);
+    }
+    setAudioSessionType('auto');
+  }
+  const prewarmed = takeLiveCachedStream();
+  if (prewarmed) {
+    return prewarmed;
+  }
+  return acquireRecordingStream(captureGeneration, signal);
 }
 
 async function startBrowserRecording(
@@ -647,90 +1062,44 @@ async function startBrowserRecording(
   if (signal?.aborted || !hasBrowserCaptureSupport()) {
     throw new Error(MIC_ACCESS_ERROR);
   }
-  setAudioSessionType('auto');
-  const audioContext = openAudioContext();
-  const { stream, remainingWaiters } = await obtainRecordingStream(
-    sessionGeneration,
-    audioContext,
-    signal,
-  );
-  resumeAudioContextIfNeeded(audioContext);
-  let recording: ReturnType<typeof openRecorder>;
+  const captureGeneration = sessionGeneration;
+  activeCaptureCount += 1;
+  let audioContext: AudioContext | null = null;
+  let stream: MediaStream | null = null;
+  let started = false;
   try {
-    recording = openRecorder(stream);
-  } catch (error) {
-    closeAudioContext(audioContext);
-    if (remainingWaiters === 0) {
-      discardStream(stream);
+    setAudioSessionType('auto');
+    audioContext = openAudioContext();
+    stream = await obtainValidatedStream(captureGeneration, signal);
+    if (isCaptureCancelled(captureGeneration, signal)) {
+      throw new Error(MIC_ACCESS_ERROR);
     }
-    throw error;
+    resumeAudioContextIfNeeded(audioContext);
+    const recording = openRecorder(stream);
+    const meter = createAudioMeter(stream, audioContext);
+    activeRecorderCount += 1;
+    started = true;
+    return createActiveRecording({
+      stream,
+      recorder: recording.recorder,
+      chosenMime: recording.chosenMime,
+      chunks: recording.chunks,
+      hasFailed: recording.hasFailed,
+      cleanupRecorder: recording.cleanup,
+      meter,
+      captureGeneration,
+      onAutoStop,
+    });
+  } finally {
+    activeCaptureCount -= 1;
+    if (!started) {
+      closeAudioContext(audioContext);
+      if (stream) {
+        stopTracks(stream);
+      }
+      restorePlaybackIfIdle(captureGeneration);
+    }
   }
-  retainRecorderStream(stream);
-  const { recorder, chosenMime, chunks } = recording;
-  const meter = createAudioMeter(stream, audioContext);
-  const startedAt = Date.now();
-  let stopPromise: Promise<RecordingOutcome> | null = null;
-  let streamReleased = false;
-
-  const releaseStreamOnce = () => {
-    if (streamReleased) {
-      return;
-    }
-    streamReleased = true;
-    unretainRecorderStream(stream);
-    releaseRecordingStream(stream);
-  };
-
-  const finish = (autoStopped: boolean): Promise<RecordingOutcome> => {
-    if (stopPromise) {
-      return stopPromise;
-    }
-    clearTimeout(maxTimer);
-    const durationMs = autoStopped ? MAX_RECORD_MS : Date.now() - startedAt;
-    stopPromise = (async () => {
-      let silent = false;
-      try {
-        try {
-          meter.sample();
-          silent = meter.isSilent();
-        } finally {
-          meter.close();
-        }
-        await stopMediaRecorder(recorder);
-        const mimeType = recorder.mimeType || chosenMime || chunks[0]?.type || 'audio/webm';
-        return evaluateRecording(chunks, mimeType, durationMs, silent);
-      } finally {
-        releaseStreamOnce();
-      }
-    })();
-    return stopPromise;
-  };
-
-  const maxTimer = setTimeout(() => {
-    void finish(true)
-      .then(onAutoStop)
-      .catch(() => onAutoStop({ ok: false, message: MIC_ACCESS_ERROR }));
-  }, MAX_RECORD_MS);
-
-  return {
-    stop: () => finish(false),
-    cancel() {
-      clearTimeout(maxTimer);
-      try {
-        if (recorder.state !== 'inactive') {
-          recorder.stop();
-        }
-      } catch {
-        // Stopping a failing recorder during cancel still releases the meter and stream ownership.
-      } finally {
-        try {
-          meter.close();
-        } finally {
-          releaseStreamOnce();
-        }
-      }
-    },
-  };
 }
 
 /** Starts a Speak recording, delegating to the test controller when one is installed. */

@@ -88,7 +88,7 @@ const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
     title: 'Review',
     rows: [
       { label: 'Hold to record (Speak)', tokens: [k('Space')] },
-      { label: 'Play example / recording', tokens: [k('e'), s('/'), k('p')] },
+      { label: 'Play example', tokens: [k('e')] },
       { label: 'Replay in input (Spell)', tokens: [k('Shift'), s('+'), k('Enter')] },
       { label: 'Leave / focus input (Spell)', tokens: [k('Esc'), s('/'), k('i')] },
       { label: 'Choose option (Translate)', tokens: [k('1'), s('–'), k('4')] },

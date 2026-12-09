@@ -18,6 +18,7 @@ import {
   holdAndReleaseSpeak,
   installSpeakRecorder,
   resolvePendingSpeakStart,
+  triggerSpeakAutoStop,
 } from './support/speak-recorder.ts';
 
 // Reviewing the vocabulary (.docs/design/screens.md, 复习, Speak, Spell and Translate) with cards
@@ -195,221 +196,304 @@ type FakeMicWindow = Window & {
   __vextoFakeMicStats?: FakeMicStats;
   __vextoFakeAudioStats?: FakeAudioStats;
   __vextoLastAudio?: HTMLMediaElement | null;
+  __vextoPendingFakeGums?: Array<() => void>;
+};
+
+type FakeBrowserMicOptions = {
+  /** Per-recording peak sample amplitude read by AnalyserNode (defaults to 0.25). */
+  sampleValues?: readonly number[];
+  /**
+   * Simulates browser stream tainting: once a MediaStream has had its AudioContext closed or
+   * MediaRecorder stopped, subsequent AnalyserNode reads on that same stream return all zeroes.
+   * Defaults to true.
+   */
+  taintUsedStreams?: boolean;
+  /** 1-based getUserMedia call numbers to defer until `resolvePendingFakeGetUserMedia`. */
+  deferGetUserMediaCalls?: readonly number[];
 };
 
 /**
  * Installs deterministic browser audio APIs (`navigator.audioSession`, `getUserMedia`,
  * `MediaRecorder`, `AudioContext`, `HTMLMediaElement.prototype.play`/`pause`, and playback fetch
  * abort observation) so the real `speak-recorder.ts` audio-session routing, playback suspension,
- * background warm-up, stream reuse, track release, and automatic word audio paths run end-to-end.
+ * background warm-up, single-use stream consumption, track release, silence classification, and
+ * automatic word audio paths run end-to-end.
  */
-async function installFakeBrowserMic(page: Page, payloads: readonly string[]): Promise<void> {
-  await page.evaluate((queue) => {
-    const scope = window as FakeMicWindow;
-    const stats: FakeMicStats = {
-      getUserMediaCalls: 0,
-      trackStopCalls: 0,
-      audioSessionType: 'auto',
-      playedAudioCount: 0,
-    };
-    const audioStats: FakeAudioStats = {
-      activeSrc: null,
-      playedSrcs: [],
-      pausedSrcs: [],
-      abortedPlaybackRequests: 0,
-    };
-    scope.__vextoFakeMicStats = stats;
-    scope.__vextoFakeAudioStats = audioStats;
-    scope.__vextoLastAudio = null;
-    const activePlayback: { element: HTMLMediaElement | null } = { element: null };
-    const playingSrcByElement = new Map<HTMLMediaElement, string>();
-    const endedBound = new WeakSet<HTMLMediaElement>();
-    let payloadIndex = 0;
+async function installFakeBrowserMic(
+  page: Page,
+  payloads: readonly string[],
+  options: FakeBrowserMicOptions = {},
+): Promise<void> {
+  await page.evaluate(
+    ({ queue, sampleValues, taintUsedStreams, deferGetUserMediaCalls }) => {
+      const scope = window as FakeMicWindow;
+      const stats: FakeMicStats = {
+        getUserMediaCalls: 0,
+        trackStopCalls: 0,
+        audioSessionType: 'auto',
+        playedAudioCount: 0,
+      };
+      const audioStats: FakeAudioStats = {
+        activeSrc: null,
+        playedSrcs: [],
+        pausedSrcs: [],
+        abortedPlaybackRequests: 0,
+      };
+      const pendingGums: Array<() => void> = [];
+      scope.__vextoFakeMicStats = stats;
+      scope.__vextoFakeAudioStats = audioStats;
+      scope.__vextoLastAudio = null;
+      scope.__vextoPendingFakeGums = pendingGums;
+      const activePlayback: { element: HTMLMediaElement | null } = { element: null };
+      const playingSrcByElement = new Map<HTMLMediaElement, string>();
+      const endedBound = new WeakSet<HTMLMediaElement>();
+      const taintedStreams = new WeakSet<MediaStream>();
+      const deferredCalls = new Set<number>(deferGetUserMediaCalls);
+      let payloadIndex = 0;
+      let meterIndex = 0;
 
-    const audioSession = {
-      get type() {
-        return stats.audioSessionType;
-      },
-      set type(next: string) {
-        stats.audioSessionType = next;
-      },
-    };
-
-    Object.defineProperty(navigator, 'audioSession', {
-      value: audioSession,
-      configurable: true,
-    });
-
-    const getUserMedia = () => {
-      stats.getUserMediaCalls += 1;
-      let readyState: 'live' | 'ended' = 'live';
-      const endedListeners = new Set<() => void>();
-      const track = {
-        kind: 'audio',
-        get readyState() {
-          return readyState;
+      const audioSession = {
+        get type() {
+          return stats.audioSessionType;
         },
-        stop() {
-          if (readyState === 'ended') {
-            return;
-          }
-          readyState = 'ended';
-          stats.trackStopCalls += 1;
-          for (const listener of Array.from(endedListeners)) {
-            listener();
-          }
-        },
-        addEventListener(type: string, listener: () => void) {
-          if (type === 'ended') {
-            endedListeners.add(listener);
-          }
-        },
-        removeEventListener(type: string, listener: () => void) {
-          if (type === 'ended') {
-            endedListeners.delete(listener);
-          }
+        set type(next: string) {
+          stats.audioSessionType = next;
         },
       };
-      return Promise.resolve({ getTracks: () => [track] } as unknown as MediaStream);
-    };
 
-    Object.defineProperty(navigator, 'mediaDevices', {
-      value: { getUserMedia },
-      configurable: true,
-    });
+      Object.defineProperty(navigator, 'audioSession', {
+        value: audioSession,
+        configurable: true,
+      });
 
-    HTMLMediaElement.prototype.play = function play(this: HTMLMediaElement) {
-      if (this.src) {
-        if (!endedBound.has(this)) {
-          endedBound.add(this);
-          this.addEventListener('ended', () => {
-            if (playingSrcByElement.delete(this) && activePlayback.element === this) {
-              activePlayback.element = null;
-              audioStats.activeSrc = null;
+      const buildStream = (): MediaStream => {
+        let readyState: 'live' | 'ended' = 'live';
+        const endedListeners = new Set<() => void>();
+        const track = {
+          kind: 'audio',
+          enabled: true,
+          muted: false,
+          get readyState() {
+            return readyState;
+          },
+          stop() {
+            if (readyState === 'ended') {
+              return;
             }
-          });
-        }
-        stats.playedAudioCount += 1;
-        audioStats.playedSrcs.push(this.src);
-        playingSrcByElement.set(this, this.src);
-        scope.__vextoLastAudio = this;
-        activePlayback.element = this;
-        audioStats.activeSrc = this.src;
-      }
-      return Promise.resolve();
-    };
-    HTMLMediaElement.prototype.pause = function pause(this: HTMLMediaElement) {
-      const playingSrc = playingSrcByElement.get(this);
-      if (playingSrc !== undefined) {
-        playingSrcByElement.delete(this);
-        audioStats.pausedSrcs.push(playingSrc);
-        if (activePlayback.element === this) {
-          activePlayback.element = null;
-          audioStats.activeSrc = null;
-        }
-      }
-    };
-
-    const originalFetch = window.fetch.bind(window);
-    window.fetch = function observedFetch(input: RequestInfo | URL, init?: RequestInit) {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (url.includes('/api/media/playback') && init?.signal) {
-        const onAbort = () => {
-          audioStats.abortedPlaybackRequests += 1;
-        };
-        if (init.signal.aborted) {
-          onAbort();
-        } else {
-          init.signal.addEventListener('abort', onAbort, { once: true });
-        }
-      }
-      return originalFetch(input, init);
-    };
-
-    class FakeMediaRecorder {
-      static isTypeSupported(mime: string) {
-        return mime === 'audio/webm';
-      }
-      mimeType: string;
-      state: 'inactive' | 'recording' = 'inactive';
-      private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
-      private activePayload = '';
-
-      constructor(_stream: MediaStream, options?: { mimeType?: string }) {
-        this.mimeType = options?.mimeType ?? 'audio/webm';
-      }
-
-      addEventListener(type: string, listener: (event: unknown) => void) {
-        let bucket = this.listeners.get(type);
-        if (!bucket) {
-          bucket = new Set();
-          this.listeners.set(type, bucket);
-        }
-        bucket.add(listener);
-      }
-
-      removeEventListener(type: string, listener: (event: unknown) => void) {
-        this.listeners.get(type)?.delete(listener);
-      }
-
-      start() {
-        this.state = 'recording';
-        this.activePayload = queue[Math.min(payloadIndex, queue.length - 1)] ?? 'transcript:word';
-        payloadIndex += 1;
-      }
-
-      stop() {
-        if (this.state === 'inactive') {
-          return;
-        }
-        this.state = 'inactive';
-        const data = new Blob([this.activePayload], { type: this.mimeType });
-        for (const listener of Array.from(this.listeners.get('dataavailable') ?? [])) {
-          listener({ data });
-        }
-        for (const listener of Array.from(this.listeners.get('stop') ?? [])) {
-          listener({});
-        }
-      }
-    }
-
-    class FakeAudioContext {
-      state: 'running' | 'closed' = 'running';
-
-      resume() {
-        return Promise.resolve();
-      }
-
-      createMediaStreamSource() {
-        return { connect() {} };
-      }
-
-      createAnalyser() {
-        return {
-          fftSize: 2048,
-          getFloatTimeDomainData(buffer: Float32Array) {
-            buffer.fill(0.25);
+            readyState = 'ended';
+            stats.trackStopCalls += 1;
+            for (const listener of Array.from(endedListeners)) {
+              listener();
+            }
+          },
+          addEventListener(type: string, listener: () => void) {
+            if (type === 'ended') {
+              endedListeners.add(listener);
+            }
+          },
+          removeEventListener(type: string, listener: () => void) {
+            if (type === 'ended') {
+              endedListeners.delete(listener);
+            }
           },
         };
-      }
+        return { getTracks: () => [track] } as unknown as MediaStream;
+      };
 
-      close() {
-        this.state = 'closed';
+      const getUserMedia = () => {
+        stats.getUserMediaCalls += 1;
+        const callNumber = stats.getUserMediaCalls;
+        if (deferredCalls.has(callNumber)) {
+          return new Promise<MediaStream>((resolve) => {
+            pendingGums.push(() => resolve(buildStream()));
+          });
+        }
+        return Promise.resolve(buildStream());
+      };
+
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: { getUserMedia },
+        configurable: true,
+      });
+
+      HTMLMediaElement.prototype.play = function play(this: HTMLMediaElement) {
+        if (this.src) {
+          if (!endedBound.has(this)) {
+            endedBound.add(this);
+            this.addEventListener('ended', () => {
+              if (playingSrcByElement.delete(this) && activePlayback.element === this) {
+                activePlayback.element = null;
+                audioStats.activeSrc = null;
+              }
+            });
+          }
+          stats.playedAudioCount += 1;
+          audioStats.playedSrcs.push(this.src);
+          playingSrcByElement.set(this, this.src);
+          scope.__vextoLastAudio = this;
+          activePlayback.element = this;
+          audioStats.activeSrc = this.src;
+        }
         return Promise.resolve();
-      }
-    }
+      };
+      HTMLMediaElement.prototype.pause = function pause(this: HTMLMediaElement) {
+        const playingSrc = playingSrcByElement.get(this);
+        if (playingSrc !== undefined) {
+          playingSrcByElement.delete(this);
+          audioStats.pausedSrcs.push(playingSrc);
+          if (activePlayback.element === this) {
+            activePlayback.element = null;
+            audioStats.activeSrc = null;
+          }
+        }
+      };
 
-    Object.defineProperty(window, 'MediaRecorder', {
-      value: FakeMediaRecorder,
-      configurable: true,
-      writable: true,
-    });
-    Object.defineProperty(window, 'AudioContext', {
-      value: FakeAudioContext,
-      configurable: true,
-      writable: true,
-    });
-  }, payloads);
+      const originalFetch = window.fetch.bind(window);
+      window.fetch = function observedFetch(input: RequestInfo | URL, init?: RequestInit) {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes('/api/media/playback') && init?.signal) {
+          const onAbort = () => {
+            audioStats.abortedPlaybackRequests += 1;
+          };
+          if (init.signal.aborted) {
+            onAbort();
+          } else {
+            init.signal.addEventListener('abort', onAbort, { once: true });
+          }
+        }
+        return originalFetch(input, init);
+      };
+
+      class FakeMediaRecorder {
+        static isTypeSupported(mime: string) {
+          return mime === 'audio/webm';
+        }
+        mimeType: string;
+        state: 'inactive' | 'recording' = 'inactive';
+        private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+        private readonly stream: MediaStream;
+        private activePayload = '';
+
+        constructor(stream: MediaStream, options?: { mimeType?: string }) {
+          this.stream = stream;
+          this.mimeType = options?.mimeType ?? 'audio/webm';
+        }
+
+        addEventListener(type: string, listener: (event: unknown) => void) {
+          let bucket = this.listeners.get(type);
+          if (!bucket) {
+            bucket = new Set();
+            this.listeners.set(type, bucket);
+          }
+          bucket.add(listener);
+        }
+
+        removeEventListener(type: string, listener: (event: unknown) => void) {
+          this.listeners.get(type)?.delete(listener);
+        }
+
+        start() {
+          this.state = 'recording';
+          this.activePayload = queue[Math.min(payloadIndex, queue.length - 1)] ?? 'transcript:word';
+          payloadIndex += 1;
+        }
+
+        stop() {
+          if (this.state === 'inactive') {
+            return;
+          }
+          this.state = 'inactive';
+          taintedStreams.add(this.stream);
+          const data = new Blob([this.activePayload], { type: this.mimeType });
+          for (const listener of Array.from(this.listeners.get('dataavailable') ?? [])) {
+            listener({ data });
+          }
+          for (const listener of Array.from(this.listeners.get('stop') ?? [])) {
+            listener({});
+          }
+        }
+      }
+
+      class FakeAudioContext {
+        state: 'running' | 'closed' = 'running';
+        private readonly connectedStreams = new Set<MediaStream>();
+
+        resume() {
+          return Promise.resolve();
+        }
+
+        createMediaStreamSource(stream: MediaStream) {
+          this.connectedStreams.add(stream);
+          const amplitude =
+            sampleValues.length > 0
+              ? (sampleValues[Math.min(meterIndex, sampleValues.length - 1)] ?? 0.25)
+              : 0.25;
+          meterIndex += 1;
+          return {
+            connect(destination: { __attachStream?: (s: MediaStream, value: number) => void }) {
+              destination.__attachStream?.(stream, amplitude);
+            },
+            disconnect() {},
+          };
+        }
+
+        createAnalyser() {
+          let attachedStream: MediaStream | null = null;
+          let amplitude = 0.25;
+          return {
+            fftSize: 2048,
+            __attachStream(stream: MediaStream, value: number) {
+              attachedStream = stream;
+              amplitude = value;
+            },
+            getFloatTimeDomainData(buffer: Float32Array) {
+              const tainted =
+                taintUsedStreams && attachedStream !== null && taintedStreams.has(attachedStream);
+              buffer.fill(tainted ? 0 : amplitude);
+            },
+            disconnect() {},
+          };
+        }
+
+        close() {
+          this.state = 'closed';
+          for (const stream of this.connectedStreams) {
+            taintedStreams.add(stream);
+          }
+          return Promise.resolve();
+        }
+      }
+
+      Object.defineProperty(window, 'MediaRecorder', {
+        value: FakeMediaRecorder,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(window, 'AudioContext', {
+        value: FakeAudioContext,
+        configurable: true,
+        writable: true,
+      });
+    },
+    {
+      queue: payloads,
+      sampleValues: options.sampleValues ?? [],
+      taintUsedStreams: options.taintUsedStreams ?? true,
+      deferGetUserMediaCalls: options.deferGetUserMediaCalls ?? [],
+    },
+  );
+}
+
+async function resolvePendingFakeGetUserMedia(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const scope = window as FakeMicWindow;
+    const resolve = scope.__vextoPendingFakeGums?.shift();
+    if (!resolve) {
+      throw new Error('No deferred fake getUserMedia call is pending.');
+    }
+    resolve();
+  });
 }
 
 async function readFakeMicStats(page: Page): Promise<FakeMicStats> {
@@ -437,11 +521,32 @@ async function readFakeAudioStats(page: Page): Promise<FakeAudioStats> {
   });
 }
 
-async function recordFakeSpeakClip(page: Page): Promise<void> {
+async function holdSpeakAndRelease(page: Page, holdMs = 350): Promise<void> {
   const hold = await beginSpeakHold(shown(page));
-  await page.waitForTimeout(350);
+  await page.waitForTimeout(holdMs);
   await endSpeakHold(hold);
-  await expect(shown(page).getByText(/Recorded · \d+\.\ds/)).toBeVisible();
+}
+
+async function speakFakeAndSee(page: Page, result: string, holdMs = 350): Promise<void> {
+  await holdSpeakAndRelease(page, holdMs);
+  await expect(shown(page).getByText(result, { exact: true })).toBeVisible();
+}
+
+async function speakScriptedAndSee(page: Page, result: string): Promise<void> {
+  await holdAndReleaseSpeak(shown(page));
+  await expect(shown(page).getByText(result, { exact: true })).toBeVisible();
+}
+
+function parseSpeakMultipart(raw: Buffer | null): {
+  operationId: string | null;
+  hasAudio: boolean;
+} {
+  const text = raw?.toString('utf8') ?? '';
+  const match = text.match(/name="operationId"[^\r\n]*\r?\n\r?\n([^\r\n]+)/);
+  return {
+    operationId: match?.[1] ?? null,
+    hasAudio: /name="audio"/.test(text),
+  };
 }
 
 const wordAudioUrl = (cardId: string) => `https://audio.test/word-${cardId}.wav`;
@@ -462,30 +567,15 @@ async function expectNoExtraAudioUi(page: Page, expectedButtons: readonly string
   await expect(page.locator('div[role="status"][aria-live="polite"]')).toBeEmpty();
 }
 
-async function expectNoExtraSpeakAudioUi(
-  page: Page,
-  options?: { recorded?: boolean },
-): Promise<void> {
-  const recorded = options?.recorded ?? true;
-  const expectedButtons = recorded
-    ? [
-        'Close review and return to Vocabulary',
-        'Play the full example',
-        'Previous example',
-        'Next example',
-        'Hold to re-record',
-        'Play your recording',
-        'Next',
-      ]
-    : [
-        'Close review and return to Vocabulary',
-        'Play the full example',
-        'Previous example',
-        'Next example',
-        'Hold to speak',
-        'Next',
-      ];
-  await expectNoExtraAudioUi(page, expectedButtons);
+async function expectNoExtraSpeakAudioUi(page: Page): Promise<void> {
+  await expectNoExtraAudioUi(page, [
+    'Close review and return to Vocabulary',
+    'Play the full example',
+    'Previous example',
+    'Next example',
+    'Hold to speak',
+    'Next',
+  ]);
 }
 
 async function expectNoExtraSpellAudioUi(page: Page): Promise<void> {
@@ -932,23 +1022,20 @@ test('a member speaks exact, homophone, invalid, wrong and archiving words, then
       { kind: 'clip', payload: 'transcript:ship', durationSeconds: 1.8 },
     ]);
 
-    await holdAndReleaseSpeak(shown(page));
-    await expect(shown(page).getByText('Recorded · 1.2s')).toBeVisible();
-    await submitAndSee(page, "Couldn't hear a word. Try again.");
+    await speakScriptedAndSee(page, "Couldn't hear a word. Try again.");
     await expect(topBar(page, 6, 1)).toBeVisible();
-    await expect(button(page, 'Hold to re-record')).toBeEnabled();
+    await expect(button(page, 'Hold to speak')).toBeEnabled();
     await expect(button(page, 'Submit')).toBeEnabled();
+    await expect(shown(page).getByText(/Recorded ·/)).toHaveCount(0);
 
-    await holdAndReleaseSpeak(shown(page));
-    await expect(shown(page).getByText('Recorded · 1.8s')).toBeVisible();
-    await submitAndSee(page, 'Correct · Next review in 4 days');
+    await speakScriptedAndSee(page, 'Correct · Next review in 4 days');
     await expect(topBar(page, 5, 1)).toBeVisible();
+    await expect(button(page, 'Hold to speak')).toBeDisabled();
 
     await button(page, 'Next').click();
     await expect(shown(page).getByText(CURRANT.meaningZh, { exact: true })).toBeVisible();
     await expect(shown(page).getByText('Round 2')).toBeVisible();
-    await holdAndReleaseSpeak(shown(page));
-    await submitAndSee(page, 'Correct · Next review in 2 days');
+    await speakScriptedAndSee(page, 'Correct · Next review in 2 days');
     await expect(topBar(page, 4, 1)).toBeVisible();
 
     await button(page, 'Next').click();
@@ -956,22 +1043,19 @@ test('a member speaks exact, homophone, invalid, wrong and archiving words, then
       shown(page).getByText(PHISHING_RESISTANT.meaningZh, { exact: true }),
     ).toBeVisible();
     await expect(shown(page).getByText('Round 2')).toBeVisible();
-    await holdAndReleaseSpeak(shown(page));
-    await submitAndSee(page, 'Correct · Next review in 2 days');
+    await speakScriptedAndSee(page, 'Correct · Next review in 2 days');
     await expect(topBar(page, 3, 1)).toBeVisible();
 
     await button(page, 'Next').click();
     await expect(shown(page).getByText(PERSPECTIVE.meaningZh, { exact: true })).toBeVisible();
     await expect(shown(page).getByText('Round 7')).toBeVisible();
-    await holdAndReleaseSpeak(shown(page));
-    await submitAndSee(page, 'Correct · Complete');
+    await speakScriptedAndSee(page, 'Correct · Complete');
     await expect(topBar(page, 2, 1)).toBeVisible();
 
     await button(page, 'Next').click();
     await expect(shown(page).getByText(STICKY.meaningZh, { exact: true })).toBeVisible();
     await expect(shown(page).getByText('Round 1')).toBeVisible();
-    await holdAndReleaseSpeak(shown(page));
-    await submitAndSee(page, 'sticky · Try again in 10 mins');
+    await speakScriptedAndSee(page, 'sticky · Try again in 10 mins');
     await expect(topBar(page, 2, 0)).toBeVisible();
     await nextIsEmpty(page);
 
@@ -997,6 +1081,7 @@ test('Speak keeps playback audioSession until post-playback warm-up or hold, sus
   } = await memberWithSeededCards(signInPage, 'review-speak-mic-lifecycle', testInfo, [
     { ...RESILIENT, progress: { speak: due, spell: complete, translate: complete } },
     CURRANT,
+    cardDueOnlyIn(STICKY, 'speak', 1, -10),
   ]);
   const exampleAudioUrl = 'https://audio.test/example.wav';
   const wordAudioUrl = 'https://audio.test/word.wav';
@@ -1008,14 +1093,13 @@ test('Speak keeps playback audioSession until post-playback warm-up or hold, sus
   });
   await stubSilentAudio(page);
   await installFakeBrowserMic(page, [
-    'transcript:ship',
+    'transcript:cancelled',
     'transcript:Resilient.',
-    'transcript:Current.',
     'transcript:Current.',
   ]);
 
   // Entering Speak sets playback routing without opening the microphone.
-  await page.getByRole('button', { name: 'Speak, 2 due, 0 new' }).click();
+  await page.getByRole('button', { name: 'Speak, 3 due, 0 new' }).click();
   await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
   await expect(button(page, 'Hold to speak')).toBeEnabled();
   await expect
@@ -1027,7 +1111,7 @@ test('Speak keeps playback audioSession until post-playback warm-up or hold, sus
       playedAudioCount: 0,
     });
 
-  // Playing the example keeps playback routing; ending it warms the mic silently while Hold stays enabled.
+  // Playing the example keeps playback routing; ending it warms one untouched stream while Hold stays enabled.
   await shown(page).getByRole('button', { name: 'Play the full example' }).click();
   await expect
     .poll(() => readFakeMicStats(page))
@@ -1048,56 +1132,31 @@ test('Speak keeps playback audioSession until post-playback warm-up or hold, sus
     });
   await expect(button(page, 'Hold to speak')).toBeEnabled();
 
-  // First recording and re-recording on the same question both reuse the warm stream.
-  await recordFakeSpeakClip(page);
-  await expect(button(page, 'Hold to re-record')).toBeEnabled();
-  expect(await readFakeMicStats(page)).toEqual({
-    getUserMediaCalls: 1,
-    trackStopCalls: 0,
-    audioSessionType: 'auto',
-    playedAudioCount: 1,
-  });
-
-  await recordFakeSpeakClip(page);
-  expect(await readFakeMicStats(page)).toEqual({
-    getUserMediaCalls: 1,
-    trackStopCalls: 0,
-    audioSessionType: 'auto',
-    playedAudioCount: 1,
-  });
-
-  // Playing the recorded clip suspends the mic and switches to playback; ending it silently re-warms.
-  await shown(page).getByRole('button', { name: 'Play your recording' }).click();
-  await expect(shown(page).getByRole('button', { name: 'Stop recording' })).toBeVisible();
+  // First hold consumes the pre-warmed stream without another getUserMedia call and stops its track on cancel.
+  const firstHold = await beginSpeakHold(shown(page));
+  expect((await readFakeMicStats(page)).getUserMediaCalls).toBe(1);
+  await dragSpeakHoldOutside(firstHold);
+  await cancelSpeakHold(firstHold);
+  await expect(button(page, 'Hold to speak')).toBeEnabled();
   await expect
     .poll(() => readFakeMicStats(page))
     .toEqual({
       getUserMediaCalls: 1,
       trackStopCalls: 1,
       audioSessionType: 'playback',
-      playedAudioCount: 2,
-    });
-  await finishLastAudioPlayback(page);
-  await expect(shown(page).getByRole('button', { name: 'Play your recording' })).toBeVisible();
-  await expect
-    .poll(() => readFakeMicStats(page))
-    .toEqual({
-      getUserMediaCalls: 2,
-      trackStopCalls: 1,
-      audioSessionType: 'auto',
-      playedAudioCount: 2,
+      playedAudioCount: 1,
     });
 
-  // Submitting a correct answer suspends the mic, restores playback routing, and auto-plays word
-  // audio, then the current example audio, then auto-advances without warming the microphone.
-  await submitAndSee(page, 'Correct · Next review in 4 days');
+  // Second hold acquires a fresh stream, auto-submits on release, releases its track, restores
+  // playback routing, and auto-plays word audio -> example audio -> auto-advances without warming.
+  await speakFakeAndSee(page, 'Correct · Next review in 4 days');
   await expect
     .poll(() => readFakeMicStats(page))
     .toEqual({
       getUserMediaCalls: 2,
       trackStopCalls: 2,
       audioSessionType: 'playback',
-      playedAudioCount: 3,
+      playedAudioCount: 2,
     });
   expect(playbackRequests.filter((request) => request.kind === 'card-word')).toEqual([
     { kind: 'card-word', cardId: resilientId },
@@ -1111,36 +1170,35 @@ test('Speak keeps playback audioSession until post-playback warm-up or hold, sus
     getUserMediaCalls: 2,
     trackStopCalls: 2,
     audioSessionType: 'playback',
-    playedAudioCount: 4,
+    playedAudioCount: 3,
   });
 
   // Finishing auto-played example audio pauses ~300ms then auto-advances to CURRANT on playback.
   await finishLastAudioPlayback(page);
   await expect(shown(page).getByText(CURRANT.meaningZh, { exact: true })).toBeVisible();
   expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
-  const keyboardHold = button(page, 'Hold to speak');
-  await expect(keyboardHold).toBeEnabled();
+  await expect(button(page, 'Hold to speak')).toBeEnabled();
   expect(await readFakeMicStats(page)).toEqual({
     getUserMediaCalls: 2,
     trackStopCalls: 2,
     audioSessionType: 'playback',
-    playedAudioCount: 4,
+    playedAudioCount: 3,
   });
 
-  await keyboardHold.focus();
-  await page.keyboard.down(' ');
-  await expect(shown(page).getByText(/Recording… 0:00/)).toBeVisible();
-  await page.waitForTimeout(350);
-  await page.keyboard.up(' ');
-  await expect(shown(page).getByText(/Recorded · \d+\.\ds/)).toBeVisible();
-  expect(await readFakeMicStats(page)).toEqual({
-    getUserMediaCalls: 3,
-    trackStopCalls: 2,
-    audioSessionType: 'auto',
-    playedAudioCount: 4,
-  });
+  // Warming on CURRANT then hiding immediately stops the live track and restores playback;
+  // returning to visible does not auto-warm.
+  await shown(page).getByRole('button', { name: 'Play the full example' }).click();
+  await expect.poll(() => readFakeMicStats(page)).toMatchObject({ playedAudioCount: 4 });
+  await finishLastAudioPlayback(page);
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toEqual({
+      getUserMediaCalls: 3,
+      trackStopCalls: 2,
+      audioSessionType: 'auto',
+      playedAudioCount: 4,
+    });
 
-  // Hiding immediately stops the live track and restores playback; returning to visible does not auto-warm.
   await setPageVisibility(page, 'hidden');
   await expect
     .poll(() => readFakeMicStats(page))
@@ -1152,7 +1210,8 @@ test('Speak keeps playback audioSession until post-playback warm-up or hold, sus
     });
 
   await setPageVisibility(page, 'visible');
-  await expect(button(page, 'Hold to re-record')).toBeEnabled();
+  const keyboardHold = button(page, 'Hold to speak');
+  await expect(keyboardHold).toBeEnabled();
   expect(await readFakeMicStats(page)).toEqual({
     getUserMediaCalls: 3,
     trackStopCalls: 3,
@@ -1160,23 +1219,47 @@ test('Speak keeps playback audioSession until post-playback warm-up or hold, sus
     playedAudioCount: 4,
   });
 
-  // Recording again acquires a fresh stream; closing Speak stops it and restores playback.
-  await recordFakeSpeakClip(page);
-  expect(await readFakeMicStats(page)).toEqual({
-    getUserMediaCalls: 4,
-    trackStopCalls: 3,
-    audioSessionType: 'auto',
-    playedAudioCount: 4,
-  });
-
-  await close(page);
+  // Space hold acquires a fresh stream, auto-submits on release, stops its track, and plays word audio.
+  await keyboardHold.focus();
+  await page.keyboard.down(' ');
+  await expect(shown(page).getByText(/Recording… 0:00/)).toBeVisible();
+  await page.waitForTimeout(350);
+  await page.keyboard.up(' ');
+  await expect(
+    shown(page).getByText('Correct · Next review in 2 days', { exact: true }),
+  ).toBeVisible();
   await expect
     .poll(() => readFakeMicStats(page))
     .toEqual({
       getUserMediaCalls: 4,
       trackStopCalls: 4,
       audioSessionType: 'playback',
-      playedAudioCount: 4,
+      playedAudioCount: 5,
+    });
+
+  // Advancing to STICKY, warming via Play example, and closing Speak stops the warmed track and restores playback.
+  await button(page, 'Next').click();
+  await expect(shown(page).getByText(STICKY.meaningZh, { exact: true })).toBeVisible();
+  await shown(page).getByRole('button', { name: 'Play the full example' }).click();
+  await expect.poll(() => readFakeMicStats(page)).toMatchObject({ playedAudioCount: 6 });
+  await finishLastAudioPlayback(page);
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toEqual({
+      getUserMediaCalls: 5,
+      trackStopCalls: 4,
+      audioSessionType: 'auto',
+      playedAudioCount: 6,
+    });
+
+  await close(page);
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toEqual({
+      getUserMediaCalls: 5,
+      trackStopCalls: 5,
+      audioSessionType: 'playback',
+      playedAudioCount: 6,
     });
 });
 
@@ -1213,8 +1296,8 @@ test('Speak interrupts loading or playing example audio to record, and submits e
     },
   });
   await installFakeBrowserMic(page, [
-    'transcript:Resilient.',
-    'transcript:Resilient.',
+    'transcript-blank',
+    'transcript-blank',
     'transcript:Resilient.',
   ]);
 
@@ -1230,7 +1313,7 @@ test('Speak interrupts loading or playing example audio to record, and submits e
     await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
     await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
 
-    // 1. Holding Hold to speak (pointer) while Play example is loading aborts fetch and records cleanly.
+    // 1. Holding Hold to speak (pointer) while Play example is loading aborts fetch, records, and auto-submits cleanly.
     await shown(page).getByRole('button', { name: 'Play the full example' }).click();
     await loadingRequested[0].promise;
     await expect(
@@ -1240,7 +1323,9 @@ test('Speak interrupts loading or playing example audio to record, and submits e
     await expect.poll(async () => (await readFakeAudioStats(page)).abortedPlaybackRequests).toBe(1);
     await page.waitForTimeout(350);
     await endSpeakHold(pointerHold);
-    await expect(shown(page).getByText(/Recorded · \d+\.\ds/)).toBeVisible();
+    await expect(
+      shown(page).getByText("Couldn't hear a word. Try again.", { exact: true }),
+    ).toBeVisible();
     await expect(shown(page).getByRole('button', { name: 'Play the full example' })).toBeVisible();
     await expect(shown(page).getByRole('alert')).toHaveCount(0);
     await expect(shown(page).getByText("Audio isn't available right now.")).toHaveCount(0);
@@ -1249,7 +1334,7 @@ test('Speak interrupts loading or playing example audio to record, and submits e
     await page.waitForTimeout(50);
     expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
 
-    // 2. Holding Space (without calling blur) while Play example is loading aborts fetch and records cleanly.
+    // 2. Holding Space (without calling blur) while Play example is loading aborts fetch, records, and auto-submits cleanly.
     const playExampleButton = shown(page).getByRole('button', { name: 'Play the full example' });
     await playExampleButton.click();
     await loadingRequested[1].promise;
@@ -1261,7 +1346,9 @@ test('Speak interrupts loading or playing example audio to record, and submits e
     await expect.poll(async () => (await readFakeAudioStats(page)).abortedPlaybackRequests).toBe(2);
     await page.waitForTimeout(350);
     await page.keyboard.up(' ');
-    await expect(shown(page).getByText(/Recorded · \d+\.\ds/)).toBeVisible();
+    await expect(
+      shown(page).getByText("Couldn't hear a word. Try again.", { exact: true }),
+    ).toBeVisible();
     await expect(shown(page).getByRole('alert')).toHaveCount(0);
     await expect(shown(page).getByText("Audio isn't available right now.")).toHaveCount(0);
     await expect(toastViewport).toBeEmpty();
@@ -1269,7 +1356,7 @@ test('Speak interrupts loading or playing example audio to record, and submits e
     await page.waitForTimeout(50);
     expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
 
-    // 3. Holding Space (without calling blur) while Play example is actively playing pauses audio and records cleanly.
+    // 3. Holding Space (without calling blur) while Play example is actively playing pauses audio, records, and auto-submits.
     await button(page, 'Next example').click();
     await expect(shown(page).getByText('2 / 2')).toBeVisible();
     await shown(page).getByRole('button', { name: 'Play the full example' }).click();
@@ -1281,12 +1368,12 @@ test('Speak interrupts loading or playing example audio to record, and submits e
     expect((await readFakeAudioStats(page)).pausedSrcs).toContain(secondExampleUrl);
     await page.waitForTimeout(350);
     await page.keyboard.up(' ');
-    await expect(shown(page).getByText(/Recorded · \d+\.\ds/)).toBeVisible();
+    await expect(
+      shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+    ).toBeVisible();
     await expect(shown(page).getByRole('alert')).toHaveCount(0);
     await expect(toastViewport).toBeEmpty();
 
-    // Advance past RESILIENT so CURRANT and STICKY start unrecorded.
-    await submitAndSee(page, 'Correct · Next review in 4 days');
     await expectActiveAudio(page, wordAudioUrl(resilientId));
     await button(page, 'Next').click();
     await expect(shown(page).getByText(CURRANT.meaningZh, { exact: true })).toBeVisible();
@@ -1300,7 +1387,7 @@ test('Speak interrupts loading or playing example audio to record, and submits e
     ).toBeVisible();
     await expect(page.locator('dialog[open]')).toHaveCount(0);
     await expect(topBar(page, 1, 0)).toBeVisible();
-    await expectNoExtraSpeakAudioUi(page, { recorded: false });
+    await expectNoExtraSpeakAudioUi(page);
     await expectWordThenExampleAutoAdvance(
       page,
       currantId,
@@ -1316,7 +1403,7 @@ test('Speak interrupts loading or playing example audio to record, and submits e
     ).toBeVisible();
     await expect(page.locator('dialog[open]')).toHaveCount(0);
     await expect(topBar(page, 0, 0)).toBeVisible();
-    await expectNoExtraSpeakAudioUi(page, { recorded: false });
+    await expectNoExtraSpeakAudioUi(page);
     await expectWordThenExampleAutoAdvance(
       page,
       stickyId,
@@ -1379,8 +1466,7 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
 
     // 1. An invalid recording verdict must not request playback or auto-advance.
-    await recordFakeSpeakClip(page);
-    await submitAndSee(page, "Couldn't hear a word. Try again.");
+    await speakFakeAndSee(page, "Couldn't hear a word. Try again.");
     await page.waitForTimeout(350);
     await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
     expect(playbackRequests).toEqual([]);
@@ -1391,11 +1477,10 @@ test('Speak auto-plays word and selected example to next card, handles manual in
       abortedPlaybackRequests: 0,
     });
 
-    // 2. Switching to example 2 before submitting plays word -> selected 2nd example -> auto-advances.
+    // 2. Switching to example 2 before speaking plays word -> selected 2nd example -> auto-advances.
     await button(page, 'Next example').click();
     await expect(shown(page).getByText('2 / 2')).toBeVisible();
-    await recordFakeSpeakClip(page);
-    await submitAndSee(page, 'Correct · Next review in 4 days');
+    await speakFakeAndSee(page, 'Correct · Next review in 4 days');
     await expectActiveAudio(page, wordAudioUrl(resilientId));
     expect(playbackRequests).toEqual([{ kind: 'card-word', cardId: resilientId }]);
     await expectNoExtraSpeakAudioUi(page);
@@ -1412,8 +1497,7 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
 
     // 3. Clicking Next during auto-playback immediately interrupts audio and advances.
-    await recordFakeSpeakClip(page);
-    await submitAndSee(page, 'Correct · Next review in 2 days');
+    await speakFakeAndSee(page, 'Correct · Next review in 2 days');
     await expectInterruptedAdvance(
       page,
       currantId,
@@ -1423,8 +1507,7 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     );
 
     // 4. Clicking Play example during auto-playback cancels auto-advance until user clicks Next.
-    await recordFakeSpeakClip(page);
-    await submitAndSee(page, 'Correct · Next review in 2 days');
+    await speakFakeAndSee(page, 'Correct · Next review in 2 days');
     await expectPlayExampleCancelsAutoAdvance(
       page,
       phishingId,
@@ -1434,8 +1517,7 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     );
 
     // 5. Word 503 silently skips straight to example audio and auto-advances without any error UI.
-    await recordFakeSpeakClip(page);
-    await submitAndSee(page, 'Correct · Complete');
+    await speakFakeAndSee(page, 'Correct · Complete');
     await expectWordFailureSkipsToExample(
       page,
       perspectiveId,
@@ -1445,8 +1527,7 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     );
 
     // 6. Both word and example 503 degrade silently, stay on result row ~1.5s, then auto-advance.
-    await recordFakeSpeakClip(page);
-    await submitAndSee(page, 'Correct · Next review in 2 days');
+    await speakFakeAndSee(page, 'Correct · Next review in 2 days');
     await expectBothFailuresFallbackAdvance(
       page,
       flexibleId,
@@ -1456,22 +1537,15 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     );
 
     // 7. Closing Speak review while auto-playback is playing immediately pauses and cancels advancing.
-    await recordFakeSpeakClip(page);
-    await submitAndSee(page, 'Correct · Next review in 2 days');
+    await speakFakeAndSee(page, 'Correct · Next review in 2 days');
     await expectCloseStopsActivePlayback(page, coatingId, playbackRequests);
 
     // 8. Closing Speak review while an auto-playback request is in flight aborts it without playing.
     await page.getByRole('button', { name: 'Speak, 1 due, 0 new' }).click();
     await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
     await expect(shown(page).getByText(STICKY.meaningZh, { exact: true })).toBeVisible();
-    await expectCloseAbortsInFlightPlayback(
-      page,
-      stickyWordRequested,
-      stickyWordReleased,
-      async () => {
-        await recordFakeSpeakClip(page);
-        await submitAndSee(page, 'Correct · Next review in 2 days');
-      },
+    await expectCloseAbortsInFlightPlayback(page, stickyWordRequested, stickyWordReleased, () =>
+      speakFakeAndSee(page, 'Correct · Next review in 2 days'),
     );
   } finally {
     stickyWordReleased.resolve();
@@ -1754,25 +1828,33 @@ test('Speak shows Starting feedback, cancels silently on drag-out, recovers on d
 }, testInfo) => {
   const page = await memberWithCards(signInPage, 'review-speak-ux', testInfo, [
     { ...RESILIENT, progress: { speak: due, spell: complete, translate: complete } },
+    CURRANT,
   ]);
+
+  let speakSubmits = 0;
+  page.on('request', (request) => {
+    if (request.url().includes('/api/review/speak') && request.method() === 'POST') {
+      speakSubmits += 1;
+    }
+  });
 
   const releasePlayback = await holdPendingPlayback(page);
   try {
-    await page.getByRole('button', { name: 'Speak, 1 due, 0 new' }).click();
+    await page.getByRole('button', { name: 'Speak, 2 due, 0 new' }).click();
     await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
     await expect(button(page, 'Hold to speak')).toBeEnabled();
 
     await installSpeakRecorder(page, [
-      { kind: 'clip', payload: 'transcript:ship', durationSeconds: 1.2, deferStart: true },
+      { kind: 'clip', payload: 'transcript-blank', durationSeconds: 1.2, deferStart: true },
       { kind: 'clip', payload: 'transcript:ship', durationSeconds: 1.5 },
-      { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 1.8 },
       { kind: 'clip', payload: 'transcript:ship', durationSeconds: 2.1, deferStart: true },
-      { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 2.4 },
+      { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 1.8 },
+      { kind: 'clip', payload: 'transcript:Current.', durationSeconds: 2.4 },
     ]);
 
     const toastViewport = page.locator('div[role="status"][aria-live="polite"]');
 
-    // 1. Deferred start: immediate `Starting…` feedback transitions cleanly into `Recording…`.
+    // 1. Deferred start: immediate `Starting…` feedback transitions into `Recording…` and auto-submits on release.
     const deferredHold = await beginSpeakStarting(shown(page));
     await expect(deferredHold).toHaveAttribute('aria-busy', 'true');
     await expect(shown(page).getByRole('button', { name: 'Play the full example' })).toBeDisabled();
@@ -1780,10 +1862,14 @@ test('Speak shows Starting feedback, cancels silently on drag-out, recovers on d
     await resolvePendingSpeakStart(page);
     await expect(shown(page).getByText('Recording… 0:00')).toBeVisible();
     await endSpeakHold(deferredHold);
-    await expect(shown(page).getByText('Recorded · 1.2s')).toBeVisible();
-    await expect(button(page, 'Hold to re-record')).toBeEnabled();
+    await expect(
+      shown(page).getByText("Couldn't hear a word. Try again.", { exact: true }),
+    ).toBeVisible();
+    await expect(shown(page).getByText(/Recorded ·/)).toHaveCount(0);
+    await expect(button(page, 'Hold to speak')).toBeEnabled();
+    expect(speakSubmits).toBe(1);
 
-    // 2. Dragging outside beyond 12px and releasing cancels silently and preserves the existing clip.
+    // 2. Dragging outside beyond 12px and releasing cancels silently without submitting or showing alerts.
     const cancelHold = await beginSpeakHold(shown(page));
     await dragSpeakHoldOutside(cancelHold);
     await expect(shown(page).getByRole('button', { name: 'Release to cancel' })).toBeVisible();
@@ -1791,42 +1877,323 @@ test('Speak shows Starting feedback, cancels silently on drag-out, recovers on d
     await expect(shown(page).getByRole('button', { name: 'Play the full example' })).toBeDisabled();
     await expect(button(page, 'Submit')).toBeDisabled();
     await cancelSpeakHold(cancelHold);
-    await expect(button(page, 'Hold to re-record')).toBeEnabled();
-    await expect(shown(page).getByText('Recorded · 1.2s')).toBeVisible();
+    await expect(button(page, 'Hold to speak')).toBeEnabled();
     await expect(shown(page).getByRole('alert')).toHaveCount(0);
     await expect(toastViewport).toBeEmpty();
+    expect(speakSubmits).toBe(1);
 
-    // 3. Dragging outside and moving back inside resumes recording and updates the clip on release.
+    // 3. Dragging outside during `Starting…` cancels silently with no too-short error or submission.
+    const earlyCancelHold = await beginSpeakStarting(shown(page));
+    await dragSpeakHoldOutside(earlyCancelHold);
+    await expect(shown(page).getByRole('button', { name: 'Release to cancel' })).toBeVisible();
+    await cancelSpeakHold(earlyCancelHold);
+    await resolvePendingSpeakStart(page);
+    await expect(button(page, 'Hold to speak')).toBeEnabled();
+    await expect(shown(page).getByRole('alert')).toHaveCount(0);
+    await expect(toastViewport).toBeEmpty();
+    expect(speakSubmits).toBe(1);
+
+    // 4. Dragging outside and moving back inside recovers recording and auto-submits on release.
     const recoverHold = await beginSpeakHold(shown(page));
     await dragSpeakHoldOutside(recoverHold);
     await expect(shown(page).getByRole('button', { name: 'Release to cancel' })).toBeVisible();
     await dragSpeakHoldInside(recoverHold);
     await expect(shown(page).getByText('Recording… 0:00')).toBeVisible();
     await endSpeakHold(recoverHold);
-    await expect(shown(page).getByText('Recorded · 1.8s')).toBeVisible();
+    await expect(
+      shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+    ).toBeVisible();
+    expect(speakSubmits).toBe(2);
 
-    // 4. Dragging outside during `Starting…` cancels silently with no too-short error.
-    const earlyCancelHold = await beginSpeakStarting(shown(page));
-    await dragSpeakHoldOutside(earlyCancelHold);
-    await expect(shown(page).getByRole('button', { name: 'Release to cancel' })).toBeVisible();
-    await cancelSpeakHold(earlyCancelHold);
-    await resolvePendingSpeakStart(page);
-    await expect(button(page, 'Hold to re-record')).toBeEnabled();
-    await expect(shown(page).getByText('Recorded · 1.8s')).toBeVisible();
-    await expect(shown(page).getByRole('alert')).toHaveCount(0);
-    await expect(toastViewport).toBeEmpty();
-
-    // 5. Keyboard Space hold records and saves normally.
-    const spaceHold = button(page, 'Hold to re-record');
+    // 5. Keyboard Space hold records and auto-submits directly on release.
+    await button(page, 'Next').click();
+    await expect(shown(page).getByText(CURRANT.meaningZh, { exact: true })).toBeVisible();
+    const spaceHold = button(page, 'Hold to speak');
     await spaceHold.focus();
     await page.keyboard.down(' ');
     await expect(shown(page).getByText('Recording… 0:00')).toBeVisible();
     await page.keyboard.up(' ');
-    await expect(shown(page).getByText('Recorded · 2.4s')).toBeVisible();
-    await submitAndSee(page, 'Correct · Next review in 4 days');
+    await expect(
+      shown(page).getByText('Correct · Next review in 2 days', { exact: true }),
+    ).toBeVisible();
+    expect(speakSubmits).toBe(3);
   } finally {
     releasePlayback();
   }
+});
+
+test('Speak slide-out cancel during recording or Starting recovers cleanly on immediate second hold without false silence', async ({
+  page: signInPage,
+}, testInfo) => {
+  const {
+    page,
+    cardIds: [resilientId, currantId],
+  } = await memberWithSeededCards(signInPage, 'review-speak-cancel-recover', testInfo, [
+    cardDueOnlyIn(RESILIENT, 'speak', 2, -60),
+    cardDueOnlyIn(CURRANT, 'speak', 1, -50),
+  ]);
+
+  await routeTestPlayback(page);
+  await installFakeBrowserMic(
+    page,
+    ['transcript:cancelled', 'transcript:Resilient.', 'transcript:Current.'],
+    { taintUsedStreams: true, deferGetUserMediaCalls: [3] },
+  );
+
+  const speakRequests: Array<{ operationId: string | null; hasAudio: boolean }> = [];
+  await page.route('**/api/review/speak', async (route) => {
+    speakRequests.push(parseSpeakMultipart(route.request().postDataBuffer()));
+    await route.continue();
+  });
+
+  const toastViewport = page.locator('div[role="status"][aria-live="polite"]');
+
+  await page.getByRole('button', { name: 'Speak, 2 due, 0 new' }).click();
+  await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
+  await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
+
+  // 1. Drag-out cancel during recording tears down the tainted stream; immediate second hold acquires a fresh stream.
+  const firstHold = await beginSpeakHold(shown(page));
+  await dragSpeakHoldOutside(firstHold);
+  await expect(shown(page).getByRole('button', { name: 'Release to cancel' })).toBeVisible();
+  await cancelSpeakHold(firstHold);
+  await expect(button(page, 'Hold to speak')).toBeEnabled();
+  await expect(shown(page).getByRole('alert')).toHaveCount(0);
+  await expect(toastViewport).toBeEmpty();
+  expect(speakRequests).toHaveLength(0);
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toMatchObject({ getUserMediaCalls: 1, trackStopCalls: 1, audioSessionType: 'playback' });
+
+  await speakFakeAndSee(page, 'Correct · Next review in 4 days');
+  expect(speakRequests).toHaveLength(1);
+  expect(speakRequests[0].hasAudio).toBe(true);
+  await expect(topBar(page, 1, 0)).toBeVisible();
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toMatchObject({ getUserMediaCalls: 2, trackStopCalls: 2, audioSessionType: 'playback' });
+  await expectWordThenExampleAutoAdvance(
+    page,
+    resilientId,
+    exampleAudioPattern(resilientId),
+    CURRANT.meaningZh,
+  );
+
+  // 2. Drag-out cancel during `Starting…` stops the late stream on resolution; immediate second hold succeeds.
+  const startingHold = await beginSpeakStarting(shown(page));
+  await dragSpeakHoldOutside(startingHold);
+  await expect(shown(page).getByRole('button', { name: 'Release to cancel' })).toBeVisible();
+  await cancelSpeakHold(startingHold);
+  await resolvePendingFakeGetUserMedia(page);
+  await expect(button(page, 'Hold to speak')).toBeEnabled();
+  await expect(shown(page).getByRole('alert')).toHaveCount(0);
+  await expect(toastViewport).toBeEmpty();
+  expect(speakRequests).toHaveLength(1);
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toMatchObject({ getUserMediaCalls: 3, trackStopCalls: 3, audioSessionType: 'playback' });
+
+  await speakFakeAndSee(page, 'Correct · Next review in 2 days');
+  expect(speakRequests).toHaveLength(2);
+  expect(speakRequests[1].hasAudio).toBe(true);
+  await expect(topBar(page, 0, 0)).toBeVisible();
+  await expect
+    .poll(() => readFakeMicStats(page))
+    .toMatchObject({ getUserMediaCalls: 4, trackStopCalls: 4, audioSessionType: 'playback' });
+  await expectWordThenExampleAutoAdvance(
+    page,
+    currantId,
+    exampleAudioPattern(currantId),
+    'No reviews due.',
+  );
+});
+
+test('Speak silent recording auto-submits an empty answer without audio and judges incorrect', async ({
+  page: signInPage,
+}, testInfo) => {
+  const {
+    page,
+    cardIds: [resilientId],
+  } = await memberWithSeededCards(signInPage, 'review-speak-silent', testInfo, [
+    cardDueOnlyIn(RESILIENT, 'speak', 2, -60),
+    cardDueOnlyIn(CURRANT, 'speak', 1, -50),
+  ]);
+
+  await routeTestPlayback(page);
+  await installFakeBrowserMic(page, ['transcript:Resilient.'], { sampleValues: [0] });
+
+  const speakRequests: Array<{ operationId: string | null; hasAudio: boolean }> = [];
+  await page.route('**/api/review/speak', async (route) => {
+    speakRequests.push(parseSpeakMultipart(route.request().postDataBuffer()));
+    await route.continue();
+  });
+
+  await page.getByRole('button', { name: 'Speak, 2 due, 0 new' }).click();
+  await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
+  await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
+
+  await speakFakeAndSee(page, 'resilient · Try again in 10 mins');
+  expect(speakRequests).toHaveLength(1);
+  expect(speakRequests[0].operationId).toBeTruthy();
+  expect(speakRequests[0].hasAudio).toBe(false);
+  await expect(topBar(page, 1, 0)).toBeVisible();
+  await expectNoExtraSpeakAudioUi(page);
+  await expectWordThenExampleAutoAdvance(
+    page,
+    resilientId,
+    exampleAudioPattern(resilientId),
+    CURRANT.meaningZh,
+  );
+});
+
+test('Speak 10-second auto-stop shows inline prompt inside bounds and cancels silently outside', async ({
+  page: signInPage,
+}, testInfo) => {
+  const page = await memberWithCards(signInPage, 'review-speak-timeout', testInfo, [
+    cardDueOnlyIn(RESILIENT, 'speak', 2, -60),
+  ]);
+
+  let speakSubmits = 0;
+  page.on('request', (request) => {
+    if (request.url().includes('/api/review/speak') && request.method() === 'POST') {
+      speakSubmits += 1;
+    }
+  });
+
+  const releasePlayback = await holdPendingPlayback(page);
+  try {
+    await page.getByRole('button', { name: 'Speak, 1 due, 0 new' }).click();
+    await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
+
+    await installSpeakRecorder(page, [
+      { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 10 },
+      { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 10 },
+      { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 1.8 },
+    ]);
+
+    const toastViewport = page.locator('div[role="status"][aria-live="polite"]');
+
+    // 1. Auto-stop while held inside bounds discards the clip and shows the inline timeout alert.
+    await beginSpeakHold(shown(page));
+    await triggerSpeakAutoStop(page);
+    await expect(shown(page).getByRole('alert')).toHaveText(
+      'Recording reached the 10s limit. Hold and try again.',
+    );
+    await expect(button(page, 'Hold to speak')).toBeEnabled();
+    await expect(button(page, 'Submit')).toBeEnabled();
+    expect(speakSubmits).toBe(0);
+
+    // 2. Starting a new hold clears the alert; auto-stop while dragged outside cancels silently.
+    const outsideHold = await beginSpeakHold(shown(page));
+    await expect(shown(page).getByRole('alert')).toHaveCount(0);
+    await dragSpeakHoldOutside(outsideHold);
+    await expect(shown(page).getByRole('button', { name: 'Release to cancel' })).toBeVisible();
+    await triggerSpeakAutoStop(page);
+    await expect(button(page, 'Hold to speak')).toBeEnabled();
+    await expect(shown(page).getByRole('alert')).toHaveCount(0);
+    await expect(toastViewport).toBeEmpty();
+    expect(speakSubmits).toBe(0);
+
+    // 3. A subsequent normal hold auto-submits and succeeds.
+    await speakScriptedAndSee(page, 'Correct · Next review in 4 days');
+    expect(speakSubmits).toBe(1);
+  } finally {
+    releasePlayback();
+  }
+});
+
+test('Speak auto-submit recovers from 503 and offline failures by retrying with the same operationId and audio', async ({
+  page: signInPage,
+}, testInfo) => {
+  const {
+    page,
+    cardIds: [resilientId, currantId],
+  } = await memberWithSeededCards(signInPage, 'review-speak-retry', testInfo, [
+    cardDueOnlyIn(RESILIENT, 'speak', 2, -60),
+    cardDueOnlyIn(CURRANT, 'speak', 1, -50),
+  ]);
+
+  const playbackRequests = await routeTestPlayback(page);
+  await installFakeBrowserMic(page, []);
+
+  const speakAttempts: Array<{ operationId: string | null; hasAudio: boolean }> = [];
+  await page.route('**/api/review/speak', async (route) => {
+    const attempt = speakAttempts.length + 1;
+    speakAttempts.push(parseSpeakMultipart(route.request().postDataBuffer()));
+    if (attempt === 1) {
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: {
+            code: 'UNAVAILABLE',
+            message: 'Temporary error',
+            retryable: true,
+            requestId: 'req_speak_503',
+          },
+        }),
+      });
+      return;
+    }
+    if (attempt === 3) {
+      await route.abort('internetdisconnected');
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.getByRole('button', { name: 'Speak, 2 due, 0 new' }).click();
+  await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
+  await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
+
+  await installSpeakRecorder(page, [
+    { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 1.8 },
+    { kind: 'clip', payload: 'transcript:Current.', durationSeconds: 1.8 },
+  ]);
+
+  // 1. Auto-submit hits 503: shows retryable toast, skips auto-advance, and Retry resends the same operationId with audio.
+  await holdAndReleaseSpeak(shown(page));
+  const toastViewport = page.locator('div[role="status"][aria-live="polite"]');
+  await expect(toastViewport.getByText("Couldn't save your answer.")).toBeVisible();
+  await expect(button(page, 'Hold to speak')).toBeEnabled();
+  await expect(topBar(page, 2, 0)).toBeVisible();
+  expect(playbackRequests).toEqual([]);
+  expect(speakAttempts).toHaveLength(1);
+  expect(speakAttempts[0].operationId).toBeTruthy();
+  expect(speakAttempts[0].hasAudio).toBe(true);
+
+  await toastViewport.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(
+    shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+  ).toBeVisible();
+  expect(speakAttempts).toHaveLength(2);
+  expect(speakAttempts[1]).toEqual(speakAttempts[0]);
+  await expect(topBar(page, 1, 0)).toBeVisible();
+  await expectActiveAudio(page, wordAudioUrl(resilientId));
+  await button(page, 'Next').click();
+  await expect(shown(page).getByText(CURRANT.meaningZh, { exact: true })).toBeVisible();
+
+  // 2. Auto-submit hits offline (NO_RESPONSE): locks Hold, shows offline row + Retry, and Retry resends the same operationId with audio.
+  await holdAndReleaseSpeak(shown(page));
+  await expect(
+    shown(page).getByText('Not saved. Reconnect to check the result.', { exact: true }),
+  ).toBeVisible();
+  await expect(button(page, 'Hold to speak')).toBeDisabled();
+  await expect(button(page, 'Retry')).toBeEnabled();
+  await expect(topBar(page, 1, 0)).toBeVisible();
+  expect(playbackRequests.some((request) => request.cardId === currantId)).toBe(false);
+  expect(speakAttempts).toHaveLength(3);
+  expect(speakAttempts[2].operationId).toBeTruthy();
+  expect(speakAttempts[2].hasAudio).toBe(true);
+
+  await button(page, 'Retry').click();
+  await expect(
+    shown(page).getByText('Correct · Next review in 2 days', { exact: true }),
+  ).toBeVisible();
+  expect(speakAttempts).toHaveLength(4);
+  expect(speakAttempts[3]).toEqual(speakAttempts[2]);
+  await expect(topBar(page, 0, 0)).toBeVisible();
+  await expectActiveAudio(page, wordAudioUrl(currantId));
 });
 
 test('desktop keyboard shortcuts drive Speak, Spell and Translate reviews without a mouse', async ({
@@ -1842,9 +2209,10 @@ test('desktop keyboard shortcuts drive Speak, Spell and Translate reviews withou
   await stubSilentAudio(page);
   await installFakeBrowserMic(page, ['transcript:Resilient.']);
 
-  // Speak: enter via r + Enter, play example with e, verify bare Escape stays on Speak, hold
-  // Space globally (without focusing Hold to speak) to record, toggle recording playback with p,
-  // submit and advance with Enter, and return to Vocabulary with Shift+Escape.
+  // Speak: enter via r + Enter, play example with e, verify bare Escape stays on Speak, verify
+  // pressing p does nothing (no playback bar), hold Space globally (without focusing Hold to speak)
+  // to record and auto-submit on release, interrupt word audio and advance with Enter, and return
+  // to Vocabulary with Shift+Escape.
   await page.keyboard.press('r');
   await expect(page.locator('[data-review-mode="speak"]')).toBeFocused();
   await page.keyboard.press('Enter');
@@ -1858,25 +2226,26 @@ test('desktop keyboard shortcuts drive Speak, Spell and Translate reviews withou
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
 
+  await page.keyboard.press('p');
+  await expect(shown(page).getByRole('button', { name: 'Play your recording' })).toHaveCount(0);
+  expect((await readFakeMicStats(page)).playedAudioCount).toBe(1);
+
   await expect(button(page, 'Hold to speak')).not.toBeFocused();
   await page.keyboard.down(' ');
   await expect(shown(page).getByText(/Recording… 0:\d\d/)).toBeVisible();
   await page.waitForTimeout(350);
   await page.keyboard.up(' ');
-  await expect(shown(page).getByText(/Recorded · \d+\.\ds/)).toBeVisible();
-
-  await page.keyboard.press('p');
-  await expect(shown(page).getByRole('button', { name: 'Stop recording' })).toBeVisible();
-  await expect.poll(async () => (await readFakeMicStats(page)).playedAudioCount).toBe(2);
-  await page.keyboard.press('p');
-  await expect(shown(page).getByRole('button', { name: 'Play your recording' })).toBeVisible();
-
-  await page.keyboard.press('Enter');
   await expect(
     shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
   ).toBeVisible();
+  await expect(shown(page).getByText(/Recorded ·/)).toHaveCount(0);
+  await expect(shown(page).getByRole('button', { name: 'Play your recording' })).toHaveCount(0);
   await expect.poll(async () => (await readFakeAudioStats(page)).activeSrc).toBe(wordAudioUrl);
-  await expect.poll(async () => (await readFakeMicStats(page)).playedAudioCount).toBe(3);
+  await expect.poll(async () => (await readFakeMicStats(page)).playedAudioCount).toBe(2);
+
+  await page.keyboard.press('p');
+  expect((await readFakeMicStats(page)).playedAudioCount).toBe(2);
+
   await page.keyboard.press('Enter');
   await expect(shown(page).getByText(STICKY.meaningZh, { exact: true })).toBeVisible();
   expect((await readFakeAudioStats(page)).activeSrc).toBeNull();

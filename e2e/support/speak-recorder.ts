@@ -18,6 +18,8 @@ export type ScriptedSpeakStep =
       mimeType?: string;
       deferStart?: boolean;
     }
+  | { kind: 'silent'; deferStart?: boolean }
+  | { kind: 'too-short'; message?: string; deferStart?: boolean }
   | { kind: 'error'; message: string; deferStart?: boolean };
 
 type SpeakPointerPoint = {
@@ -27,6 +29,7 @@ type SpeakPointerPoint = {
 
 type SpeakRecorderTestWindow = SpeakRecorderWindow & {
   __vextoPendingSpeakStarts?: Array<() => void>;
+  __vextoLatestSpeakAutoStop?: ((outcome: RecordingOutcome) => void) | null;
 };
 
 const POINTER_HOLD = { button: 0, pointerId: 1, isPrimary: true };
@@ -42,6 +45,7 @@ export async function installSpeakRecorder(
     const scope = globalThis as SpeakRecorderTestWindow;
     const pendingStarts: Array<() => void> = [];
     scope.__vextoPendingSpeakStarts = pendingStarts;
+    scope.__vextoLatestSpeakAutoStop = null;
     let index = 0;
 
     const createStepResult = (
@@ -53,6 +57,25 @@ export async function installSpeakRecorder(
           error: new Error(step?.message ?? 'Microphone access is needed for Speak review.'),
         };
       }
+      if (step.kind === 'silent') {
+        const active: ActiveRecording = {
+          stop(): Promise<RecordingOutcome> {
+            return Promise.resolve({ ok: true, kind: 'silent' });
+          },
+          cancel() {},
+        };
+        return { ok: true, active };
+      }
+      if (step.kind === 'too-short') {
+        const message = step.message ?? 'Recording was too short. Hold and try again.';
+        const active: ActiveRecording = {
+          stop(): Promise<RecordingOutcome> {
+            return Promise.resolve({ ok: false, reason: 'too-short', message });
+          },
+          cancel() {},
+        };
+        return { ok: true, active };
+      }
       const mimeType = step.mimeType ?? 'audio/webm';
       const durationSeconds = step.durationSeconds ?? 1.8;
       const payload = step.payload;
@@ -61,11 +84,11 @@ export async function installSpeakRecorder(
           const blob = new Blob([payload], { type: mimeType });
           return Promise.resolve({
             ok: true,
+            kind: 'clip',
             clip: {
               blob,
               mimeType,
               durationSeconds,
-              objectUrl: URL.createObjectURL(blob),
             },
           });
         },
@@ -75,7 +98,8 @@ export async function installSpeakRecorder(
     };
 
     const controller: SpeakRecorderController = {
-      start() {
+      start(onAutoStop) {
+        scope.__vextoLatestSpeakAutoStop = onAutoStop;
         const step = queue[Math.min(index, queue.length - 1)];
         index += 1;
         const result = createStepResult(step);
@@ -109,6 +133,23 @@ export async function resolvePendingSpeakStart(page: Page): Promise<void> {
   });
 }
 
+/** Triggers the 10-second auto-stop callback for the latest scripted Speak recording. */
+export async function triggerSpeakAutoStop(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const scope = globalThis as SpeakRecorderTestWindow;
+    const onAutoStop = scope.__vextoLatestSpeakAutoStop;
+    if (!onAutoStop) {
+      throw new Error('No scripted Speak recording is active to auto-stop.');
+    }
+    scope.__vextoLatestSpeakAutoStop = null;
+    onAutoStop({
+      ok: false,
+      reason: 'timeout',
+      message: 'Recording reached the 10s limit. Hold and try again.',
+    });
+  });
+}
+
 async function buttonCenter(button: Locator): Promise<SpeakPointerPoint | null> {
   const box = await button.boundingBox();
   if (!box) {
@@ -132,7 +173,7 @@ async function pointOutsideButton(button: Locator): Promise<SpeakPointerPoint> {
 
 function speakHoldButton(container: Locator): Locator {
   return container.getByRole('button', {
-    name: /Hold to speak|Hold to re-record|Starting…|Recording…|Release to cancel/,
+    name: /Hold to speak|Starting…|Recording…|Release to cancel/,
   });
 }
 

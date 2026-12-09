@@ -1,19 +1,18 @@
 'use client';
 
 // The state of a review while it shows (.docs/design/screens.md, 复习): which question this visit
-// asks, the example shown, the answer being written, chosen or recorded, the submit on its way
-// and how the answer came out. Each mode has a session of its own. The screen may be kept while
-// hidden and shown again, so a session begins each time its screen shows and asks for a new
+// asks, the example shown, the answer being written or chosen, Speak capture state, the submit on
+// its way and how the answer came out. Each mode has a session of its own. The screen may be kept
+// while hidden and shown again, so a session begins each time its screen shows and asks for a new
 // question then; pressing Next asks for the next one the same way. Changing the example keeps the
-// answer or recording. Speak clips stay only in memory and have their object URLs revoked when
-// replaced or when the question or screen ends.
+// written answer. Speak recordings are submitted directly on release and only retained in `sent`
+// while awaiting Retry after a failed or offline submission.
 import { createStore, useStore, type StoreApi } from 'zustand';
 import { stopSpeech } from '../../../lib/ui/speech-audio.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import type { SentSubmission, SubmitResult } from './review-api.ts';
 import { cancelReviewAutoAdvance, usesReviewAutoAdvance } from './review-auto-advance.ts';
-import { revokeClip, type RecordedClip } from './speak-recorder.ts';
 
 /** How a submitted answer came out, as the result row shows it. */
 export type Outcome =
@@ -35,7 +34,6 @@ export type ReviewSession = {
   optionId: string | null;
   starting: boolean;
   recording: boolean;
-  recorded: RecordedClip | null;
   speakError: string | null;
   sending: boolean;
   /** The last submit sent, which Retry sends again as it is. */
@@ -49,7 +47,6 @@ const unanswered = {
   optionId: null,
   starting: false,
   recording: false,
-  recorded: null,
   speakError: null,
   sending: false,
   sent: null,
@@ -79,7 +76,6 @@ export function beginReview(mode: ReviewableMode): void {
   if (usesReviewAutoAdvance(mode)) {
     cancelReviewAutoAdvance({ stopAudio: false });
   }
-  revokeClip(sessions[mode].getState().recorded);
   sessions[mode].setState((session) => ({
     active: true,
     visit: session.visit + 1,
@@ -93,7 +89,6 @@ export function leaveReview(mode: ReviewableMode): void {
     cancelReviewAutoAdvance();
     stopSpeech();
   }
-  revokeClip(sessions[mode].getState().recorded);
   sessions[mode].setState({ active: false, ...unanswered });
 }
 
@@ -103,7 +98,6 @@ export function askNext(mode: ReviewableMode): void {
     cancelReviewAutoAdvance({ stopAudio: false });
     stopSpeech();
   }
-  revokeClip(sessions[mode].getState().recorded);
   sessions[mode].setState((session) => ({ visit: session.visit + 1, ...unanswered }));
 }
 
@@ -122,13 +116,15 @@ export function chooseOption(mode: ReviewableMode, optionId: string): void {
   sessions[mode].setState({ optionId });
 }
 
-/** Marks Speak starting and clears any prior error or invalid banner when the person presses Hold. */
+/** Marks Speak starting and clears any prior toast, error, failed submit, or invalid banner when the person presses Hold. */
 export function prepareSpeakRecording(): void {
+  dismissToast();
   const { outcome } = sessions.speak.getState();
   sessions.speak.setState({
     starting: true,
     recording: false,
     speakError: null,
+    sent: null,
     ...(outcome?.kind === 'invalid' ? { outcome: null } : {}),
   });
 }
@@ -138,28 +134,12 @@ export function enterSpeakRecording(): void {
   sessions.speak.setState({ starting: false, recording: true, speakError: null });
 }
 
-/** Stores a new validated Speak recording, revoking any previous clip and clearing prior submit state. */
-export function acceptSpeakClip(clip: RecordedClip): void {
-  const previous = sessions.speak.getState().recorded;
-  if (previous && previous.objectUrl !== clip.objectUrl) {
-    revokeClip(previous);
-  }
-  dismissToast();
-  sessions.speak.setState({
-    starting: false,
-    recording: false,
-    recorded: clip,
-    sent: null,
-    speakError: null,
-  });
-}
-
-/** Ends Speak starting or recording with an inline error, keeping any prior clip. */
+/** Ends Speak starting or recording with an inline error. */
 export function failSpeakRecording(message: string): void {
   sessions.speak.setState({ starting: false, recording: false, speakError: message });
 }
 
-/** Ends Speak starting or recording and clears any inline error without replacing any prior clip. */
+/** Ends Speak starting or recording and clears any inline error. */
 export function stopSpeakRecording(): void {
   sessions.speak.setState({ starting: false, recording: false, speakError: null });
 }
