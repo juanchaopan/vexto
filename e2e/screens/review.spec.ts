@@ -12,6 +12,7 @@ import {
   dropRequests,
   expectShell,
   failRequests,
+  holdRequests,
   settleScreen,
   UNAVAILABLE,
   withDemoWords,
@@ -26,11 +27,12 @@ import {
   holdAndReleaseSpeak,
   installSpeakRecorder,
   resolvePendingSpeakStart,
+  triggerSpeakAutoStop,
 } from '../support/speak-recorder.ts';
 
 // Speak, Spell and Translate reviews in their confirmed states (.docs/design/screens, 43–50, 63,
-// 71–80, 91–92), with the demo account's nine saved words: `resilient` is the first due word of
-// all three modes, at round 2, so its question is Round 3 and a right answer waits 4 days.
+// 71–74, 76–80, 91–92, 94), with the demo account's nine saved words: `resilient` is the first due
+// word of all three modes, at round 2, so its question is Round 3 and a right answer waits 4 days.
 
 test.describe.configure({ mode: 'default', timeout: 120_000 });
 const expect = baseExpect.configure({ timeout: 20_000 });
@@ -192,7 +194,7 @@ test('72 the server failing to save the answer', async () => {
   await captureScreen(page, '72-review-submit-failed');
 });
 
-test('73, 74, 75 and 76 a Speak question: prompt, recording, recorded and answered right', async () => {
+test('73, 74 and 76 a Speak question: prompt, recording and answered right', async () => {
   await openQuestion('speak');
   await expect(shown().getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
   await expect(button('Hold to speak')).toBeEnabled();
@@ -209,15 +211,18 @@ test('73, 74, 75 and 76 a Speak question: prompt, recording, recorded and answer
   await expect(button('Submit')).toBeDisabled();
   await captureScreen(page, '74-review-speak-recording');
 
-  await endSpeakHold(hold);
-  await expect(button('Hold to re-record')).toBeVisible();
-  await expect(shown().getByText('Recorded · 1.8s')).toBeVisible();
-  await expect(shown().getByRole('button', { name: 'Play your recording' })).toBeVisible();
-  await captureScreen(page, '75-review-speak-recorded');
-
-  await submitAndSee('Correct · Next review in 4 days');
-  await expectShell(page, { due: 6, new: 7 });
-  await captureScreen(page, '76-review-speak-correct');
+  const releasePlayback = await holdRequests(page, '**/api/media/playback');
+  try {
+    await endSpeakHold(hold);
+    await expect(
+      shown().getByText('Correct · Next review in 4 days', { exact: true }),
+    ).toBeVisible();
+    await expect(button('Hold to speak')).toBeDisabled();
+    await expectShell(page, { due: 6, new: 7 });
+    await captureScreen(page, '76-review-speak-correct');
+  } finally {
+    await releasePlayback();
+  }
 });
 
 test('77 a Speak question answered wrong', async () => {
@@ -225,11 +230,18 @@ test('77 a Speak question answered wrong', async () => {
   await installSpeakRecorder(page, [
     { kind: 'clip', payload: 'transcript:ship', durationSeconds: 1.8 },
   ]);
-  await holdAndReleaseSpeak(shown());
-  await expect(shown().getByText('Recorded · 1.8s')).toBeVisible();
-  await submitAndSee('resilient · Try again in 10 mins');
-  await expectShell(page, { due: 6, new: 7 });
-  await captureScreen(page, '77-review-speak-wrong');
+  const releasePlayback = await holdRequests(page, '**/api/media/playback');
+  try {
+    await holdAndReleaseSpeak(shown());
+    await expect(
+      shown().getByText('resilient · Try again in 10 mins', { exact: true }),
+    ).toBeVisible();
+    await expect(button('Hold to speak')).toBeDisabled();
+    await expectShell(page, { due: 6, new: 7 });
+    await captureScreen(page, '77-review-speak-wrong');
+  } finally {
+    await releasePlayback();
+  }
 });
 
 test('78 a Speak recording with no recognizable word', async () => {
@@ -238,9 +250,10 @@ test('78 a Speak recording with no recognizable word', async () => {
     { kind: 'clip', payload: 'transcript-blank', durationSeconds: 1.2 },
   ]);
   await holdAndReleaseSpeak(shown());
-  await expect(shown().getByText('Recorded · 1.2s')).toBeVisible();
-  await submitAndSee("Couldn't hear a word. Try again.");
-  await expect(button('Hold to re-record')).toBeEnabled();
+  await expect(
+    shown().getByText("Couldn't hear a word. Try again.", { exact: true }),
+  ).toBeVisible();
+  await expect(button('Hold to speak')).toBeEnabled();
   await expect(button('Submit')).toBeEnabled();
   await expectShell(page, { due: 7, new: 7 });
   await captureScreen(page, '78-review-speak-invalid');
@@ -265,10 +278,12 @@ test('80 a Speak answer sent offline', async () => {
   await installSpeakRecorder(page, [
     { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 1.8 },
   ]);
-  await holdAndReleaseSpeak(shown());
-  await expect(shown().getByText('Recorded · 1.8s')).toBeVisible();
   await dropRequests(page, '**/api/review/speak');
-  await submitAndSee('Not saved. Reconnect to check the result.');
+  await holdAndReleaseSpeak(shown());
+  await expect(
+    shown().getByText('Not saved. Reconnect to check the result.', { exact: true }),
+  ).toBeVisible();
+  await expect(button('Hold to speak')).toBeDisabled();
   await expect(button('Retry')).toBeVisible();
   await expectShell(page, { due: 7, new: 7 });
   await captureScreen(page, '80-review-speak-offline');
@@ -311,4 +326,21 @@ test('92 dragging outside the hold button to cancel a Speak recording', async ()
 
   await cancelSpeakHold(hold);
   await expect(button('Hold to speak')).toBeEnabled();
+});
+
+test('94 Speak recording reaches the 10-second limit', async () => {
+  await openQuestion('speak');
+  await expect(button('Hold to speak')).toBeEnabled();
+  await installSpeakRecorder(page, [
+    { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 10 },
+  ]);
+  await beginSpeakHold(shown());
+  await triggerSpeakAutoStop(page);
+  await expect(shown().getByRole('alert')).toHaveText(
+    'Recording reached the 10s limit. Hold and try again.',
+  );
+  await expect(button('Hold to speak')).toBeEnabled();
+  await expect(button('Submit')).toBeEnabled();
+  await expectShell(page, { due: 7, new: 7 });
+  await captureScreen(page, '94-review-speak-timeout');
 });
