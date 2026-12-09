@@ -444,7 +444,7 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
 - 顶部一行：左边是模式名的灰色小字（`Speak`、`Spell` 或 `Translate`），右边是关闭按钮 X（`Close review and return to Vocabulary`）。关闭回到 Vocabulary，恢复列表的状态，焦点回到刚才的模式按钮。已提交的成绩保留，没提交的不算答错。
 - 底部一行：左边 `Round <n>`（这道题答对后进入的轮次），右边主按钮 `Submit →`；有了结果后变成 `Next →`，取下一题。
 - 提交并得到有效结果后题面只读，下面显示一行结果：
-  - 答对：`Correct · Next review in <时间>`，到第 7 轮时是 `Correct · Complete`；时间按新的轮次的间隔写（1、2、4、7、15、30 天），不用设备时钟计算；
+  - 答对：Speak 显示 `Correct · <正确答案> · Next review in <时间>`，到第 7 轮时是 `Correct · <正确答案> · Complete`（正确答案是词条，长短语自然换行不截断）；Spell 和 Translate 显示 `Correct · Next review in <时间>`，到第 7 轮时是 `Correct · Complete`；时间按新的轮次的间隔写（1、2、4、7、15、30 天），不用设备时钟计算；
   - 答错：`<正确答案> · Try again in 10 mins`，Speak 和 Spell 的正确答案是词条，Translate 的是正确选项的中文。
 - 有了结果（答对、答错或别的设备已经答过）后，计数马上重新读取，这道题不再算到期或新词，顶栏 Vocabulary 和模式按钮上的数字随即减一（44、45、47、50、63、76、77）；Speak 判为无效录音（78）或断网没有结果时（49、80）数字不变。
 - 键盘收起时，一道题在一屏之内，不出现滚动条；不靠裁剪内容或禁止缩放做到。Spell 弹出软键盘后允许滚动，保证输入框和 Submit 可见。
@@ -469,7 +469,7 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
   - 再次按住 `Hold to speak` 时自动清除本地内联提示。
 - 空答案手动提交：未录音时，直接点击底部 `Submit →` 或按 `Enter` 仍可直接提交空答案判错（同步解锁浏览器语音播放），不弹拦阻短提示，也不弹二次确认框。
 - 提交判定中：自动提交或手动空提交、以及断网/失败后点击 `Retry` 期间，`Hold to speak` 保持文字 `Hold to speak` 并禁用，`Play example` 与切例句禁用，底部 `Submit →`（断网重试时为 `Retry`）图标转圈并禁用。
-- 答对（76）：录音按钮保持禁用态 `Hold to speak`，显示 `Correct · Next review in 4 days`（或 `Correct · Complete`），按钮变为 `Next →`，顶栏到期或新词数字减 1；同时自动按“目标词条 → 当前选中例句”顺序静默连播并在播完后自动切到下一题，界面不新增任何按钮、图标、加载态或文字提示。
+- 答对（76）：录音按钮保持禁用态 `Hold to speak`，结果行沿用常规 12px 纯文本浅灰底样式，显示 `Correct · <正确答案> · Next review in <时间>`（例如 `Correct · resilient · Next review in 4 days`），到第 7 轮时显示 `Correct · <正确答案> · Complete`（长短语自然换行不截断），按钮变为 `Next →`，顶栏到期或新词数字减 1；同时自动按“目标词条 → 当前选中例句”顺序静默连播并在播完后自动切到下一题，界面不新增任何按钮、图标、加载态或文字提示。
 - 答错（77）：含正常录音答错、全程静音自动空提交判错与手动空提交判错；录音按钮保持禁用态 `Hold to speak`，显示 `resilient · Try again in 10 mins`，按钮变为 `Next →`，顶栏数字减 1；同时自动按“目标词条 → 当前选中例句”顺序静默连播并在播完后自动切到下一题，界面不新增任何按钮、图标、加载态或文字提示。
 - 判定后自动连播与自动切题行为：词条自然播完后停顿约 300 毫秒再播提交时选中的当前例句（默认第 1 条），例句自然播完后停顿约 300 毫秒自动进入下一张 Speak 单词卡（无待复习题时进入 `No reviews due.`）。降级时不显示错误行也不弹短提示：词条失败或被浏览器拦截时静默跳过并立即播当前例句；仅词条播完而例句失败时在例句失败后停顿约 300 毫秒自动切题；两段均无法播放时，结果行停留约 1.5 秒后自动切到下一题。播读或等待期间点击 `Next →` 或按 `Enter` 立即打断剩余自动播读并跳到下一题；点击 `Play example`（含键盘 `e`）或切换例句（`←`/`→`、箭头按钮、横滑）时取消自动播读链与自动切题定时器，避免打断用户重听；离开 Speak 复习页（点击关闭、顶栏导航、`Shift+Escape`、跳转快捷键或页面卸载）、触发 `pagehide` 或退出登录时立即停止播读、取消在途请求并清理自动切题定时器。
 - 服务端判无效录音（78）：黄色结果行 `Couldn't hear a word. Try again.`，不触发自动播读也不自动切题，进度和顶栏数字不变，录音区仍可操作（`Hold to speak`），底部按钮仍为 `Submit →`。再次按住 `Hold to speak` 重录时清除该黄色结果行并在松手后自动提交。
@@ -539,33 +539,34 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
 
 错误的文字见上面的“错误的显示”。
 
-| 文字                                                       | 形式           | 什么时候                    |
-| ---------------------------------------------------------- | -------------- | --------------------------- |
-| `More records loaded.`                                     | 短提示         | 列表加载完下一批            |
-| `Playback finished.`                                       | 短提示         | 连续播放的最后一篇播完      |
-| `Select up to 8 words.`                                    | 短提示         | 选区超过 8 个词或 80 个字符 |
-| `Select words on one side of the blank.`                   | 短提示         | Spell 题里的选区跨过挖空    |
-| `Example <n> of <N>`                                       | 短提示         | 换例句                      |
-| `Saved to Vocabulary.`                                     | 短提示         | 保存成功                    |
-| `Saved word replaced. Review progress is unchanged.`       | 短提示         | 替换成功                    |
-| `1 word selected.`                                         | 短提示         | 长按进入选择模式            |
-| `Select up to 100 words at a time.`                        | 短提示         | 选择会超过 100 个           |
-| `1 word deleted.` / `<N> words deleted.`                   | 短提示         | 删除成功                    |
-| `Select an option.`                                        | 短提示         | Translate 没选就提交        |
-| `Explaining…`                                              | 浮窗内状态     | 查词进行中                  |
-| `Analyzing…`                                               | 卡片内状态     | 句子语法分析进行中          |
-| `Loading…`                                                 | 列表底部       | 加载下一批                  |
-| `All loaded`                                               | 列表底部       | 全部加载完                  |
-| `No articles yet.`                                         | 列表空状态     | 还没有任何文章              |
-| `No articles match.`                                       | 列表空状态     | 搜索或筛选没有结果          |
-| `No words yet. Select a word while reading to look it up.` | 列表空状态     | 生词本为空                  |
-| `No words match.`                                          | 列表空状态     | 标签、搜索或筛选没有结果    |
-| `No reviews due.` / `Next review in <时间>.`               | 复习空状态     | 这种模式没有可出的题        |
-| `Correct · Next review in <时间>` / `Correct · Complete`   | 复习结果行     | 答对                        |
-| `<正确答案> · Try again in 10 mins`                        | 复习结果行     | 答错                        |
-| `Couldn't hear a word. Try again.`                         | 复习黄色结果行 | Speak 服务端判无效录音      |
-| `Accepted <日期>.`                                         | 条款页小字     | 从账号菜单打开的只读条款    |
-| `Tap to continue`                                          | 播放器按钮     | 浏览器拦下自动播放          |
+| 文字                                                                               | 形式           | 什么时候                    |
+| ---------------------------------------------------------------------------------- | -------------- | --------------------------- |
+| `More records loaded.`                                                             | 短提示         | 列表加载完下一批            |
+| `Playback finished.`                                                               | 短提示         | 连续播放的最后一篇播完      |
+| `Select up to 8 words.`                                                            | 短提示         | 选区超过 8 个词或 80 个字符 |
+| `Select words on one side of the blank.`                                           | 短提示         | Spell 题里的选区跨过挖空    |
+| `Example <n> of <N>`                                                               | 短提示         | 换例句                      |
+| `Saved to Vocabulary.`                                                             | 短提示         | 保存成功                    |
+| `Saved word replaced. Review progress is unchanged.`                               | 短提示         | 替换成功                    |
+| `1 word selected.`                                                                 | 短提示         | 长按进入选择模式            |
+| `Select up to 100 words at a time.`                                                | 短提示         | 选择会超过 100 个           |
+| `1 word deleted.` / `<N> words deleted.`                                           | 短提示         | 删除成功                    |
+| `Select an option.`                                                                | 短提示         | Translate 没选就提交        |
+| `Explaining…`                                                                      | 浮窗内状态     | 查词进行中                  |
+| `Analyzing…`                                                                       | 卡片内状态     | 句子语法分析进行中          |
+| `Loading…`                                                                         | 列表底部       | 加载下一批                  |
+| `All loaded`                                                                       | 列表底部       | 全部加载完                  |
+| `No articles yet.`                                                                 | 列表空状态     | 还没有任何文章              |
+| `No articles match.`                                                               | 列表空状态     | 搜索或筛选没有结果          |
+| `No words yet. Select a word while reading to look it up.`                         | 列表空状态     | 生词本为空                  |
+| `No words match.`                                                                  | 列表空状态     | 标签、搜索或筛选没有结果    |
+| `No reviews due.` / `Next review in <时间>.`                                       | 复习空状态     | 这种模式没有可出的题        |
+| `Correct · <正确答案> · Next review in <时间>` / `Correct · <正确答案> · Complete` | 复习结果行     | Speak 答对                  |
+| `Correct · Next review in <时间>` / `Correct · Complete`                           | 复习结果行     | Spell 和 Translate 答对     |
+| `<正确答案> · Try again in 10 mins`                                                | 复习结果行     | 答错                        |
+| `Couldn't hear a word. Try again.`                                                 | 复习黄色结果行 | Speak 服务端判无效录音      |
+| `Accepted <日期>.`                                                                 | 条款页小字     | 从账号菜单打开的只读条款    |
+| `Tap to continue`                                                                  | 播放器按钮     | 浏览器拦下自动播放          |
 
 ## 动画
 
@@ -592,4 +593,4 @@ Collected 是文章可以阅读的时间（规则见 `rules.md`）。
 | 防误点         | 左滑之后 400–600 毫秒内、竖滑之后 350 毫秒内，点卡片不打开词卡详情；例句滑动后 400 毫秒内点词不查词                           |
 | Speak 移出取消 | 指针按住录音按钮期间移出按钮矩形外扩 12px 容差范围进入取消态（92），移回范围内恢复，范围外松手或触发 `pointercancel` 静默取消 |
 
-Last changed: #69 (2026-12-08)
+Last changed: #73 (2026-12-09)

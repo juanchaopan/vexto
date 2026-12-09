@@ -1028,14 +1028,14 @@ test('a member speaks exact, homophone, invalid, wrong and archiving words, then
     await expect(button(page, 'Submit')).toBeEnabled();
     await expect(shown(page).getByText(/Recorded ·/)).toHaveCount(0);
 
-    await speakScriptedAndSee(page, 'Correct · Next review in 4 days');
+    await speakScriptedAndSee(page, 'Correct · resilient · Next review in 4 days');
     await expect(topBar(page, 5, 1)).toBeVisible();
     await expect(button(page, 'Hold to speak')).toBeDisabled();
 
     await button(page, 'Next').click();
     await expect(shown(page).getByText(CURRANT.meaningZh, { exact: true })).toBeVisible();
     await expect(shown(page).getByText('Round 2')).toBeVisible();
-    await speakScriptedAndSee(page, 'Correct · Next review in 2 days');
+    await speakScriptedAndSee(page, 'Correct · currant · Next review in 2 days');
     await expect(topBar(page, 4, 1)).toBeVisible();
 
     await button(page, 'Next').click();
@@ -1043,13 +1043,13 @@ test('a member speaks exact, homophone, invalid, wrong and archiving words, then
       shown(page).getByText(PHISHING_RESISTANT.meaningZh, { exact: true }),
     ).toBeVisible();
     await expect(shown(page).getByText('Round 2')).toBeVisible();
-    await speakScriptedAndSee(page, 'Correct · Next review in 2 days');
+    await speakScriptedAndSee(page, 'Correct · phishing-resistant · Next review in 2 days');
     await expect(topBar(page, 3, 1)).toBeVisible();
 
     await button(page, 'Next').click();
     await expect(shown(page).getByText(PERSPECTIVE.meaningZh, { exact: true })).toBeVisible();
     await expect(shown(page).getByText('Round 7')).toBeVisible();
-    await speakScriptedAndSee(page, 'Correct · Complete');
+    await speakScriptedAndSee(page, 'Correct · perspective · Complete');
     await expect(topBar(page, 2, 1)).toBeVisible();
 
     await button(page, 'Next').click();
@@ -1149,7 +1149,7 @@ test('Speak keeps playback audioSession until post-playback warm-up or hold, sus
 
   // Second hold acquires a fresh stream, auto-submits on release, releases its track, restores
   // playback routing, and auto-plays word audio -> example audio -> auto-advances without warming.
-  await speakFakeAndSee(page, 'Correct · Next review in 4 days');
+  await speakFakeAndSee(page, 'Correct · resilient · Next review in 4 days');
   await expect
     .poll(() => readFakeMicStats(page))
     .toEqual({
@@ -1226,7 +1226,7 @@ test('Speak keeps playback audioSession until post-playback warm-up or hold, sus
   await page.waitForTimeout(350);
   await page.keyboard.up(' ');
   await expect(
-    shown(page).getByText('Correct · Next review in 2 days', { exact: true }),
+    shown(page).getByText('Correct · currant · Next review in 2 days', { exact: true }),
   ).toBeVisible();
   await expect
     .poll(() => readFakeMicStats(page))
@@ -1369,7 +1369,7 @@ test('Speak interrupts loading or playing example audio to record, and submits e
     await page.waitForTimeout(350);
     await page.keyboard.up(' ');
     await expect(
-      shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+      shown(page).getByText('Correct · resilient · Next review in 4 days', { exact: true }),
     ).toBeVisible();
     await expect(shown(page).getByRole('alert')).toHaveCount(0);
     await expect(toastViewport).toBeEmpty();
@@ -1480,7 +1480,7 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     // 2. Switching to example 2 before speaking plays word -> selected 2nd example -> auto-advances.
     await button(page, 'Next example').click();
     await expect(shown(page).getByText('2 / 2')).toBeVisible();
-    await speakFakeAndSee(page, 'Correct · Next review in 4 days');
+    await speakFakeAndSee(page, 'Correct · resilient · Next review in 4 days');
     await expectActiveAudio(page, wordAudioUrl(resilientId));
     expect(playbackRequests).toEqual([{ kind: 'card-word', cardId: resilientId }]);
     await expectNoExtraSpeakAudioUi(page);
@@ -1497,7 +1497,7 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
 
     // 3. Clicking Next during auto-playback immediately interrupts audio and advances.
-    await speakFakeAndSee(page, 'Correct · Next review in 2 days');
+    await speakFakeAndSee(page, 'Correct · currant · Next review in 2 days');
     await expectInterruptedAdvance(
       page,
       currantId,
@@ -1507,17 +1507,17 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     );
 
     // 4. Clicking Play example during auto-playback cancels auto-advance until user clicks Next.
-    await speakFakeAndSee(page, 'Correct · Next review in 2 days');
+    await speakFakeAndSee(page, 'Correct · phishing-resistant · Next review in 2 days');
     await expectPlayExampleCancelsAutoAdvance(
       page,
       phishingId,
       PHISHING_RESISTANT.meaningZh,
-      'Correct · Next review in 2 days',
+      'Correct · phishing-resistant · Next review in 2 days',
       PERSPECTIVE.meaningZh,
     );
 
     // 5. Word 503 silently skips straight to example audio and auto-advances without any error UI.
-    await speakFakeAndSee(page, 'Correct · Complete');
+    await speakFakeAndSee(page, 'Correct · perspective · Complete');
     await expectWordFailureSkipsToExample(
       page,
       perspectiveId,
@@ -1527,7 +1527,7 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     );
 
     // 6. Both word and example 503 degrade silently, stay on result row ~1.5s, then auto-advance.
-    await speakFakeAndSee(page, 'Correct · Next review in 2 days');
+    await speakFakeAndSee(page, 'Correct · flexible · Next review in 2 days');
     await expectBothFailuresFallbackAdvance(
       page,
       flexibleId,
@@ -1537,7 +1537,7 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     );
 
     // 7. Closing Speak review while auto-playback is playing immediately pauses and cancels advancing.
-    await speakFakeAndSee(page, 'Correct · Next review in 2 days');
+    await speakFakeAndSee(page, 'Correct · coating · Next review in 2 days');
     await expectCloseStopsActivePlayback(page, coatingId, playbackRequests);
 
     // 8. Closing Speak review while an auto-playback request is in flight aborts it without playing.
@@ -1545,7 +1545,7 @@ test('Speak auto-plays word and selected example to next card, handles manual in
     await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
     await expect(shown(page).getByText(STICKY.meaningZh, { exact: true })).toBeVisible();
     await expectCloseAbortsInFlightPlayback(page, stickyWordRequested, stickyWordReleased, () =>
-      speakFakeAndSee(page, 'Correct · Next review in 2 days'),
+      speakFakeAndSee(page, 'Correct · sticky · Next review in 2 days'),
     );
   } finally {
     stickyWordReleased.resolve();
@@ -1901,7 +1901,7 @@ test('Speak shows Starting feedback, cancels silently on drag-out, recovers on d
     await expect(shown(page).getByText('Recording… 0:00')).toBeVisible();
     await endSpeakHold(recoverHold);
     await expect(
-      shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+      shown(page).getByText('Correct · resilient · Next review in 4 days', { exact: true }),
     ).toBeVisible();
     expect(speakSubmits).toBe(2);
 
@@ -1914,7 +1914,7 @@ test('Speak shows Starting feedback, cancels silently on drag-out, recovers on d
     await expect(shown(page).getByText('Recording… 0:00')).toBeVisible();
     await page.keyboard.up(' ');
     await expect(
-      shown(page).getByText('Correct · Next review in 2 days', { exact: true }),
+      shown(page).getByText('Correct · currant · Next review in 2 days', { exact: true }),
     ).toBeVisible();
     expect(speakSubmits).toBe(3);
   } finally {
@@ -1965,7 +1965,7 @@ test('Speak slide-out cancel during recording or Starting recovers cleanly on im
     .poll(() => readFakeMicStats(page))
     .toMatchObject({ getUserMediaCalls: 1, trackStopCalls: 1, audioSessionType: 'playback' });
 
-  await speakFakeAndSee(page, 'Correct · Next review in 4 days');
+  await speakFakeAndSee(page, 'Correct · resilient · Next review in 4 days');
   expect(speakRequests).toHaveLength(1);
   expect(speakRequests[0].hasAudio).toBe(true);
   await expect(topBar(page, 1, 0)).toBeVisible();
@@ -1993,7 +1993,7 @@ test('Speak slide-out cancel during recording or Starting recovers cleanly on im
     .poll(() => readFakeMicStats(page))
     .toMatchObject({ getUserMediaCalls: 3, trackStopCalls: 3, audioSessionType: 'playback' });
 
-  await speakFakeAndSee(page, 'Correct · Next review in 2 days');
+  await speakFakeAndSee(page, 'Correct · currant · Next review in 2 days');
   expect(speakRequests).toHaveLength(2);
   expect(speakRequests[1].hasAudio).toBe(true);
   await expect(topBar(page, 0, 0)).toBeVisible();
@@ -2095,7 +2095,7 @@ test('Speak 10-second auto-stop shows inline prompt inside bounds and cancels si
     expect(speakSubmits).toBe(0);
 
     // 3. A subsequent normal hold auto-submits and succeeds.
-    await speakScriptedAndSee(page, 'Correct · Next review in 4 days');
+    await speakScriptedAndSee(page, 'Correct · resilient · Next review in 4 days');
     expect(speakSubmits).toBe(1);
   } finally {
     releasePlayback();
@@ -2164,7 +2164,7 @@ test('Speak auto-submit recovers from 503 and offline failures by retrying with 
 
   await toastViewport.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(
-    shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+    shown(page).getByText('Correct · resilient · Next review in 4 days', { exact: true }),
   ).toBeVisible();
   expect(speakAttempts).toHaveLength(2);
   expect(speakAttempts[1]).toEqual(speakAttempts[0]);
@@ -2188,7 +2188,7 @@ test('Speak auto-submit recovers from 503 and offline failures by retrying with 
 
   await button(page, 'Retry').click();
   await expect(
-    shown(page).getByText('Correct · Next review in 2 days', { exact: true }),
+    shown(page).getByText('Correct · currant · Next review in 2 days', { exact: true }),
   ).toBeVisible();
   expect(speakAttempts).toHaveLength(4);
   expect(speakAttempts[3]).toEqual(speakAttempts[2]);
@@ -2236,7 +2236,7 @@ test('desktop keyboard shortcuts drive Speak, Spell and Translate reviews withou
   await page.waitForTimeout(350);
   await page.keyboard.up(' ');
   await expect(
-    shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+    shown(page).getByText('Correct · resilient · Next review in 4 days', { exact: true }),
   ).toBeVisible();
   await expect(shown(page).getByText(/Recorded ·/)).toHaveCount(0);
   await expect(shown(page).getByRole('button', { name: 'Play your recording' })).toHaveCount(0);

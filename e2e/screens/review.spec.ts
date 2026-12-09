@@ -215,7 +215,7 @@ test('73, 74 and 76 a Speak question: prompt, recording and answered right', asy
   try {
     await endSpeakHold(hold);
     await expect(
-      shown().getByText('Correct · Next review in 4 days', { exact: true }),
+      shown().getByText('Correct · resilient · Next review in 4 days', { exact: true }),
     ).toBeVisible();
     await expect(button('Hold to speak')).toBeDisabled();
     await expectShell(page, { due: 6, new: 7 });

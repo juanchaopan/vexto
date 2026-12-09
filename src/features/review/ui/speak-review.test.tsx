@@ -286,7 +286,7 @@ describe('the Speak review', () => {
       await Promise.resolve();
     });
 
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Hold to speak' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Hold to re-record' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Play the full example' })).toBeEnabled();
@@ -325,7 +325,7 @@ describe('the Speak review', () => {
     expect(await screen.findByText('Recording… 0:00')).toBeVisible();
     fireEvent.keyUp(button, { key: ' ' });
 
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(speakSubmits(sent)).toHaveLength(1);
     expect(formFieldsOf(speakSubmits(sent)[0].body).audio).toBeInstanceOf(File);
     expect(screen.queryByText(/Recorded ·/)).toBeNull();
@@ -340,7 +340,7 @@ describe('the Speak review', () => {
     expect(speakSubmits(sent)).toHaveLength(1);
     fireEvent.keyUp(button2, { key: 'Enter' });
 
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(speakSubmits(sent)).toHaveLength(2);
     expect(formFieldsOf(speakSubmits(sent)[1].body).audio).toBeInstanceOf(File);
   });
@@ -493,7 +493,7 @@ describe('the Speak review', () => {
 
     // 3. Next hold clears the timeout alert and auto-submits cleanly.
     await holdAndRelease(2);
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(speakSubmits(sent)).toHaveLength(1);
     expect(formFieldsOf(speakSubmits(sent)[0].body).audio).toBeInstanceOf(File);
@@ -541,13 +541,28 @@ describe('the Speak review', () => {
     },
   );
 
-  it('shows Complete when a correct Speak answer reaches round 7', async () => {
+  it('shows Complete with the target word when a correct Speak answer reaches round 7', async () => {
     installRecorder(() => clipOutcome(1.8));
     await openQuestion(speakSubmitRoute(() => resultAnswer({ round: 7 })));
 
     await holdAndRelease();
 
-    expect(await screen.findByText('Correct · Complete')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Complete')).toBeVisible();
+  });
+
+  it('shows a multi-word phrase lemma verbatim on a correct Speak result row without truncation', async () => {
+    const phrase = 'take into account';
+    installRecorder(() => clipOutcome(1.8));
+    await openQuestion(speakSubmitRoute(() => resultAnswer({ answer: phrase, round: 3 })));
+
+    await holdAndRelease();
+
+    const row = await screen.findByText(`Correct · ${phrase} · Next review in 4 days`);
+    expect(row).toBeVisible();
+    expect(row.className).toContain('bg-soft');
+    expect(row.className).toContain('text-xs');
+    expect(row.className).not.toContain('truncate');
+    expect(row.className).not.toContain('whitespace-nowrap');
   });
 
   it('shows an incorrect answer with the lemma, locks controls and refreshes counts', async () => {
@@ -598,7 +613,7 @@ describe('the Speak review', () => {
     await screen.findByText('Recording… 0:00');
     fireEvent.pointerUp(button, { button: 0, pointerId: 2 });
 
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     const [first, second] = speakSubmits(sent);
     expect(formFieldsOf(first.body).operationId).not.toBe(formFieldsOf(second.body).operationId);
     await waitFor(() => expect(countRequests(sent)).toHaveLength(2));
@@ -631,7 +646,7 @@ describe('the Speak review', () => {
     expect(screen.getByRole('button', { name: 'Hold to speak' })).toBeDisabled();
 
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     const [a1, a2] = speakSubmits(sent);
     expect(formFieldsOf(a1.body).audio).toBeInstanceOf(File);
     expect(formFieldsOf(a2.body).audio).toBeInstanceOf(File);
@@ -659,7 +674,7 @@ describe('the Speak review', () => {
 
     (document.activeElement as HTMLElement | null)?.blur();
     await userEvent.keyboard('{Enter}');
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     const [, , , , k1, k2] = speakSubmits(sent);
     expect(formFieldsOf(k1.body).audio).toBeInstanceOf(File);
     expect(formFieldsOf(k2.body).audio).toBeInstanceOf(File);
@@ -701,7 +716,7 @@ describe('the Speak review', () => {
     expect(screen.getByRole('button', { name: 'Hold to speak' })).toBeEnabled();
 
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     const [r1, r2] = speakSubmits(sent);
     expect(formFieldsOf(r1.body).audio).toBeInstanceOf(File);
     expect(formFieldsOf(r2.body).audio).toBeInstanceOf(File);
@@ -747,7 +762,7 @@ describe('the Speak review', () => {
     await screen.findByText('Recording… 0:00');
     fireEvent.pointerUp(button, { button: 0, pointerId: 2 });
 
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     const [re1, re2] = speakSubmits(sent).slice(6, 8);
     expect(formFieldsOf(re1.body).audio).toBeInstanceOf(File);
     expect(formFieldsOf(re2.body).audio).toBeInstanceOf(File);
@@ -793,7 +808,7 @@ describe('the Speak review', () => {
     });
     expect(await screen.findByText('Recording… 0:00')).toBeVisible();
     fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(speakSubmits(sent)).toHaveLength(2);
     const [first, second] = speakSubmits(sent);
     expect(formFieldsOf(second.body).operationId).not.toBe(formFieldsOf(first.body).operationId);
@@ -873,7 +888,7 @@ describe('the Speak review', () => {
     expect(startCalls).toBe(1);
 
     fireEvent.keyUp(button, { key: ' ' });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(speakSubmits(sent)).toHaveLength(1);
   });
 
@@ -942,7 +957,7 @@ describe('the Speak review', () => {
     expect(speech.src).toBe('');
     expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(speakSubmits(sent)).toHaveLength(1);
 
     // 2. While Play example is actively playing: pointer hold stops playback and auto-submits cleanly.
@@ -959,7 +974,7 @@ describe('the Speak review', () => {
     expect(warm).not.toHaveBeenCalled();
 
     fireEvent.pointerUp(holdButton(), { button: 0, pointerId: 2 });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(speakSubmits(sent)).toHaveLength(2);
   });
@@ -1024,7 +1039,7 @@ describe('the Speak review', () => {
     expect(await screen.findByText('Recording… 0:00')).toBeVisible();
     expect(speakSubmits(sent)).toHaveLength(0);
     fireEvent.keyUp(button, { key: 'Enter' });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(speakSubmits(sent)).toHaveLength(1);
 
     button.blur();
@@ -1140,7 +1155,7 @@ describe('the Speak review', () => {
 
       expect(await screen.findByText('Recording… 0:00')).toBeVisible();
       fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
-      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
       expect(speakSubmits(sent)).toHaveLength(1);
     } finally {
       fakeSession.restore();
@@ -1240,7 +1255,7 @@ describe('the Speak review', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(speech.src).toBe('https://audio.test/ex-3.mp3'));
     await holdAndRelease();
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     act(() => {
       speech.dispatchEvent(new Event('ended'));
     });
@@ -1301,7 +1316,7 @@ describe('the Speak review', () => {
       // 2. Correct verdict suspends mic and restores playback.
       fakeSession.session.type = 'auto';
       await holdAndRelease();
-      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
       expect(suspend).toHaveBeenCalledTimes(1);
       expect(release).not.toHaveBeenCalled();
       expect(fakeSession.session.type).toBe('playback');
@@ -1410,7 +1425,7 @@ describe('the Speak review', () => {
 
       // Auto-submit and advance Next -> suspends on answer/transition without auto-warming or ending session.
       await holdAndRelease(3);
-      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
       await userEvent.click(screen.getByRole('button', { name: 'Next' }));
       expect(await screen.findByText('第二题释义')).toBeVisible();
       expect(nextRequests(sent)).toHaveLength(2);
@@ -1493,7 +1508,7 @@ describe('the Speak review', () => {
     expect(button).not.toHaveAttribute('aria-busy');
 
     fireEvent.pointerUp(button, { button: 0, pointerId: 1 });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(speakSubmits(sent)).toHaveLength(1);
     expect(formFieldsOf(speakSubmits(sent)[0].body).audio).toBeInstanceOf(File);
   });
@@ -1691,7 +1706,7 @@ describe('the Speak review', () => {
     expect(button.querySelector('.record-dot')).not.toBeNull();
 
     fireEvent.pointerUp(button, { button: 0, pointerId: 7, ...center });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(stopSpy).toHaveBeenCalledTimes(1);
     expect(speakSubmits(sent)).toHaveLength(1);
   });
@@ -1836,7 +1851,7 @@ describe('the Speak review', () => {
       nowMs += 600;
       fireEvent.pointerUp(button, { button: 0, pointerId: 2, ...center });
 
-      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
       expect(speakSubmits(sent)).toHaveLength(1);
       expect(formFieldsOf(speakSubmits(sent)[0].body).audio).toBeInstanceOf(File);
       expect(createdStreams[1].stop).toHaveBeenCalledOnce();
@@ -1891,7 +1906,7 @@ describe('the Speak review', () => {
     fireEvent.pointerCancel(button, { pointerId: 1 });
     expect(button).toHaveTextContent('Recording… 0:00');
     fireEvent.keyUp(button, { key: ' ' });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(speakSubmits(sent)).toHaveLength(1);
 
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
@@ -1902,7 +1917,7 @@ describe('the Speak review', () => {
     fireEvent.pointerMove(button2, { pointerId: 1, ...outside });
     expect(button2).toHaveTextContent('Recording… 0:00');
     fireEvent.keyUp(button2, { key: 'Enter' });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(speakSubmits(sent)).toHaveLength(2);
   });
 
@@ -2273,7 +2288,7 @@ describe('the Speak review', () => {
 
     // Releasing Space immediately auto-submits.
     fireEvent.keyUp(document.body, { key: ' ' });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(speakSubmits(sent)).toHaveLength(1);
 
     // Enter advances Next.
@@ -2303,7 +2318,7 @@ describe('the Speak review', () => {
     expect(await screen.findByText('Recording… 0:00')).toBeVisible();
     expect(speakSubmits(sent)).toHaveLength(0);
     fireEvent.keyUp(recordBtn, { key: 'Enter' });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(speakSubmits(sent)).toHaveLength(1);
   });
 
@@ -2395,7 +2410,7 @@ describe('the Speak review', () => {
     act(() => {
       window.dispatchEvent(new Event('blur'));
     });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(stopCount).toBe(1);
     expect(speakSubmits(sent)).toHaveLength(1);
 
@@ -2406,7 +2421,7 @@ describe('the Speak review', () => {
     fireEvent.keyDown(document.body, { key: ' ' });
     expect(await screen.findByText('Recording… 0:00')).toBeVisible();
     fireEvent.keyUp(document.body, { key: ' ' });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(stopCount).toBe(2);
     expect(speakSubmits(sent)).toHaveLength(2);
   });
@@ -2654,7 +2669,7 @@ describe('the Speak review', () => {
           selectSecondExample: false,
           expectedExampleId: 'example-1',
           verdict: () => resultAnswer({ round: 3 }),
-          banner: 'Correct · Next review in 4 days',
+          banner: 'Correct · resilient · Next review in 4 days',
         },
         {
           question: speakQuestion({ cardId: 'card-2', meaningZh: '题二' }),
@@ -2678,7 +2693,7 @@ describe('the Speak review', () => {
           selectSecondExample: false,
           expectedExampleId: 'example-1',
           verdict: () => resultAnswer({ round: 7 }),
-          banner: 'Correct · Complete',
+          banner: 'Correct · resilient · Complete',
         },
       ];
       let verdictIndex = 0;
@@ -2968,7 +2983,7 @@ describe('the Speak review', () => {
     for (const item of networkWordFailures) {
       await screen.findByText(item.meaning);
       await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
       await waitFor(() =>
         expect(speech.src).toBe(`https://audio.test/ex-${item.cardId}-example-1.mp3`),
       );
@@ -3022,7 +3037,7 @@ describe('the Speak review', () => {
     // 3. Both word and example fail -> no error row/toast, stays on result row past 300 ms, then
     // auto-advances after ~1.5 s.
     await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     await act(async () => {
       await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 200));
     });
@@ -3066,7 +3081,7 @@ describe('the Speak review', () => {
     renderWithCache(reviewPage('speak'), access1);
     await screen.findByText('未登录');
     await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     await waitFor(() => expect(access1.openSignIn).toHaveBeenCalledOnce());
     await act(async () => {
       await new Promise((done) => setTimeout(done, REVIEW_AUTO_FALLBACK_DELAY_MS + 150));
@@ -3180,7 +3195,7 @@ describe('the Speak review', () => {
 
     // 2. Pressing Enter while card-word fetch is in flight aborts fetch and advances immediately.
     await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     await waitFor(() => expect(lastPlaybackSignal()).toBeDefined());
     const signal2 = lastPlaybackSignal();
 
@@ -3268,7 +3283,7 @@ describe('the Speak review', () => {
 
     // 6. Pressing Enter during the 1.5 s fallback advances immediately without waiting 1.5 s.
     await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     await waitFor(() =>
       expect(
         playbackRequests(sent).filter((r) => (r.body as { cardId: string }).cardId === 'card-6'),
@@ -3371,7 +3386,7 @@ describe('the Speak review', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
     await screen.findByText('方向键切例句取消');
     await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     await waitFor(() =>
       expect(
         playbackRequests(sent).some((r) => (r.body as { cardId: string }).cardId === 'card-4'),
@@ -3397,7 +3412,7 @@ describe('the Speak review', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
     await screen.findByText('横滑取消1.5s');
     await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     await waitFor(() =>
       expect(
         playbackRequests(sent).filter((r) => (r.body as { cardId: string }).cardId === 'card-5'),
@@ -3459,7 +3474,7 @@ describe('the Speak review', () => {
       const { queryClient: client } = renderWithCache(leaveableReviewPage('speak'));
       await screen.findByText('题一');
       await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-      expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+      expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
 
       if (phase === 'inflight') {
         await waitFor(() => expect(lastPlaybackSignal()).toBeDefined());
@@ -3577,7 +3592,7 @@ describe('the Speak review', () => {
       client.getQueryData(speechQueryKey({ kind: 'card-word', cardId: 'card-1' })),
     ).toBeUndefined();
     expect(client.getQueriesData({ queryKey: ['playback', 'speech'] })).toEqual([]);
-    expect(screen.queryByText('Correct · Next review in 4 days')).toBeNull();
+    expect(screen.queryByText('Correct · resilient · Next review in 4 days')).toBeNull();
   });
 
   it('cancels post-judgment card-word auto-play when Close is clicked while POST /api/review/speak is in flight', async () => {
@@ -3610,7 +3625,7 @@ describe('the Speak review', () => {
     expect(playbackRequests(sent)).toHaveLength(0);
     expect(speech.src).toBe('');
     expect(speech.playCalls).toEqual(['']);
-    expect(screen.queryByText('Correct · Next review in 4 days')).toBeNull();
+    expect(screen.queryByText('Correct · resilient · Next review in 4 days')).toBeNull();
   });
 
   it('blurs Play example and example carousel buttons on pointer click so Space immediately interrupts loading or playing audio to record, while keyboard activation keeps focus', async () => {
@@ -3704,7 +3719,7 @@ describe('the Speak review', () => {
     expect(screen.queryByRole('alert')).toBeNull();
 
     fireEvent.keyUp(document.activeElement ?? document.body, { key: ' ' });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
 
     // 3. Pointer click on Play example while playing blurs the button so Space pauses playback and records cleanly.
     await userEvent.click(screen.getByRole('button', { name: 'Next' }));
@@ -3727,7 +3742,7 @@ describe('the Speak review', () => {
     expect(warm).not.toHaveBeenCalled();
 
     fireEvent.keyUp(document.activeElement ?? document.body, { key: ' ' });
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
 
     // 4. Keyboard activation (detail === 0) retains focus on Play example.
     playExample2.focus();
@@ -3761,7 +3776,7 @@ describe('the Speak review', () => {
     // 1. Correct outcome clears sent.
     await screen.findByText('清理正确提交');
     await holdAndRelease();
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(sessionOf('speak').getState().sent).toBeNull();
 
     // 2. Incorrect outcome clears sent.
@@ -3786,7 +3801,7 @@ describe('the Speak review', () => {
     expect(sessionOf('speak').getState().sent).not.toBeNull();
 
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(sessionOf('speak').getState().sent).toBeNull();
 
     // 5. 503 UNAVAILABLE keeps sent for toast Retry, then clears sent once Retry succeeds.
@@ -3797,7 +3812,7 @@ describe('the Speak review', () => {
     expect(sessionOf('speak').getState().sent).not.toBeNull();
 
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(sessionOf('speak').getState().sent).toBeNull();
   });
 });

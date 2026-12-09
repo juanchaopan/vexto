@@ -128,6 +128,15 @@ describe('the Translate review', () => {
     }
   });
 
+  it('says Complete without inserting the answer when a Translate answer completes the mode', async () => {
+    await openTranslate(submitRoute(() => resultAnswer({ answer: MEANING, round: 7 })));
+
+    await userEvent.click(option(MEANING));
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+
+    expect(await screen.findByText('Correct · Complete')).toBeVisible();
+  });
+
   it('marks a wrong choice and names the right meaning', async () => {
     await openTranslate(
       submitRoute(() => resultAnswer({ result: 'incorrect', answer: MEANING, round: 2 })),
