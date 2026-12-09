@@ -63,10 +63,15 @@ export function runtimeServiceAccount(projectId: string, resource: CloudRunResou
   return `${resource}@${projectId}.iam.gserviceaccount.com`;
 }
 
+/** Artifact Registry Docker repository path: <region>-docker.pkg.dev/<project>/vexto. */
+export function artifactRepositoryPath({ projectId, region }: GoogleCloudTarget) {
+  return `${region}-docker.pkg.dev/${projectId}/${ARTIFACT_REPOSITORY}`;
+}
+
 /** <region>-docker.pkg.dev/<project>/vexto/worker:<commit>, the image of one commit. */
-export function workerImage({ projectId, region }: GoogleCloudTarget, commit: string) {
+export function workerImage(target: GoogleCloudTarget, commit: string) {
   if (!/^[0-9a-f]{40}$/.test(commit)) {
     throw new Error('The image tag must be a full commit SHA.');
   }
-  return `${region}-docker.pkg.dev/${projectId}/${ARTIFACT_REPOSITORY}/${WORKER_IMAGE}:${commit}`;
+  return `${artifactRepositoryPath(target)}/${WORKER_IMAGE}:${commit}`;
 }

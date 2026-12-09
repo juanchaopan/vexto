@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  artifactRepositoryPath,
   modelBucket,
   parseGoogleCloudTarget,
   parseProjectId,
@@ -36,6 +37,10 @@ describe('resource names', () => {
     expect(runtimeServiceAccount('vexto-staging', 'vexto-tts')).toBe(
       'vexto-tts@vexto-staging.iam.gserviceaccount.com',
     );
+  });
+
+  it('derives the Artifact Registry repository path from the target', () => {
+    expect(artifactRepositoryPath(target)).toBe('us-central1-docker.pkg.dev/vexto-staging/vexto');
   });
 
   it('tags the image with the commit it was built from', () => {
