@@ -37,10 +37,10 @@ afterEach(() => {
 });
 
 describe('createBudgetPushHandler', () => {
-  it('disables billing of the project when the cost is above zero', async () => {
+  it('disables billing when cost equals the budget amount', async () => {
     const billing = fakeBilling();
 
-    const response = await createBudgetPushHandler(billing)({ body: pushOf(0.02, 0.01) });
+    const response = await createBudgetPushHandler(billing)({ body: pushOf(1, 1) });
 
     expect(response).toEqual({ status: 204 });
     expect(billing.isBillingEnabled).toHaveBeenCalledWith('vexto-staging');
@@ -48,19 +48,32 @@ describe('createBudgetPushHandler', () => {
     expect(logged.join('')).toContain('billing has been disabled');
   });
 
-  it('disables billing for a cost still below the budget amount', async () => {
+  it('disables billing when cost exceeds the budget amount', async () => {
     const billing = fakeBilling();
 
-    const response = await createBudgetPushHandler(billing)({ body: pushOf(0.5, 1) });
+    const response = await createBudgetPushHandler(billing)({ body: pushOf(1.05, 1) });
 
     expect(response).toEqual({ status: 204 });
+    expect(billing.isBillingEnabled).toHaveBeenCalledWith('vexto-staging');
     expect(billing.disableBilling).toHaveBeenCalledWith('vexto-staging');
+    expect(logged.join('')).toContain('billing has been disabled');
   });
 
-  it('leaves billing alone while nothing has been spent', async () => {
+  it('leaves billing enabled when positive cost is still below the budget amount', async () => {
     const billing = fakeBilling();
 
-    const response = await createBudgetPushHandler(billing)({ body: pushOf(0, 0.01) });
+    const response = await createBudgetPushHandler(billing)({ body: pushOf(0.17, 1) });
+
+    expect(response).toEqual({ status: 204 });
+    expect(billing.isBillingEnabled).not.toHaveBeenCalled();
+    expect(billing.disableBilling).not.toHaveBeenCalled();
+    expect(logged.join('')).toContain('billing stays enabled');
+  });
+
+  it('leaves billing enabled while nothing has been spent', async () => {
+    const billing = fakeBilling();
+
+    const response = await createBudgetPushHandler(billing)({ body: pushOf(0, 1) });
 
     expect(response).toEqual({ status: 204 });
     expect(billing.isBillingEnabled).not.toHaveBeenCalled();
@@ -70,17 +83,38 @@ describe('createBudgetPushHandler', () => {
   it('does not disable billing twice', async () => {
     const billing = fakeBilling(false);
 
-    const response = await createBudgetPushHandler(billing)({ body: pushOf(3, 0.01) });
+    const response = await createBudgetPushHandler(billing)({ body: pushOf(1.5, 1) });
 
     expect(response).toEqual({ status: 204 });
+    expect(billing.isBillingEnabled).toHaveBeenCalledWith('vexto-staging');
     expect(billing.disableBilling).not.toHaveBeenCalled();
   });
 
-  it('asks Pub/Sub to deliver again when the Cloud Billing call fails', async () => {
+  it('asks Pub/Sub to deliver again when checking billing status fails', async () => {
+    const billing = fakeBilling();
+    billing.isBillingEnabled.mockRejectedValueOnce(new Error('403 PERMISSION_DENIED'));
+
+    const response = await createBudgetPushHandler(billing)({ body: pushOf(1.05, 1) });
+
+    expect(response).toEqual({
+      status: 503,
+      body: {
+        error: {
+          code: 'UNAVAILABLE',
+          message: 'The Cloud Billing API call failed.',
+          retryable: true,
+        },
+      },
+    });
+    expect(billing.disableBilling).not.toHaveBeenCalled();
+    expect(logged.join('')).toContain('"severity":"ERROR"');
+  });
+
+  it('asks Pub/Sub to deliver again when disabling billing fails', async () => {
     const billing = fakeBilling();
     billing.disableBilling.mockRejectedValueOnce(new Error('503 Service Unavailable'));
 
-    const response = await createBudgetPushHandler(billing)({ body: pushOf(3, 0.01) });
+    const response = await createBudgetPushHandler(billing)({ body: pushOf(1.05, 1) });
 
     expect(response).toEqual({
       status: 503,

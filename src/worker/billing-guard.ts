@@ -1,6 +1,6 @@
 // Entry of the Cloud Run service vexto-billing-guard. The budget's Pub/Sub topic pushes every
-// budget notification to BUDGET_NOTIFICATION_PATH, and a cost over the budget disables the
-// project's billing (.docs/decisions/0019-cloud-cost-guard.md). Cloud Run checks the caller's
+// budget notification to BUDGET_NOTIFICATION_PATH, and a positive cost reaching the budget disables
+// the project's billing (.docs/decisions/0019-cloud-cost-guard.md). Cloud Run checks the caller's
 // identity before a request reaches it.
 // Run with: node src/worker/billing-guard.ts   (listens on PORT, 8080 by default)
 import {

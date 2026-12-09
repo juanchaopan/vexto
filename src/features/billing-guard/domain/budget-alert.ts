@@ -7,10 +7,11 @@ export type BudgetAlert = {
 };
 
 /**
- * Whether the guard disables the project's billing: as soon as the cost so far is above zero,
- * whatever the budget amount is. Normal use stays within the free tiers, so any cost means
- * something runs beyond them; a notification without cost leaves billing on.
+ * Whether the guard disables the project's billing: when positive cost for the current period
+ * reaches or exceeds the configured budget amount. Cloud Billing Budgets repeatedly pushes
+ * cumulative spend throughout the month, so costs below the budget leave billing enabled and
+ * non-positive costs never trigger a shutdown.
  */
-export function shouldDisableBilling({ costAmount }: BudgetAlert): boolean {
-  return costAmount > 0;
+export function shouldDisableBilling({ costAmount, budgetAmount }: BudgetAlert): boolean {
+  return costAmount > 0 && costAmount >= budgetAmount;
 }
