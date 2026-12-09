@@ -118,30 +118,13 @@ let cachedStreamCleanup: (() => void) | null = null;
 let inFlightWarmPromise: Promise<void> | null = null;
 let inFlightAudioRequest: InFlightAudioRequest | null = null;
 let activeCaptureCount = 0;
-const activeRecorderStreams = new Map<MediaStream, number>();
+let activeRecorderCount = 0;
 const pendingTeardowns = new Set<Promise<void>>();
-
-function retainRecorderStream(stream: MediaStream): void {
-  activeRecorderStreams.set(stream, (activeRecorderStreams.get(stream) ?? 0) + 1);
-}
-
-function unretainRecorderStream(stream: MediaStream): void {
-  const remaining = (activeRecorderStreams.get(stream) ?? 0) - 1;
-  if (remaining > 0) {
-    activeRecorderStreams.set(stream, remaining);
-  } else {
-    activeRecorderStreams.delete(stream);
-  }
-}
-
-function hasActiveRecorders(stream: MediaStream): boolean {
-  return (activeRecorderStreams.get(stream) ?? 0) > 0;
-}
 
 function isMicrophoneBusy(): boolean {
   return (
     activeCaptureCount > 0 ||
-    activeRecorderStreams.size > 0 ||
+    activeRecorderCount > 0 ||
     inFlightAudioRequest !== null ||
     cachedStream !== null
   );
@@ -599,61 +582,24 @@ function evaluateRecording(
   };
 }
 
-function stopMediaRecorder(recorder: MediaRecorder, timeoutMs?: number): Promise<void> {
-  if (recorder.state === 'inactive') {
-    return Promise.resolve();
-  }
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const cleanup = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      recorder.removeEventListener('stop', done);
-      recorder.removeEventListener('error', done);
-    };
-    const done = () => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      cleanup();
-      resolve();
-    };
-    recorder.addEventListener('stop', done);
-    recorder.addEventListener('error', done);
-    if (timeoutMs !== undefined) {
-      timer = setTimeout(done, timeoutMs);
-    }
-    try {
-      recorder.stop();
-    } catch (error) {
-      if (!settled) {
-        settled = true;
-        cleanup();
-        reject(error instanceof Error ? error : new Error(MIC_ACCESS_ERROR));
-      }
-    }
-  });
-}
+type StopRecorderOptions = {
+  timeoutMs?: number;
+  onThrow?: (error: unknown) => void;
+};
 
-// Waits for MediaRecorder to finish stopping before releasing tracks on cancel so hardware audio
-// units tear down cleanly. Calls onFinished synchronously if the recorder stops synchronously;
-// otherwise tracks the async teardown with a bounded safety timeout.
-function stopRecorderForCancel(
+// Stops a MediaRecorder and invokes onDone once when it finishes, errors, or times out. Returns
+// true if the recorder finished synchronously and false if teardown continues asynchronously.
+function stopRecorder(
   recorder: MediaRecorder,
-  onFinished: () => void,
-  timeoutMs: number,
-): void {
+  onDone: () => void,
+  options: StopRecorderOptions = {},
+): boolean {
   if (recorder.state === 'inactive') {
-    onFinished();
-    return;
+    onDone();
+    return true;
   }
-  let finished = false;
+  let settled = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let teardown: { complete: () => void } | null = null;
 
   const cleanup = () => {
     if (timer !== null) {
@@ -665,30 +611,70 @@ function stopRecorderForCancel(
   };
 
   const done = () => {
-    if (finished) {
+    if (settled) {
       return;
     }
-    finished = true;
+    settled = true;
     cleanup();
-    try {
-      onFinished();
-    } finally {
-      teardown?.complete();
-    }
+    onDone();
   };
 
   recorder.addEventListener('stop', done);
   recorder.addEventListener('error', done);
   try {
     recorder.stop();
-  } catch {
-    done();
+  } catch (error) {
+    if (!settled) {
+      if (options.onThrow) {
+        settled = true;
+        cleanup();
+        options.onThrow(error);
+      } else {
+        done();
+      }
+    }
   }
-  if (finished) {
-    return;
+  if (settled) {
+    return true;
   }
-  teardown = createPendingTeardown();
-  timer = setTimeout(done, timeoutMs);
+  if (options.timeoutMs !== undefined) {
+    timer = setTimeout(done, options.timeoutMs);
+  }
+  return false;
+}
+
+function stopMediaRecorder(recorder: MediaRecorder, timeoutMs?: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    stopRecorder(recorder, resolve, {
+      timeoutMs,
+      onThrow: (error) => reject(error instanceof Error ? error : new Error(MIC_ACCESS_ERROR)),
+    });
+  });
+}
+
+// Waits for MediaRecorder to finish stopping before releasing tracks on cancel so hardware audio
+// units tear down cleanly. Calls onFinished synchronously if the recorder stops synchronously;
+// otherwise tracks the async teardown with a bounded safety timeout.
+function stopRecorderForCancel(
+  recorder: MediaRecorder,
+  onFinished: () => void,
+  timeoutMs: number,
+): void {
+  let teardown: { complete: () => void } | null = null;
+  const finishedSynchronously = stopRecorder(
+    recorder,
+    () => {
+      try {
+        onFinished();
+      } finally {
+        teardown?.complete();
+      }
+    },
+    { timeoutMs },
+  );
+  if (!finishedSynchronously) {
+    teardown = createPendingTeardown();
+  }
 }
 
 function openRecorder(stream: MediaStream): {
@@ -711,21 +697,6 @@ function openRecorder(stream: MediaStream): {
     return { recorder, chosenMime, chunks };
   } catch {
     throw new Error(MIC_ACCESS_ERROR);
-  }
-}
-
-function startMediaRecorder(
-  stream: MediaStream,
-  audioContext: AudioContext | null,
-): ReturnType<typeof openRecorder> {
-  try {
-    return openRecorder(stream);
-  } catch (error) {
-    closeAudioContext(audioContext);
-    if (!hasActiveRecorders(stream)) {
-      stopTracks(stream);
-    }
-    throw error;
   }
 }
 
@@ -756,7 +727,7 @@ async function awaitAudioRequest(
     );
   }
   if (isCaptureCancelled(captureGeneration, signal) || !isStreamLive(stream)) {
-    if (entry.waiters === 0 && !hasActiveRecorders(stream)) {
+    if (entry.waiters === 0) {
       stopTracks(stream);
     }
     throw new Error(MIC_ACCESS_ERROR);
@@ -774,7 +745,7 @@ async function awaitOrRetryExistingRequest(
     return await awaitAudioRequest(existing, captureGeneration, signal);
   } catch (error) {
     // A non-gesture warm can fail where a fresh request under the active user gesture succeeds.
-    if (!existing.fromWarm || signal?.aborted || sessionGeneration !== captureGeneration) {
+    if (!existing.fromWarm || isCaptureCancelled(captureGeneration, signal)) {
       throw error;
     }
     const warmed = takeLiveCachedStream();
@@ -799,7 +770,7 @@ function acquireRecordingStream(
   if (existing) {
     return awaitOrRetryExistingRequest(existing, captureGeneration, signal);
   }
-  if (signal?.aborted || sessionGeneration !== captureGeneration) {
+  if (isCaptureCancelled(captureGeneration, signal)) {
     return Promise.reject(new Error(MIC_ACCESS_ERROR));
   }
   return awaitAudioRequest(
@@ -807,24 +778,6 @@ function acquireRecordingStream(
     captureGeneration,
     signal,
   );
-}
-
-async function obtainRecordingStream(
-  captureGeneration: number,
-  audioContext: AudioContext | null,
-  signal?: AbortSignal,
-): Promise<MediaStream> {
-  const prewarmed = takeLiveCachedStream();
-  if (prewarmed) {
-    setAudioSessionType('auto');
-    return prewarmed;
-  }
-  try {
-    return await acquireRecordingStream(captureGeneration, signal);
-  } catch (error) {
-    closeAudioContext(audioContext);
-    throw error;
-  }
 }
 
 type RecordingSession = {
@@ -849,10 +802,8 @@ function createActiveRecording(session: RecordingSession): ActiveRecording {
       return;
     }
     streamReleased = true;
-    unretainRecorderStream(stream);
-    if (!hasActiveRecorders(stream)) {
-      stopTracks(stream);
-    }
+    activeRecorderCount -= 1;
+    stopTracks(stream);
     restorePlaybackIfIdle(captureGeneration);
   };
 
@@ -932,26 +883,20 @@ function createActiveRecording(session: RecordingSession): ActiveRecording {
 
 async function obtainValidatedStream(
   captureGeneration: number,
-  audioContext: AudioContext | null,
   signal?: AbortSignal,
 ): Promise<MediaStream> {
   if (pendingTeardowns.size > 0) {
     await waitForPendingTeardown();
     if (isCaptureCancelled(captureGeneration, signal)) {
-      closeAudioContext(audioContext);
       throw new Error(MIC_ACCESS_ERROR);
     }
     setAudioSessionType('auto');
   }
-  const stream = await obtainRecordingStream(captureGeneration, audioContext, signal);
-  if (isCaptureCancelled(captureGeneration, signal)) {
-    closeAudioContext(audioContext);
-    if (!hasActiveRecorders(stream)) {
-      stopTracks(stream);
-    }
-    throw new Error(MIC_ACCESS_ERROR);
+  const prewarmed = takeLiveCachedStream();
+  if (prewarmed) {
+    return prewarmed;
   }
-  return stream;
+  return acquireRecordingStream(captureGeneration, signal);
 }
 
 async function startBrowserRecording(
@@ -963,15 +908,20 @@ async function startBrowserRecording(
   }
   const captureGeneration = sessionGeneration;
   activeCaptureCount += 1;
+  let audioContext: AudioContext | null = null;
+  let stream: MediaStream | null = null;
   let started = false;
   try {
     setAudioSessionType('auto');
-    const audioContext = openAudioContext();
-    const stream = await obtainValidatedStream(captureGeneration, audioContext, signal);
+    audioContext = openAudioContext();
+    stream = await obtainValidatedStream(captureGeneration, signal);
+    if (isCaptureCancelled(captureGeneration, signal)) {
+      throw new Error(MIC_ACCESS_ERROR);
+    }
     resumeAudioContextIfNeeded(audioContext);
-    const recording = startMediaRecorder(stream, audioContext);
-    retainRecorderStream(stream);
+    const recording = openRecorder(stream);
     const meter = createAudioMeter(stream, audioContext);
+    activeRecorderCount += 1;
     started = true;
     return createActiveRecording({
       stream,
@@ -985,6 +935,10 @@ async function startBrowserRecording(
   } finally {
     activeCaptureCount -= 1;
     if (!started) {
+      closeAudioContext(audioContext);
+      if (stream) {
+        stopTracks(stream);
+      }
       restorePlaybackIfIdle(captureGeneration);
     }
   }
