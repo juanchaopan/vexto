@@ -49,8 +49,7 @@ export function parseDockerImages(listOutput: string, repositoryPath: string): s
     throw new Error(`Artifact Registry image list has an unexpected shape: ${issues.join('; ')}.`);
   }
   const prefix = `${repositoryPath}/`;
-  const seen = new Set<string>();
-  const digests: string[] = [];
+  const digests = new Set<string>();
   for (const { package: imagePackage, version } of result.data) {
     if (
       !imagePackage.startsWith(prefix) ||
@@ -67,13 +66,9 @@ export function parseDockerImages(listOutput: string, repositoryPath: string): s
         `Artifact Registry image digest is invalid for "${imagePackage}": "${version}".`,
       );
     }
-    const imageDigest = `${imagePackage}@${version}`;
-    if (!seen.has(imageDigest)) {
-      seen.add(imageDigest);
-      digests.push(imageDigest);
-    }
+    digests.add(`${imagePackage}@${version}`);
   }
-  return digests;
+  return [...digests];
 }
 
 export function deleteDockerImageArgs(imageDigest: string): string[] {
