@@ -33,6 +33,7 @@ import {
   REVIEW_AUTO_FALLBACK_DELAY_MS,
   REVIEW_AUTO_STEP_DELAY_MS,
 } from './review-auto-advance.ts';
+import { sessionOf } from './review-session.ts';
 import {
   MIC_ACCESS_ERROR,
   releaseSpeakMicrophone,
@@ -3732,5 +3733,71 @@ describe('the Speak review', () => {
     playExample2.focus();
     await userEvent.keyboard('{Enter}');
     expect(document.activeElement).toBe(playExample2);
+  });
+
+  it('clears sent audio from session state on correct, incorrect, and CONFLICT outcomes while retaining sent for offline and 503 Retry', async () => {
+    installRecorder(() => clipOutcome(1.6));
+    let step = 0;
+    const responses: Array<() => Response> = [
+      () => resultAnswer({ round: 3 }),
+      () => resultAnswer({ result: 'incorrect', answer: 'resilient', round: 1 }),
+      () => json(409, errorBody('CONFLICT')),
+      () => noResponse(),
+      () => resultAnswer({ round: 3 }),
+      () => json(503, errorBody('UNAVAILABLE', true)),
+      () => resultAnswer({ round: 3 }),
+    ];
+    await openSpeak(
+      nextRoute(
+        () => questionAnswer(speakQuestion({ cardId: 'card-1', meaningZh: '清理正确提交' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-2', meaningZh: '清理错误提交' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-3', meaningZh: '清理冲突提交' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-4', meaningZh: '保留断网重试' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-5', meaningZh: '保留503重试' })),
+      ),
+      speakSubmitRoute(() => responses[step++]()),
+    );
+
+    // 1. Correct outcome clears sent.
+    await screen.findByText('清理正确提交');
+    await holdAndRelease();
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(sessionOf('speak').getState().sent).toBeNull();
+
+    // 2. Incorrect outcome clears sent.
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('清理错误提交');
+    await holdAndRelease();
+    expect(await screen.findByText('resilient · Try again in 10 mins')).toBeVisible();
+    expect(sessionOf('speak').getState().sent).toBeNull();
+
+    // 3. 409 CONFLICT outcome clears sent.
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('清理冲突提交');
+    await holdAndRelease();
+    expect(await screen.findByText('This word changed on another device.')).toBeVisible();
+    expect(sessionOf('speak').getState().sent).toBeNull();
+
+    // 4. Offline keeps sent for Retry, then clears sent once Retry succeeds.
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('保留断网重试');
+    await holdAndRelease();
+    expect(await screen.findByText('Not saved. Reconnect to check the result.')).toBeVisible();
+    expect(sessionOf('speak').getState().sent).not.toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(sessionOf('speak').getState().sent).toBeNull();
+
+    // 5. 503 UNAVAILABLE keeps sent for toast Retry, then clears sent once Retry succeeds.
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('保留503重试');
+    await holdAndRelease();
+    expect(await screen.findByText("Couldn't save your answer.")).toBeVisible();
+    expect(sessionOf('speak').getState().sent).not.toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
+    expect(sessionOf('speak').getState().sent).toBeNull();
   });
 });

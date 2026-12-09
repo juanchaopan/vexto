@@ -13,6 +13,7 @@ import {
   MIC_ACCESS_ERROR,
   releaseSpeakMicrophone,
   startSpeakRecording,
+  STOP_TIMEOUT_MS,
   suspendSpeakMicrophoneForPlayback,
   TIMEOUT_ERROR,
   TOO_SHORT_ERROR,
@@ -40,6 +41,7 @@ type FakeStreamEntry = {
 type FakeRecorderHandle = {
   stream: MediaStream;
   emitStop: (chunkSize?: number) => void;
+  emitError: (nextState?: RecordingState) => void;
 };
 
 function createFakeStream(): FakeStreamEntry {
@@ -83,6 +85,7 @@ type EnvironmentOptions = {
   onAudioContextResume?: (context: { setState: (state: AudioContextState) => void }) => void;
   onRecorderStop?: (stream: MediaStream) => void;
   sampleValue?: number;
+  throwOnGetFloatTimeDomainData?: boolean;
   throwOnRecorderStart?: boolean | ((attempt: number) => boolean);
 };
 
@@ -139,6 +142,9 @@ function installBrowserEnvironment(options: EnvironmentOptions = {}) {
       disconnect: analyserDisconnect,
       getFloatTimeDomainData: (buffer: Float32Array) => {
         getFloatTimeDomainData(buffer);
+        if (options.throwOnGetFloatTimeDomainData) {
+          throw new Error('analyser failed');
+        }
         const value = options.getSampleValue
           ? options.getSampleValue(this.attachedStream)
           : (options.sampleValue ?? 0);
@@ -169,6 +175,13 @@ function installBrowserEnvironment(options: EnvironmentOptions = {}) {
         stream,
         emitStop: (chunkSize = options.emptyChunks ? 0 : 4) => {
           this.finishStop(chunkSize);
+        },
+        emitError: (nextState: RecordingState = 'inactive') => {
+          this.state = nextState;
+          events.push('recorder.error');
+          for (const listener of [...(this.listeners.get('error') ?? [])]) {
+            listener({});
+          }
         },
       });
     }
@@ -542,6 +555,169 @@ describe('startSpeakRecording (browser capture and outcome classification)', () 
     expect(env.track.stop).toHaveBeenCalledOnce();
     expect(env.audioSession.type).toBe('playback');
     expect(hasWarmSpeakMicrophone()).toBe(false);
+  });
+
+  it('returns MIC_ACCESS_ERROR when MediaRecorder dispatches error mid-recording or during stop, never silent or too-short', async () => {
+    // 1. Mid-recording error while silent and shorter than MIN_RECORD_MS.
+    const envMid = installBrowserEnvironment({
+      audioContextState: 'running',
+      audioSessionType: 'playback',
+      sampleValue: 0,
+    });
+
+    const activeMid = await startSpeakRecording(vi.fn());
+    vi.advanceTimersByTime(100);
+    envMid.recorders[0].emitError('inactive');
+    const midOutcome = await activeMid.stop();
+
+    expect(midOutcome).toEqual({ ok: false, reason: 'mic', message: MIC_ACCESS_ERROR });
+    expect(envMid.track.stop).toHaveBeenCalledOnce();
+    expect(envMid.audioContext.close).toHaveBeenCalledOnce();
+    expect(envMid.audioSession.type).toBe('playback');
+
+    // 2. Mid-recording error after MIN_RECORD_MS while AudioContext sampled silence.
+    const envMidLong = installBrowserEnvironment({
+      audioContextState: 'running',
+      audioSessionType: 'playback',
+      sampleValue: 0,
+    });
+
+    const activeMidLong = await startSpeakRecording(vi.fn());
+    vi.advanceTimersByTime(600);
+    envMidLong.recorders[0].emitError('recording');
+    const midLongOutcome = await activeMidLong.stop();
+
+    expect(midLongOutcome).toEqual({ ok: false, reason: 'mic', message: MIC_ACCESS_ERROR });
+    expect(envMidLong.track.stop).toHaveBeenCalledOnce();
+    expect(envMidLong.audioSession.type).toBe('playback');
+
+    // 3. Error dispatched asynchronously during stop() while AudioContext sampled silence.
+    const envDuringStop = installBrowserEnvironment({
+      asyncStop: true,
+      audioContextState: 'running',
+      audioSessionType: 'playback',
+      sampleValue: 0,
+    });
+
+    const activeDuringStop = await startSpeakRecording(vi.fn());
+    vi.advanceTimersByTime(600);
+    const stopPromise = activeDuringStop.stop();
+    envDuringStop.recorders[0].emitError('inactive');
+    const duringStopOutcome = await stopPromise;
+
+    expect(duringStopOutcome).toEqual({ ok: false, reason: 'mic', message: MIC_ACCESS_ERROR });
+    expect(envDuringStop.track.stop).toHaveBeenCalledOnce();
+    expect(envDuringStop.audioSession.type).toBe('playback');
+  });
+
+  it('bounds a hung normal stop() by STOP_TIMEOUT_MS, returns MIC_ACCESS_ERROR, stops tracks, and restores playback', async () => {
+    const env = installBrowserEnvironment({
+      asyncStop: true,
+      audioContextState: 'running',
+      audioSessionType: 'playback',
+      sampleValue: 0.25,
+    });
+
+    const first = await startSpeakRecording(vi.fn());
+    vi.advanceTimersByTime(600);
+    const stopPromise = first.stop();
+    expect(env.createdStreams[0].track.stop).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(STOP_TIMEOUT_MS);
+    const outcome = await stopPromise;
+
+    expect(outcome).toEqual({ ok: false, reason: 'mic', message: MIC_ACCESS_ERROR });
+    expect(env.createdStreams[0].track.stop).toHaveBeenCalledOnce();
+    expect(env.audioSession.type).toBe('playback');
+
+    // Subsequent recording starts cleanly and restores playback (activeRecorderCount did not leak).
+    const second = await startSpeakRecording(vi.fn());
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+    second.cancel();
+    env.recorders[1].emitStop();
+    expect(env.createdStreams[1].track.stop).toHaveBeenCalledOnce();
+    expect(env.audioSession.type).toBe('playback');
+  });
+
+  it('immediately releases tracks, settles hung stop(), and restores playback on releaseSpeakMicrophone, suspendSpeakMicrophoneForPlayback, or cancel()', async () => {
+    // 1. releaseSpeakMicrophone() during a hung stop().
+    const envRelease = installBrowserEnvironment({
+      asyncStop: true,
+      audioContextState: 'running',
+      audioSessionType: 'playback',
+      sampleValue: 0.25,
+    });
+
+    const rec1 = await startSpeakRecording(vi.fn());
+    vi.advanceTimersByTime(600);
+    const stop1 = rec1.stop();
+    expect(envRelease.track.stop).not.toHaveBeenCalled();
+
+    releaseSpeakMicrophone();
+    expect(envRelease.track.stop).toHaveBeenCalledOnce();
+    expect(envRelease.audioSession.type).toBe('playback');
+    expect(await stop1).toEqual({ ok: false, reason: 'mic', message: MIC_ACCESS_ERROR });
+
+    // 2. suspendSpeakMicrophoneForPlayback() during a hung stop().
+    const envSuspend = installBrowserEnvironment({
+      asyncStop: true,
+      audioContextState: 'running',
+      audioSessionType: 'playback',
+      sampleValue: 0.25,
+    });
+
+    activateSpeakMicrophoneSession();
+    const rec2 = await startSpeakRecording(vi.fn());
+    vi.advanceTimersByTime(600);
+    const stop2 = rec2.stop();
+    expect(envSuspend.track.stop).not.toHaveBeenCalled();
+
+    suspendSpeakMicrophoneForPlayback();
+    expect(envSuspend.track.stop).toHaveBeenCalledOnce();
+    expect(envSuspend.audioSession.type).toBe('playback');
+    expect(isSpeakMicrophoneSessionActive()).toBe(true);
+    expect(await stop2).toEqual({ ok: false, reason: 'mic', message: MIC_ACCESS_ERROR });
+
+    // 3. active.cancel() during a hung stop().
+    const envCancel = installBrowserEnvironment({
+      asyncStop: true,
+      audioContextState: 'running',
+      audioSessionType: 'playback',
+      sampleValue: 0.25,
+    });
+
+    const rec3 = await startSpeakRecording(vi.fn());
+    vi.advanceTimersByTime(600);
+    const stop3 = rec3.stop();
+    expect(envCancel.track.stop).not.toHaveBeenCalled();
+
+    rec3.cancel();
+    expect(envCancel.track.stop).toHaveBeenCalledOnce();
+    expect(envCancel.audioSession.type).toBe('playback');
+    expect(await stop3).toEqual({ ok: false, reason: 'mic', message: MIC_ACCESS_ERROR });
+  });
+
+  it('guards synchronous analyser.getFloatTimeDomainData exceptions inside stop(), cleans up tracks, and avoids false silence', async () => {
+    const env = installBrowserEnvironment({
+      audioContextState: 'running',
+      audioSessionType: 'playback',
+      sampleValue: 0,
+      throwOnGetFloatTimeDomainData: true,
+    });
+
+    const active = await startSpeakRecording(vi.fn());
+    vi.advanceTimersByTime(600);
+    const outcome = await active.stop();
+
+    expect(env.getFloatTimeDomainData).toHaveBeenCalled();
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok || outcome.kind !== 'clip') {
+      throw new Error(`Expected non-silent clip outcome, got ${JSON.stringify(outcome)}`);
+    }
+    expect(outcome.clip.blob.size).toBe(4);
+    expect(env.track.stop).toHaveBeenCalledOnce();
+    expect(env.audioContext.close).toHaveBeenCalledOnce();
+    expect(env.audioSession.type).toBe('playback');
   });
 });
 
@@ -994,6 +1170,43 @@ describe('Speak microphone single-use pre-warming and session lifecycle', () => 
 
     active.cancel();
     expect(fresh.track.stop).toHaveBeenCalledOnce();
+    expect(env.audioSession.type).toBe('playback');
+  });
+
+  it('does not retry a third getUserMedia when a concurrent second caller loses an in-flight warm stream and its own fresh request rejects', async () => {
+    let resolveWarm!: (stream: MediaStream) => void;
+    const warmStream = createFakeStream();
+    let attempt = 0;
+    const env = installBrowserEnvironment({
+      audioContextState: 'running',
+      audioSessionType: 'playback',
+      sampleValue: 0.25,
+      getUserMedia: () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return new Promise<MediaStream>((resolve) => {
+            resolveWarm = resolve;
+          });
+        }
+        return Promise.reject(new Error('Permission denied'));
+      },
+    });
+
+    const warmPromise = warmSpeakMicrophone();
+    const firstStart = startSpeakRecording(vi.fn());
+    const secondStart = startSpeakRecording(vi.fn());
+    expect(env.getUserMedia).toHaveBeenCalledTimes(1);
+
+    resolveWarm(warmStream.stream);
+    await warmPromise;
+
+    const firstActive = await firstStart;
+    await expect(secondStart).rejects.toThrow(MIC_ACCESS_ERROR);
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(warmStream.track.stop).not.toHaveBeenCalled();
+
+    firstActive.cancel();
+    expect(warmStream.track.stop).toHaveBeenCalledOnce();
     expect(env.audioSession.type).toBe('playback');
   });
 

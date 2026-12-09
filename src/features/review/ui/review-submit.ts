@@ -176,6 +176,7 @@ function applyJudgedOutcome(ctx: JudgedOutcomeContext): void {
   session.setState({
     sending: false,
     outcome: { kind: 'answered', result: ctx.result },
+    ...(ctx.submission.mode === 'speak' ? { sent: null } : {}),
   });
   if (ctx.submission.mode === 'speak') {
     suspendSpeakMicrophoneForPlayback();
@@ -201,7 +202,11 @@ function handleSubmitFailure(
   const session = sessionOf(mode);
   const lockedKind = lockedFailureKind(error);
   if (lockedKind !== null) {
-    session.setState({ sending: false, outcome: { kind: lockedKind } });
+    session.setState({
+      sending: false,
+      outcome: { kind: lockedKind },
+      ...(lockedKind === 'changed' && submission.mode === 'speak' ? { sent: null } : {}),
+    });
     if (submission.mode === 'speak') {
       suspendSpeakMicrophoneForPlayback();
     }

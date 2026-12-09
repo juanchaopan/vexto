@@ -25,6 +25,7 @@ export const TIMEOUT_ERROR = 'Recording reached the 10s limit. Hold and try agai
 
 const METER_INTERVAL_MS = 50;
 const CANCEL_STOP_TIMEOUT_MS = 150;
+export const STOP_TIMEOUT_MS = 1_000;
 const PREFERRED_MIMES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'] as const;
 
 export type RecordedClip = {
@@ -120,6 +121,7 @@ let inFlightAudioRequest: InFlightAudioRequest | null = null;
 let activeCaptureCount = 0;
 let activeRecorderCount = 0;
 const pendingTeardowns = new Set<Promise<void>>();
+const activeRecordingForceReleases = new Set<() => void>();
 
 function isMicrophoneBusy(): boolean {
   return (
@@ -382,6 +384,9 @@ function resetMicrophoneCapture(): void {
   inFlightWarmPromise = null;
   inFlightAudioRequest = null;
   clearCachedStream();
+  for (const forceRelease of [...activeRecordingForceReleases]) {
+    forceRelease();
+  }
   setAudioSessionType('playback');
 }
 
@@ -520,7 +525,11 @@ function createAudioMeter(stream: MediaStream, context: AudioContext | null): Au
       if (context.state !== 'running') {
         return;
       }
-      node.getFloatTimeDomainData(buffer);
+      try {
+        node.getFloatTimeDomainData(buffer);
+      } catch {
+        return;
+      }
       const { peak, rms } = frameLevels(buffer);
       if (peak > maxPeak) {
         maxPeak = peak;
@@ -582,21 +591,23 @@ function evaluateRecording(
   };
 }
 
-type StopRecorderOptions = {
-  timeoutMs?: number;
-  onThrow?: (error: unknown) => void;
+type StopResult = 'stopped' | 'error' | 'timeout' | 'aborted';
+
+type StopRecorderHandle = {
+  finishedSynchronously: boolean;
+  abort: () => void;
 };
 
-// Stops a MediaRecorder and invokes onDone once when it finishes, errors, or times out. Returns
-// true if the recorder finished synchronously and false if teardown continues asynchronously.
+// Stops a MediaRecorder and invokes onDone once with the stop outcome. Returns whether it
+// finished synchronously and an abort callback that immediately settles an in-flight stop.
 function stopRecorder(
   recorder: MediaRecorder,
-  onDone: () => void,
-  options: StopRecorderOptions = {},
-): boolean {
+  onDone: (result: StopResult) => void,
+  timeoutMs: number,
+): StopRecorderHandle {
   if (recorder.state === 'inactive') {
-    onDone();
-    return true;
+    onDone('stopped');
+    return { finishedSynchronously: true, abort: () => {} };
   }
   let settled = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -606,62 +617,89 @@ function stopRecorder(
       clearTimeout(timer);
       timer = null;
     }
-    recorder.removeEventListener('stop', done);
-    recorder.removeEventListener('error', done);
+    recorder.removeEventListener('stop', onStop);
+    recorder.removeEventListener('error', onError);
   };
 
-  const done = () => {
+  const settle = (result: StopResult) => {
     if (settled) {
       return;
     }
     settled = true;
     cleanup();
-    onDone();
+    onDone(result);
   };
 
-  recorder.addEventListener('stop', done);
-  recorder.addEventListener('error', done);
+  const onStop = () => settle('stopped');
+  const onError = () => settle('error');
+
+  recorder.addEventListener('stop', onStop);
+  recorder.addEventListener('error', onError);
   try {
     recorder.stop();
-  } catch (error) {
-    if (!settled) {
-      if (options.onThrow) {
-        settled = true;
-        cleanup();
-        options.onThrow(error);
-      } else {
-        done();
-      }
-    }
+  } catch {
+    settle('error');
   }
   if (settled) {
-    return true;
+    return { finishedSynchronously: true, abort: () => {} };
   }
-  if (options.timeoutMs !== undefined) {
-    timer = setTimeout(done, options.timeoutMs);
-  }
-  return false;
+  timer = setTimeout(() => settle('timeout'), timeoutMs);
+  return {
+    finishedSynchronously: false,
+    abort: () => settle('aborted'),
+  };
 }
 
-function stopMediaRecorder(recorder: MediaRecorder, timeoutMs?: number): Promise<void> {
-  return new Promise((resolve, reject) => {
-    stopRecorder(recorder, resolve, {
+function stopRecorderQuietly(recorder: MediaRecorder): void {
+  if (recorder.state !== 'inactive') {
+    try {
+      recorder.stop();
+    } catch {
+      // Ignore secondary stop errors while force-releasing or recovering from a recorder failure.
+    }
+  }
+}
+
+function stopMediaRecorder(
+  recorder: MediaRecorder,
+  hasFailed: () => boolean,
+  timeoutMs: number,
+): { promise: Promise<void>; abort: () => void } {
+  if (hasFailed()) {
+    stopRecorderQuietly(recorder);
+    return {
+      promise: Promise.reject(new Error(MIC_ACCESS_ERROR)),
+      abort: () => {},
+    };
+  }
+  let abortStop = () => {};
+  const promise = new Promise<void>((resolve, reject) => {
+    const handle = stopRecorder(
+      recorder,
+      (result) => {
+        if (result === 'stopped' && !hasFailed()) {
+          resolve();
+        } else {
+          reject(new Error(MIC_ACCESS_ERROR));
+        }
+      },
       timeoutMs,
-      onThrow: (error) => reject(error instanceof Error ? error : new Error(MIC_ACCESS_ERROR)),
-    });
+    );
+    abortStop = handle.abort;
   });
+  return { promise, abort: abortStop };
 }
 
 // Waits for MediaRecorder to finish stopping before releasing tracks on cancel so hardware audio
 // units tear down cleanly. Calls onFinished synchronously if the recorder stops synchronously;
-// otherwise tracks the async teardown with a bounded safety timeout.
+// otherwise tracks the async teardown with a bounded safety timeout and returns an abort handle.
 function stopRecorderForCancel(
   recorder: MediaRecorder,
   onFinished: () => void,
   timeoutMs: number,
-): void {
+): { abort: () => void; teardown: { complete: () => void } | null } {
   let teardown: { complete: () => void } | null = null;
-  const finishedSynchronously = stopRecorder(
+  const handle = stopRecorder(
     recorder,
     () => {
       try {
@@ -670,17 +708,20 @@ function stopRecorderForCancel(
         teardown?.complete();
       }
     },
-    { timeoutMs },
+    timeoutMs,
   );
-  if (!finishedSynchronously) {
+  if (!handle.finishedSynchronously) {
     teardown = createPendingTeardown();
   }
+  return { abort: handle.abort, teardown };
 }
 
 function openRecorder(stream: MediaStream): {
   recorder: MediaRecorder;
   chosenMime: string;
   chunks: Blob[];
+  hasFailed: () => boolean;
+  cleanup: () => void;
 } {
   const chosenMime = pickMimeType();
   try {
@@ -688,13 +729,28 @@ function openRecorder(stream: MediaStream): {
       ? new MediaRecorder(stream, { mimeType: chosenMime })
       : new MediaRecorder(stream);
     const chunks: Blob[] = [];
-    recorder.addEventListener('dataavailable', (event) => {
+    let failed = false;
+    const onDataAvailable = (event: BlobEvent) => {
       if (event.data.size > 0) {
         chunks.push(event.data);
       }
-    });
+    };
+    const onError = () => {
+      failed = true;
+    };
+    recorder.addEventListener('dataavailable', onDataAvailable);
+    recorder.addEventListener('error', onError);
     recorder.start();
-    return { recorder, chosenMime, chunks };
+    return {
+      recorder,
+      chosenMime,
+      chunks,
+      hasFailed: () => failed,
+      cleanup: () => {
+        recorder.removeEventListener('dataavailable', onDataAvailable);
+        recorder.removeEventListener('error', onError);
+      },
+    };
   } catch {
     throw new Error(MIC_ACCESS_ERROR);
   }
@@ -745,7 +801,7 @@ async function awaitOrRetryExistingRequest(
     return await awaitAudioRequest(existing, captureGeneration, signal);
   } catch (error) {
     // A non-gesture warm can fail where a fresh request under the active user gesture succeeds.
-    if (!existing.fromWarm || isCaptureCancelled(captureGeneration, signal)) {
+    if (!existing.fromWarm || existing.consumed || isCaptureCancelled(captureGeneration, signal)) {
       throw error;
     }
     const warmed = takeLiveCachedStream();
@@ -785,27 +841,140 @@ type RecordingSession = {
   recorder: MediaRecorder;
   chosenMime: string;
   chunks: Blob[];
+  hasFailed: () => boolean;
+  cleanupRecorder: () => void;
   meter: AudioMeter;
   captureGeneration: number;
   onAutoStop: (outcome: RecordingOutcome) => void;
 };
 
+// Samples and closes the meter synchronously before any await so callers inside a
+// pointerup/keyup gesture can unlock speech playback without corrupting the last sample.
+function sampleAndCloseMeter(meter: AudioMeter, autoStopped: boolean): boolean {
+  let silent = false;
+  try {
+    if (!autoStopped) {
+      meter.sample();
+      silent = meter.isSilent();
+    }
+  } finally {
+    meter.close();
+  }
+  return silent;
+}
+
+async function finalizeRecordingOutcome(
+  session: Pick<RecordingSession, 'recorder' | 'chosenMime' | 'chunks'>,
+  stopPromise: Promise<void>,
+  durationMs: number,
+  silent: boolean,
+  autoStopped: boolean,
+  onSettled: () => void,
+): Promise<RecordingOutcome> {
+  try {
+    if (autoStopped) {
+      await stopPromise.catch(() => undefined);
+      return { ok: false, reason: 'timeout', message: TIMEOUT_ERROR };
+    }
+    try {
+      await stopPromise;
+    } catch {
+      return { ok: false, reason: 'mic', message: MIC_ACCESS_ERROR };
+    }
+    const mimeType =
+      session.recorder.mimeType || session.chosenMime || session.chunks[0]?.type || 'audio/webm';
+    return evaluateRecording(session.chunks, mimeType, durationMs, silent);
+  } finally {
+    onSettled();
+  }
+}
+
+function scheduleAutoStop(
+  isCancelled: () => boolean,
+  finishAuto: () => Promise<RecordingOutcome>,
+  onAutoStop: (outcome: RecordingOutcome) => void,
+): ReturnType<typeof setTimeout> {
+  return setTimeout(() => {
+    if (isCancelled()) {
+      return;
+    }
+    void finishAuto()
+      .then((outcome) => {
+        if (!isCancelled()) {
+          onAutoStop(outcome);
+        }
+      })
+      .catch(() => {
+        if (!isCancelled()) {
+          onAutoStop({ ok: false, reason: 'mic', message: MIC_ACCESS_ERROR });
+        }
+      });
+  }, MAX_RECORD_MS);
+}
+
+type PendingStopState = {
+  teardown: { complete: () => void } | null;
+  abort: (() => void) | null;
+};
+
+function startCancelTeardown(
+  recorder: MediaRecorder,
+  pending: PendingStopState,
+  releaseStreamOnce: () => void,
+): void {
+  const cancelHandle = stopRecorderForCancel(
+    recorder,
+    () => {
+      pending.abort = null;
+      pending.teardown = null;
+      releaseStreamOnce();
+    },
+    CANCEL_STOP_TIMEOUT_MS,
+  );
+  if (cancelHandle.teardown) {
+    pending.abort = cancelHandle.abort;
+    pending.teardown = cancelHandle.teardown;
+  }
+}
+
 function createActiveRecording(session: RecordingSession): ActiveRecording {
-  const { stream, recorder, chosenMime, chunks, meter, captureGeneration, onAutoStop } = session;
+  const { stream, recorder, hasFailed, cleanupRecorder, meter, captureGeneration, onAutoStop } =
+    session;
   const startedAt = Date.now();
   let stopPromise: Promise<RecordingOutcome> | null = null;
   let cancelled = false;
   let streamReleased = false;
+  const pending: PendingStopState = { teardown: null, abort: null };
 
   const releaseStreamOnce = () => {
     if (streamReleased) {
       return;
     }
     streamReleased = true;
+    activeRecordingForceReleases.delete(forceRelease);
+    cleanupRecorder();
     activeRecorderCount -= 1;
     stopTracks(stream);
     restorePlaybackIfIdle(captureGeneration);
   };
+
+  const forceRelease = () => {
+    cancelled = true;
+    clearTimeout(maxTimer);
+    meter.close();
+    const abort = pending.abort;
+    pending.abort = null;
+    if (abort) {
+      abort();
+    } else {
+      stopRecorderQuietly(recorder);
+    }
+    releaseStreamOnce();
+    pending.teardown?.complete();
+    pending.teardown = null;
+  };
+
+  activeRecordingForceReleases.add(forceRelease);
 
   const finish = (autoStopped: boolean): Promise<RecordingOutcome> => {
     if (stopPromise) {
@@ -816,53 +985,39 @@ function createActiveRecording(session: RecordingSession): ActiveRecording {
     }
     clearTimeout(maxTimer);
     const durationMs = autoStopped ? MAX_RECORD_MS : Date.now() - startedAt;
-
-    // Sample and close the meter synchronously before any await so callers inside a
-    // pointerup/keyup gesture can unlock speech playback without corrupting the last sample.
-    let silent = false;
-    try {
-      if (!autoStopped) {
-        meter.sample();
-        silent = meter.isSilent();
-      }
-    } finally {
-      meter.close();
-    }
-
+    const silent = sampleAndCloseMeter(meter, autoStopped);
     const teardown = createPendingTeardown();
-    stopPromise = (async () => {
-      try {
-        if (autoStopped) {
-          await stopMediaRecorder(recorder, CANCEL_STOP_TIMEOUT_MS).catch(() => undefined);
-          return { ok: false, reason: 'timeout', message: TIMEOUT_ERROR };
-        }
-        await stopMediaRecorder(recorder);
-        const mimeType = recorder.mimeType || chosenMime || chunks[0]?.type || 'audio/webm';
-        return evaluateRecording(chunks, mimeType, durationMs, silent);
-      } finally {
+    pending.teardown = teardown;
+    const stopHandle = stopMediaRecorder(
+      recorder,
+      hasFailed,
+      autoStopped ? CANCEL_STOP_TIMEOUT_MS : STOP_TIMEOUT_MS,
+    );
+    pending.abort = stopHandle.abort;
+
+    stopPromise = finalizeRecordingOutcome(
+      session,
+      stopHandle.promise,
+      durationMs,
+      silent,
+      autoStopped,
+      () => {
+        pending.abort = null;
         releaseStreamOnce();
         teardown.complete();
-      }
-    })();
+        if (pending.teardown === teardown) {
+          pending.teardown = null;
+        }
+      },
+    );
     return stopPromise;
   };
 
-  const maxTimer = setTimeout(() => {
-    if (cancelled) {
-      return;
-    }
-    void finish(true)
-      .then((outcome) => {
-        if (!cancelled) {
-          onAutoStop(outcome);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          onAutoStop({ ok: false, reason: 'mic', message: MIC_ACCESS_ERROR });
-        }
-      });
-  }, MAX_RECORD_MS);
+  const maxTimer = scheduleAutoStop(
+    () => cancelled,
+    () => finish(true),
+    onAutoStop,
+  );
 
   return {
     stop: () => finish(false),
@@ -870,13 +1025,14 @@ function createActiveRecording(session: RecordingSession): ActiveRecording {
       if (cancelled) {
         return;
       }
+      if (stopPromise) {
+        forceRelease();
+        return;
+      }
       cancelled = true;
       clearTimeout(maxTimer);
       meter.close();
-      if (stopPromise) {
-        return;
-      }
-      stopRecorderForCancel(recorder, releaseStreamOnce, CANCEL_STOP_TIMEOUT_MS);
+      startCancelTeardown(recorder, pending, releaseStreamOnce);
     },
   };
 }
@@ -928,6 +1084,8 @@ async function startBrowserRecording(
       recorder: recording.recorder,
       chosenMime: recording.chosenMime,
       chunks: recording.chunks,
+      hasFailed: recording.hasFailed,
+      cleanupRecorder: recording.cleanup,
       meter,
       captureGeneration,
       onAutoStop,
