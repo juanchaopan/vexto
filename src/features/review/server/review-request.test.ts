@@ -1,8 +1,8 @@
 // The review requests (.docs/design/interfaces.md, 复习): Speak, Spell and Translate all have
 // next questions, a Spell answer is 0–80 characters of text (empty or blank text is allowed), a
-// Translate answer an option ID, a Speak submission carries operationId, cardId and an optional
-// whitelisted audio file up to 1 MiB (omitting audio submits an empty answer), and extra or
-// invalid fields are refused.
+// Translate answer is an option ID or null (null submits an empty answer), a Speak submission
+// carries operationId, cardId and an optional whitelisted audio file up to 1 MiB (omitting audio
+// submits an empty answer), and extra or invalid fields are refused.
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../../lib/api/errors.ts';
@@ -99,16 +99,32 @@ describe('the submit request', () => {
     invalid(() => parseInput(submitRequest, spell({})));
   });
 
-  it('takes a Translate answer by option ID only', () => {
+  it('takes a Translate answer by option ID or null for an empty submission', () => {
+    const optionId = randomUUID();
     const body = {
       operationId: randomUUID(),
       cardId: randomUUID(),
       mode: 'translate',
-      answer: { optionId: randomUUID() },
+      answer: { optionId },
     };
-    expect(parseInput(submitRequest, body).mode).toBe('translate');
+    expect(parseInput(submitRequest, body)).toMatchObject({
+      mode: 'translate',
+      answer: { optionId },
+    });
+    expect(parseInput(submitRequest, { ...body, answer: { optionId: null } })).toMatchObject({
+      mode: 'translate',
+      answer: { optionId: null },
+    });
+    invalid(() => parseInput(submitRequest, { ...body, answer: { optionId: '' } }));
     invalid(() => parseInput(submitRequest, { ...body, answer: { optionId: 'first' } }));
+    invalid(() => parseInput(submitRequest, { ...body, answer: { optionId: 123 } }));
+    invalid(() => parseInput(submitRequest, { ...body, answer: {} }));
     invalid(() => parseInput(submitRequest, { ...body, answer: { text: 'resilient' } }));
+    invalid(() =>
+      parseInput(submitRequest, { ...body, answer: { optionId: null, correct: true } }),
+    );
+    invalid(() => parseInput(submitRequest, { ...body, answer: { optionId, correct: true } }));
+    invalid(() => parseInput(submitRequest, { ...body, answer: { optionId: null }, round: 6 }));
   });
 
   it('refuses a round, another field, Speak and IDs that are not UUIDs', () => {

@@ -84,6 +84,7 @@ async function everyEndpointAnswers(code: 'UNAUTHENTICATED' | 'TERMS_REQUIRED' |
   await expectApiError(await nextRequest('mode=spell'), code);
   await expectApiError(await submitRequest(spelling(randomUUID(), 'resilient')), code);
   await expectApiError(await submitRequest(spelling(randomUUID(), '')), code);
+  await expectApiError(await submitRequest(choice(randomUUID(), null)), code);
   await expectApiError(await speakUploadRequest(speakMultipart(randomUUID())), code);
   await expectApiError(
     await speakUploadRequest(speakMultipart(randomUUID(), { omitAudio: true })),
@@ -100,12 +101,15 @@ describe('the review endpoints', () => {
 
   it('answer a member who has not accepted the terms with 403 and change nothing', async () => {
     const member = await signInAsMember({ termsVersion: null });
-    const card = await insertReviewCard(member.id, { progress: { speak: due(), spell: due() } });
+    const card = await insertReviewCard(member.id, {
+      progress: { speak: due(), spell: due(), translate: due() },
+    });
     const before = await progressRows(card.id);
 
     await everyEndpointAnswers('TERMS_REQUIRED');
     await expectApiError(await submitRequest(spelling(card.id, card.lemma)), 'TERMS_REQUIRED');
     await expectApiError(await submitRequest(spelling(card.id, '')), 'TERMS_REQUIRED');
+    await expectApiError(await submitRequest(choice(card.id, null)), 'TERMS_REQUIRED');
     await expectApiError(
       await speakUploadRequest(speakMultipart(card.id, { omitAudio: true })),
       'TERMS_REQUIRED',
@@ -119,11 +123,14 @@ describe('the review endpoints', () => {
     await everyEndpointAnswers('NOT_A_MEMBER');
 
     const revoked = await signInAsMember({ status: 'revoked' });
-    const card = await insertReviewCard(revoked.id, { progress: { spell: due() } });
+    const card = await insertReviewCard(revoked.id, {
+      progress: { spell: due(), translate: due() },
+    });
     const before = await progressRows(card.id);
 
     await everyEndpointAnswers('NOT_A_MEMBER');
     await expectApiError(await submitRequest(spelling(card.id, '')), 'NOT_A_MEMBER');
+    await expectApiError(await submitRequest(choice(card.id, null)), 'NOT_A_MEMBER');
     expect(await progressRows(card.id)).toEqual(before);
     expect(openai.transcriptionRequests).toHaveLength(0);
   });
@@ -148,6 +155,7 @@ describe('the review endpoints', () => {
     await expectNotFound(await submitRequest(spelling(card.id, card.lemma)));
     await expectNotFound(await submitRequest(spelling(card.id, '')));
     await expectNotFound(await submitRequest(choice(card.id, card.correctOptionId)));
+    await expectNotFound(await submitRequest(choice(card.id, null)));
     await expectNotFound(await speakUploadRequest(speakMultipart(card.id)));
     await expectNotFound(await speakUploadRequest(speakMultipart(card.id, { omitAudio: true })));
     expect(openai.transcriptionRequests).toHaveLength(0);
@@ -159,10 +167,12 @@ describe('the review endpoints', () => {
     await signInAsMember();
 
     await expectNotFound(await submitRequest(spelling(randomUUID(), 'resilient')));
+    await expectNotFound(await submitRequest(choice(randomUUID(), null)));
     await expectApiError(
       await submitRequest(spelling("1' or '1'='1", 'resilient')),
       'INVALID_INPUT',
     );
+    await expectApiError(await submitRequest(choice("1' or '1'='1", null)), 'INVALID_INPUT');
   });
 
   it('refuse an option of another card of the member’s and change nothing', async () => {
@@ -177,7 +187,9 @@ describe('the review endpoints', () => {
 
   it('refuse a round sent along, a mode without questions and an answer of the wrong kind', async () => {
     const member = await signInAsMember();
-    const card = await insertReviewCard(member.id, { progress: { spell: due() } });
+    const card = await insertReviewCard(member.id, {
+      progress: { spell: due(), translate: due() },
+    });
     const before = await progressRows(card.id);
     const body = spelling(card.id, card.lemma);
 
@@ -201,6 +213,22 @@ describe('the review endpoints', () => {
     );
     await expectApiError(
       await submitRequest({ ...spelling(card.id, ''), answer: { text: '', correct: true } }),
+      'INVALID_INPUT',
+    );
+    await expectApiError(
+      await submitRequest({ ...choice(card.id, null), round: 6 }),
+      'INVALID_INPUT',
+    );
+    await expectApiError(
+      await submitRequest({ ...choice(card.id, null), answer: { optionId: null, correct: true } }),
+      'INVALID_INPUT',
+    );
+    await expectApiError(
+      await submitRequest({ ...choice(card.id, null), answer: { optionId: '' } }),
+      'INVALID_INPUT',
+    );
+    await expectApiError(
+      await submitRequest({ ...choice(card.id, null), answer: {} }),
       'INVALID_INPUT',
     );
     expect(await progressRows(card.id)).toEqual(before);

@@ -93,7 +93,7 @@ export function spelling(cardId: string, text: string, operationId = randomUUID(
 }
 
 /** The body of a Translate answer. */
-export function choice(cardId: string, optionId: string, operationId = randomUUID()) {
+export function choice(cardId: string, optionId: string | null, operationId = randomUUID()) {
   return { operationId, cardId, mode: 'translate', answer: { optionId } };
 }
 

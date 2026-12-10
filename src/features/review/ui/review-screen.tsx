@@ -28,7 +28,7 @@ import type { ReviewableMode } from '../domain/schedule.ts';
 import { nextQuestionKey, requestNextQuestion } from './review-api.ts';
 import { ReviewQuestion } from './review-question.tsx';
 import { beginReview, leaveReview, useSession } from './review-session.ts';
-import { cancelReviewAutoAdvance, usesReviewAutoAdvance } from './review-auto-advance.ts';
+import { cancelReviewAutoAdvance, usesReviewAudioAutoAdvance } from './review-auto-advance.ts';
 import { activateSpeakMicrophoneSession, releaseSpeakMicrophone } from './speak-recorder.ts';
 
 const VOCABULARY_PATH = '/vocabulary';
@@ -75,12 +75,11 @@ function NoReviews({ nextDueAt }: { nextDueAt: string | null }) {
 
 function useReviewPageHide(mode: ReviewableMode): void {
   useEffect(() => {
-    if (!usesReviewAutoAdvance(mode)) {
-      return;
-    }
     const onPageHide = () => {
       cancelReviewAutoAdvance({ stopAudio: false });
-      stopSpeech();
+      if (usesReviewAudioAutoAdvance(mode)) {
+        stopSpeech();
+      }
     };
     window.addEventListener('pagehide', onPageHide);
     return () => {

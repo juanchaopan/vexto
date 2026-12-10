@@ -131,9 +131,11 @@ function MainButton({ mode, retry }: { mode: ReviewableMode; retry: () => void }
 function Prompt({
   question,
   onAutoSubmitSpeak,
+  onSubmitTranslateOption,
 }: {
   question: Question;
   onAutoSubmitSpeak: Answering['submitSpeak'];
+  onSubmitTranslateOption: Answering['submitTranslateOption'];
 }) {
   if (question.mode === 'speak') {
     return <SpeakPrompt question={question} onAutoSubmit={onAutoSubmitSpeak} />;
@@ -141,7 +143,7 @@ function Prompt({
   if (question.mode === 'spell') {
     return <SpellPrompt question={question} />;
   }
-  return <TranslatePrompt question={question} />;
+  return <TranslatePrompt question={question} onSubmitOption={onSubmitTranslateOption} />;
 }
 
 /**
@@ -159,17 +161,8 @@ function isIndependentControlForOutcome(target: EventTarget | null): boolean {
   return isInteractiveTarget(target) || isTextEditableTarget(target);
 }
 
-function isIndependentControlForAnswer(mode: ReviewableMode, target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) {
-    return false;
-  }
-  if (
-    mode === 'translate' &&
-    target.closest('[data-translate-option][aria-pressed="true"]') !== null
-  ) {
-    return false;
-  }
-  return isInteractiveTarget(target) || isTextEditableTarget(target);
+function isIndependentControlForAnswer(target: EventTarget | null): boolean {
+  return target instanceof Element && (isInteractiveTarget(target) || isTextEditableTarget(target));
 }
 
 function shouldIgnoreEnter(event: KeyboardEvent): boolean {
@@ -202,11 +195,7 @@ function handleOutcomeEnter(
 
 function handleAnswerEnter(event: KeyboardEvent, mode: ReviewableMode, answering: Answering): void {
   const session = sessionOf(mode).getState();
-  if (
-    session.sending ||
-    isSpeakBusy(session) ||
-    isIndependentControlForAnswer(mode, event.target)
-  ) {
+  if (session.sending || isSpeakBusy(session) || isIndependentControlForAnswer(event.target)) {
     return;
   }
   event.preventDefault();
@@ -237,7 +226,11 @@ export function ReviewQuestion({ mode, question }: { mode: ReviewableMode; quest
       }}
     >
       <div className="flex-1 px-[3px] pt-2">
-        <Prompt question={question} onAutoSubmitSpeak={answering.submitSpeak} />
+        <Prompt
+          question={question}
+          onAutoSubmitSpeak={answering.submitSpeak}
+          onSubmitTranslateOption={answering.submitTranslateOption}
+        />
         <ResultRow mode={mode} />
       </div>
       <div className="mt-3 flex items-center justify-between gap-2.5 border-t border-line pt-2.5">

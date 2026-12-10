@@ -2631,7 +2631,6 @@ describe('the Speak review', () => {
       renderWithCache(reviewPage('translate'));
       await screen.findByRole('group', { name: 'Options' });
       await userEvent.click(screen.getByRole('button', { name: new RegExp(MEANING) }));
-      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
       expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
       expect(speech.playCalls).toEqual([]);
       expect(fakeSession.session.type).toBe('auto');

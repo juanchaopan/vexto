@@ -322,12 +322,12 @@ Cache-Control: no-store
 
 ### 提交答案（Spell 和 Translate）
 
-| 项   | 内容                                                                                                                                                                                                                                                                                 |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 路径 | `POST /api/review/submit`                                                                                                                                                                                                                                                            |
-| 请求 | `{ operationId, cardId, mode, answer }`；Spell 的 `answer` 是 `{ text }`（0–80 字符，允许为空或全空白，空或全空白直接按答错处理），Translate 的是 `{ optionId }`（UUID）                                                                                                             |
-| 响应 | 200 `{ result, answer, round, dueAt }`；`result` 是 `correct` 或 `incorrect`；`answer` 是可以公开的正确答案（Spell 是词条，Translate 是正确选项的中文）                                                                                                                              |
-| 错误 | 404（词卡不存在或不属于当前用户）、409 `CONFLICT`（还没到期、已完成、被另一台设备先答了，或者选项不在这张卡现有的选项里：出题后词卡被替换过）、409 `OPERATION_MISMATCH`、422（正文无效：Spell 答案超过 80 字符或含非法控制字符，`optionId` 不是 UUID，字段多余，或模式和答案对不上） |
+| 项   | 内容                                                                                                                                                                                                                                                                                                     |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 路径 | `POST /api/review/submit`                                                                                                                                                                                                                                                                                |
+| 请求 | `{ operationId, cardId, mode, answer }`；Spell 的 `answer` 是 `{ text }`（0–80 字符，允许为空或全空白，空或全空白直接按答错处理），Translate 的是 `{ optionId }`（UUID 或 `null`；`null` 表示空答案提交，直接按答错处理）                                                                                |
+| 响应 | 200 `{ result, answer, round, dueAt }`；`result` 是 `correct` 或 `incorrect`；`answer` 是可以公开的正确答案（Spell 是词条，Translate 是正确选项的中文）                                                                                                                                                  |
+| 错误 | 404（词卡不存在或不属于当前用户）、409 `CONFLICT`（还没到期、已完成、被另一台设备先答了，或者非空选项不在这张卡现有的选项里：出题后词卡被替换过）、409 `OPERATION_MISMATCH`、422（正文无效：Spell 答案超过 80 字符或含非法控制字符，`optionId` 既不是 UUID 也不是 `null`，字段多余，或模式和答案对不上） |
 
 ### 提交 Speak 答案
 
@@ -474,4 +474,4 @@ Loaded Supertonic 3 model from .models/supertonic-3/aafc6e32416a594460b32413efc4
 Summary: total=120 synthesized=45 missing=0 skipped_ready=75 skipped_invalid=0 failed=0
 ```
 
-Last changed: #67 (2026-12-08)
+Last changed: #75 (2026-12-10)

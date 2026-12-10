@@ -3,18 +3,21 @@
 // The Translate question (.docs/design/screens.md, Translate, screens 46–47 and 63): the English
 // lemma in large type, the part of speech, the examples as they are (nothing hidden or
 // highlighted) with the Select words button, the arrows with `1 / N`, and the four options, each
-// a Chinese meaning with its part of speech below. A chosen option shows pressed. Once the answer
-// is sent the options are read-only; after a wrong answer the chosen option turns red with a
-// cross. Every word of the examples can be looked up in the card's example.
+// a Chinese meaning with its part of speech below. Clicking an option or pressing 1–4 submits
+// that option immediately; while sending or after an outcome the options are read-only, and after
+// a wrong option answer the chosen option turns red with a cross (an empty submit marks none).
+// Every word of the examples can be looked up in the card's example, and lookup or word-selection
+// actions cancel any pending post-judgment auto-advance.
 import { useCallback, useRef } from 'react';
 import { ExampleCarousel } from '../../../lib/ui/example-carousel.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
-import { blurOnPointerClick, isPageShortcutIgnored, isPlainKey } from '../../../lib/ui/keyboard.ts';
+import { isPageShortcutIgnored, isPlainKey } from '../../../lib/ui/keyboard.ts';
 import { useLookupBridge } from '../../../lib/ui/lookup-bridge.ts';
 import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import type { TranslateOption, TranslateQuestion } from './review-api.ts';
+import { cancelReviewAutoAdvance } from './review-auto-advance.ts';
 import {
-  chooseOption,
+  chosenOptionId,
   isLocked,
   sessionOf,
   showExample,
@@ -24,17 +27,13 @@ import {
 import { handleExampleNavigationKey } from './review-shortcuts.ts';
 import { SelectWordsButton } from './select-words-button.tsx';
 
-/** The option a wrong answer chose, or null. */
+/** The option a wrong answer chose, or null (including after an empty submit). */
 function wrongChoice(session: ReviewSession): string | null {
-  const { outcome, sent } = session;
-  if (
-    outcome?.kind !== 'answered' ||
-    outcome.result.result !== 'incorrect' ||
-    sent?.mode !== 'translate'
-  ) {
+  const { outcome } = session;
+  if (outcome?.kind !== 'answered' || outcome.result.result !== 'incorrect') {
     return null;
   }
-  return 'optionId' in sent.answer ? sent.answer.optionId : null;
+  return chosenOptionId(session);
 }
 
 const optionClass =
@@ -45,17 +44,31 @@ const wrongClass =
 const OPTION_KEYS = new Set(['1', '2', '3', '4']);
 
 function optionIndexForKey(event: KeyboardEvent): number | null {
-  if (isPageShortcutIgnored(event, { allowRepeat: true }) || !OPTION_KEYS.has(event.key)) {
+  if (isPageShortcutIgnored(event) || !OPTION_KEYS.has(event.key)) {
     return null;
   }
   return Number(event.key) - 1;
 }
 
-function Options({ options }: { options: TranslateOption[] }) {
-  const chosen = useSession('translate', (session) => session.optionId);
+// Clear focus from any active control (including toolbar buttons left focused after Escape on
+// WebKit pointer clicks) so pressing Enter after submitting advances to Next instead of
+// reactivating it.
+function blurActiveElement(): void {
+  if (document.activeElement instanceof HTMLElement) {
+    document.activeElement.blur();
+  }
+}
+
+function Options({
+  options,
+  onSubmitOption,
+}: {
+  options: TranslateOption[];
+  onSubmitOption: (optionId: string) => void;
+}) {
+  const chosen = useSession('translate', chosenOptionId);
   const locked = useSession('translate', isLocked);
   const wrong = useSession('translate', wrongChoice);
-  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useDocumentKeyDown(
     (event) => {
@@ -69,8 +82,8 @@ function Options({ options }: { options: TranslateOption[] }) {
       const option = options[index];
       if (option) {
         event.preventDefault();
-        chooseOption('translate', option.id);
-        buttonRefs.current[index]?.focus({ preventScroll: true });
+        blurActiveElement();
+        onSubmitOption(option.id);
       }
     },
     { enabled: !locked },
@@ -78,20 +91,16 @@ function Options({ options }: { options: TranslateOption[] }) {
 
   return (
     <div role="group" aria-label="Options" className="mt-2.5 grid gap-1.5">
-      {options.map((option, index) => (
+      {options.map((option) => (
         <button
           key={option.id}
-          ref={(element) => {
-            buttonRefs.current[index] = element;
-          }}
           type="button"
-          data-translate-option
           aria-pressed={chosen === option.id}
           disabled={locked}
           className={`${optionClass} ${wrong === option.id ? wrongClass : ''}`}
-          onClick={(event) => {
-            blurOnPointerClick(event);
-            chooseOption('translate', option.id);
+          onClick={() => {
+            blurActiveElement();
+            onSubmitOption(option.id);
           }}
         >
           <span className="min-w-0 flex-1">
@@ -105,7 +114,13 @@ function Options({ options }: { options: TranslateOption[] }) {
   );
 }
 
-export function TranslatePrompt({ question }: { question: TranslateQuestion }) {
+export function TranslatePrompt({
+  question,
+  onSubmitOption,
+}: {
+  question: TranslateQuestion;
+  onSubmitOption: (optionId: string) => void;
+}) {
   const bridge = useLookupBridge();
   const selectWordsRef = useRef<HTMLButtonElement>(null);
   const index = useSession('translate', (session) => session.exampleIndex);
@@ -126,6 +141,7 @@ export function TranslatePrompt({ question }: { question: TranslateQuestion }) {
       if (!shownExample) {
         return;
       }
+      cancelReviewAutoAdvance({ stopAudio: false });
       bridge?.openSelectionTool({
         anchor,
         context: {
@@ -167,13 +183,14 @@ export function TranslatePrompt({ question }: { question: TranslateQuestion }) {
         examples={examples}
         index={shownIndex}
         onIndexChange={(next) => showExample('translate', next)}
-        onLookUp={(example, range) =>
+        onLookUp={(example, range) => {
+          cancelReviewAutoAdvance({ stopAudio: false });
           bridge?.lookUp({
             context: lookupOf(example.id),
             contextText: example.text,
             selection: range,
-          })
-        }
+          });
+        }}
         controls={
           shown ? (
             <SelectWordsButton
@@ -184,7 +201,7 @@ export function TranslatePrompt({ question }: { question: TranslateQuestion }) {
           ) : null
         }
       />
-      <Options options={question.options} />
+      <Options options={question.options} onSubmitOption={onSubmitOption} />
     </>
   );
 }

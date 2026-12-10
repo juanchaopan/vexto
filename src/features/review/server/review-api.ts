@@ -73,14 +73,22 @@ export async function nextQuestionResult(
 type Verdict = { correct: boolean; answer: string };
 
 /**
- * Judges a chosen option. An option the card does not have is one of a question shown before the
+ * Judges a Translate answer. A null option ID is an empty submission and is judged incorrect
+ * directly. A non-null option ID the card does not have belongs to a question shown before the
  * card was replaced, whose options are new, so the card changed meanwhile.
  */
-async function judgeChoice(tx: Transaction, cardId: string, optionId: string): Promise<Verdict> {
+async function judgeChoice(
+  tx: Transaction,
+  cardId: string,
+  optionId: string | null,
+): Promise<Verdict> {
   const set = await translationOptions(tx, cardId);
   const right = set?.options.find((option) => option.id === set.correctOptionId);
   if (!set || !right) {
     throw cardNotFound();
+  }
+  if (optionId === null) {
+    return { correct: false, answer: right.meaningZh };
   }
   if (!set.options.some((option) => option.id === optionId)) {
     throw changedOptions();
@@ -117,11 +125,16 @@ async function commitAnswer(
 /** `POST /api/review/submit` for the member. */
 export function submitAnswerResult(member: RequestMember, body: SubmitRequest): Promise<ApiResult> {
   const { ownerId, requestId } = member;
+  const optionId = body.mode === 'translate' ? (body.answer.optionId?.toLowerCase() ?? null) : null;
   const operation: Operation = {
     ownerId,
     operationId: body.operationId,
     kind: 'review.submit',
-    request: { cardId: body.cardId.toLowerCase(), mode: body.mode, answer: body.answer },
+    request: {
+      cardId: body.cardId.toLowerCase(),
+      mode: body.mode,
+      answer: body.mode === 'spell' ? body.answer : { optionId },
+    },
   };
   return inTransaction((tx) =>
     runOperation(tx, { ...operation, requestId }, (work) =>
@@ -131,7 +144,7 @@ export function submitAnswerResult(member: RequestMember, body: SubmitRequest): 
               correct: isAcceptedSpelling(body.answer.text, progress.acceptedForms),
               answer: progress.lemma,
             }
-          : judgeChoice(work, body.cardId, body.answer.optionId.toLowerCase()),
+          : judgeChoice(work, body.cardId, optionId),
       ),
     ),
   );

@@ -11,6 +11,7 @@ import { signInAsMember } from '../../../features/account/testing.ts';
 import { openAiDouble, stubOpenAiEnv } from '../../../features/lookup/testing.ts';
 import { insertReviewCard, minutesFromNow, uniqueWord } from '../../../features/review/testing.ts';
 import { usageRecords } from '../../../features/usage/index.ts';
+import { translationSets } from '../../../features/vocabulary/index.ts';
 import { cardRows, setProgress } from '../../../features/vocabulary/testing.ts';
 import { expectApiError, readSuccess } from '../../../lib/api/testing.ts';
 import { closeDatabase, getDatabase } from '../../../lib/db/client.ts';
@@ -515,6 +516,124 @@ describe('submitting an answer', () => {
     await expectApiError(await submitRequest(spelling(complete.id, '   ')), 'CONFLICT');
     expect(await progressOf(notDue.id, 'spell')).toEqual({ round: 3, dueAt: later });
     expect(await progressOf(complete.id, 'spell')).toEqual({ round: 7, dueAt: null });
+  });
+
+  it('marks an empty Translate submission incorrect and reschedules in 10 minutes', async () => {
+    const member = await signInAsMember();
+    const dueCard = await insertReviewCard(member.id, {
+      lemma: 'resilient',
+      meaningZh: '有适应力的；能迅速恢复的',
+      progress: { translate: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+    const newCard = await insertReviewCard(member.id, {
+      lemma: 'ephemeral',
+      meaningZh: '短暂的；转瞬即逝的',
+      progress: { translate: { round: 0, dueAt: null } },
+    });
+
+    const dueResult = await readSubmit(choice(dueCard.id, null));
+    expect(dueResult).toMatchObject({
+      result: 'incorrect',
+      answer: dueCard.meaningZh,
+      round: 1,
+    });
+    expect(offFrom(dueResult.dueAt, 10 * 60_000)).toBeLessThan(60_000);
+    const dueProgress = await progressOf(dueCard.id, 'translate');
+    expect(dueProgress.round).toBe(1);
+    expect(dueProgress.dueAt?.toISOString()).toBe(dueResult.dueAt);
+
+    const newResult = await readSubmit(choice(newCard.id, null));
+    expect(newResult).toMatchObject({
+      result: 'incorrect',
+      answer: newCard.meaningZh,
+      round: 0,
+    });
+    expect(offFrom(newResult.dueAt, 10 * 60_000)).toBeLessThan(60_000);
+    const newProgress = await progressOf(newCard.id, 'translate');
+    expect(newProgress.round).toBe(0);
+    expect(newProgress.dueAt?.toISOString()).toBe(newResult.dueAt);
+    expect(await readCounts()).toMatchObject({ translate: { due: 0, new: 0 } });
+    expect(await stateOf(newCard.id, newCard.lemma)).toEqual(['ongoing']);
+  });
+
+  it('replays an empty Translate submission by operationId and rejects mismatched reuse', async () => {
+    const member = await signInAsMember();
+    const emptyCard = await insertReviewCard(member.id, {
+      progress: { translate: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+    const optionCard = await insertReviewCard(member.id, {
+      progress: { translate: { round: 2, dueAt: minutesFromNow(-HOUR) } },
+    });
+
+    const emptyOp = randomUUID();
+    const firstEmpty = await readSubmit(choice(emptyCard.id, null, emptyOp));
+    const replayEmpty = await readSubmit(choice(emptyCard.id, null, emptyOp));
+
+    expect(replayEmpty).toEqual(firstEmpty);
+    expect((await progressOf(emptyCard.id, 'translate')).round).toBe(1);
+    await expectApiError(
+      await submitRequest(choice(emptyCard.id, emptyCard.correctOptionId, emptyOp)),
+      'OPERATION_MISMATCH',
+    );
+    await expectApiError(
+      await submitRequest(choice(emptyCard.id, emptyCard.options[0].id, emptyOp)),
+      'OPERATION_MISMATCH',
+    );
+
+    const optionOp = randomUUID();
+    const firstOption = await readSubmit(
+      choice(optionCard.id, optionCard.correctOptionId, optionOp),
+    );
+    const replayUpper = await readSubmit(
+      choice(optionCard.id, optionCard.correctOptionId.toUpperCase(), optionOp),
+    );
+
+    expect(replayUpper).toEqual(firstOption);
+    expect((await progressOf(optionCard.id, 'translate')).round).toBe(3);
+    await expectApiError(
+      await submitRequest(choice(optionCard.id, null, optionOp)),
+      'OPERATION_MISMATCH',
+    );
+  });
+
+  it('refuses an empty Translate submission for a missing, not-due or complete card', async () => {
+    const member = await signInAsMember();
+    const later = minutesFromNow(HOUR);
+    const notDue = await insertReviewCard(member.id, {
+      progress: { translate: { round: 3, dueAt: later } },
+    });
+    const complete = await insertReviewCard(member.id, {
+      progress: { translate: { round: 7, dueAt: null } },
+    });
+    const skippedTranslate = await insertReviewCard(member.id, {
+      progress: { translate: { round: 7, dueAt: null } },
+    });
+    await getDatabase()
+      .delete(translationSets)
+      .where(eq(translationSets.cardId, skippedTranslate.id));
+
+    await expectApiError(await submitRequest(choice(randomUUID(), null)), 'NOT_FOUND');
+    await expectApiError(await submitRequest(choice(notDue.id, null)), 'CONFLICT');
+    await expectApiError(await submitRequest(choice(complete.id, null)), 'CONFLICT');
+    await expectApiError(await submitRequest(choice(skippedTranslate.id, null)), 'CONFLICT');
+    expect(await progressOf(notDue.id, 'translate')).toEqual({ round: 3, dueAt: later });
+    expect(await progressOf(complete.id, 'translate')).toEqual({ round: 7, dueAt: null });
+    expect(await progressOf(skippedTranslate.id, 'translate')).toEqual({ round: 7, dueAt: null });
+  });
+
+  it('lets one of two concurrent empty Translate submissions move the round; the other gets CONFLICT', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      progress: { translate: { round: 3, dueAt: minutesFromNow(-1) } },
+    });
+
+    const responses = await Promise.all([
+      submitRequest(choice(card.id, null)),
+      submitRequest(choice(card.id, null)),
+    ]);
+
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
+    expect((await progressOf(card.id, 'translate')).round).toBe(2);
   });
 });
 

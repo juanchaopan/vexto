@@ -52,29 +52,47 @@ const DEMO_INITIALS = 'AC';
 /** How long a plain notice stays (TOAST_DURATION_MS in src/lib/ui/toast.tsx). */
 const NOTICE_MS = 3500;
 
+/**
+ * Delays before Translate auto-advances after a judgment (TRANSLATE_AUTO_ADVANCE_CORRECT_MS and
+ * TRANSLATE_AUTO_ADVANCE_INCORRECT_MS in src/features/review/ui/review-auto-advance.ts).
+ */
+const TRANSLATE_AUTO_ADVANCE_MS = [800, 1500] as const;
+
 type ScreenWindow = Window & {
   screenAudio?: HTMLMediaElement;
   refusePlay?: boolean;
   holdNotices?: boolean;
+  holdAutoAdvance?: boolean;
+};
+
+type SteadyTimers = {
+  noticeMs: number;
+  autoAdvanceMs: readonly number[];
 };
 
 /**
  * Runs in every screen page before its own scripts, and keeps the states still long enough to
- * be captured: a list loads its next batch only when Load more is pressed, a plain notice stays
- * once the test asks for it, and the article audio is reachable from the test, which can hold it
- * at one moment or have the browser refuse to start it, as autoplay rules do.
+ * be captured: a list loads its next batch only when Load more is pressed, a plain notice or
+ * Translate auto-advance timer stays once the test asks for it, and the article audio is
+ * reachable from the test, which can hold it at one moment or have the browser refuse to start
+ * it, as autoplay rules do.
  *
- * A notice is held by stretching the timer that removes it. The page clock that some screens set
- * (`page.clock`) puts its own `setTimeout` in place after this script has run, so `setTimeout`
- * is an accessor that wraps whatever timer function is put there, the browser's or the clock's.
+ * A notice or auto-advance timer is held by stretching its timeout. The page clock that some
+ * screens set (`page.clock`) puts its own `setTimeout` in place after this script has run, so
+ * `setTimeout` is an accessor that wraps whatever timer function is put there, the browser's or
+ * the clock's.
  */
-function steadyScreens(noticeMs: number) {
+function steadyScreens(timers: SteadyTimers) {
   const scope = window as ScreenWindow;
   Object.defineProperty(window, 'IntersectionObserver', { value: undefined, configurable: true });
   const holding = (setTimer: typeof setTimeout) =>
     ((handler: TimerHandler, timeout?: number, ...rest: unknown[]) => {
-      const held = scope.holdNotices === true && timeout === noticeMs;
-      return setTimer(handler, held ? 2 ** 31 - 1 : timeout, ...rest);
+      const heldNotice = scope.holdNotices === true && timeout === timers.noticeMs;
+      const heldAutoAdvance =
+        scope.holdAutoAdvance === true &&
+        timeout !== undefined &&
+        timers.autoAdvanceMs.includes(timeout);
+      return setTimer(handler, heldNotice || heldAutoAdvance ? 2 ** 31 - 1 : timeout, ...rest);
     }) as typeof setTimeout;
   let current = holding(window.setTimeout.bind(window));
   Object.defineProperty(window, 'setTimeout', {
@@ -110,7 +128,10 @@ async function screenContext(browser: Browser, testInfo: TestInfo): Promise<Brow
     colorScheme: 'light',
     reducedMotion: 'reduce',
   });
-  await context.addInitScript(steadyScreens, NOTICE_MS);
+  await context.addInitScript(steadyScreens, {
+    noticeMs: NOTICE_MS,
+    autoAdvanceMs: TRANSLATE_AUTO_ADVANCE_MS,
+  });
   return context;
 }
 
@@ -254,25 +275,59 @@ export async function expectShell(page: Page, counts = { due: 7, new: 7 }): Prom
   await expect(page.getByRole('button', { name: 'Account menu' })).toHaveText(DEMO_INITIALS);
 }
 
-const noticeHolds = new WeakMap<Page, Disposable>();
+const HELD_WINDOW_FLAGS = ['holdNotices', 'holdAutoAdvance'] as const;
+type HeldWindowFlag = (typeof HELD_WINDOW_FLAGS)[number];
+
+const windowFlagHolds: Record<HeldWindowFlag, WeakMap<Page, Disposable>> = {
+  holdNotices: new WeakMap<Page, Disposable>(),
+  holdAutoAdvance: new WeakMap<Page, Disposable>(),
+};
+
+async function holdWindowFlag(page: Page, flag: HeldWindowFlag): Promise<void> {
+  const holds = windowFlagHolds[flag];
+  const setFlag = (key: HeldWindowFlag) => {
+    (window as ScreenWindow)[key] = true;
+  };
+  await holds.get(page)?.dispose();
+  holds.set(page, await page.addInitScript(setFlag, flag));
+  await page.evaluate(setFlag, flag);
+}
 
 /**
  * Keeps plain notices on screen until another replaces them, from now on and in the pages this
  * page opens next, until `settleScreen` is called. It works with and without the page clock.
  */
-export async function holdNotices(page: Page): Promise<void> {
-  const hold = () => {
-    (window as ScreenWindow).holdNotices = true;
-  };
-  noticeHolds.set(page, await page.addInitScript(hold));
-  await page.evaluate(hold);
+export function holdNotices(page: Page): Promise<void> {
+  return holdWindowFlag(page, 'holdNotices');
 }
 
-/** Ends what a screen test set up on the page: its own answers to requests and held notices. */
+/**
+ * Keeps Translate's post-judgment auto-advance timer from firing, from now on and in the pages
+ * this page opens next, until `settleScreen` is called. It works with and without the page clock.
+ */
+export function holdAutoAdvance(page: Page): Promise<void> {
+  return holdWindowFlag(page, 'holdAutoAdvance');
+}
+
+/**
+ * Ends what a screen test set up on the page: its own answers to requests, held notices and held
+ * auto-advance timers.
+ */
 export async function settleScreen(page: Page): Promise<void> {
   await page.unrouteAll({ behavior: 'ignoreErrors' });
-  await noticeHolds.get(page)?.dispose();
-  noticeHolds.delete(page);
+  for (const flag of HELD_WINDOW_FLAGS) {
+    const holds = windowFlagHolds[flag];
+    await holds.get(page)?.dispose();
+    holds.delete(page);
+  }
+  await page
+    .evaluate((flags) => {
+      const scope = window as ScreenWindow;
+      for (const flag of flags) {
+        scope[flag] = false;
+      }
+    }, HELD_WINDOW_FLAGS)
+    .catch(() => undefined);
 }
 
 /**

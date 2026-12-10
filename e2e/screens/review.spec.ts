@@ -12,6 +12,7 @@ import {
   dropRequests,
   expectShell,
   failRequests,
+  holdAutoAdvance,
   holdRequests,
   settleScreen,
   UNAVAILABLE,
@@ -131,16 +132,20 @@ test('46 and 47 a Translate question, answered right', async () => {
   await expect(option(RESILIENT.meaningZh)).toBeVisible();
   await captureScreen(page, '46-review-translate');
 
+  await holdAutoAdvance(page);
   await option(RESILIENT.meaningZh).click();
-  await submitAndSee('Correct · Next review in 4 days');
+  await expect(shown().getByText('Correct · Next review in 4 days', { exact: true })).toBeVisible();
   await expectShell(page, { due: 6, new: 7 });
   await captureScreen(page, '47-review-translate-answered');
 });
 
 test('63 a Translate question answered wrong', async () => {
   await openQuestion('translate');
+  await holdAutoAdvance(page);
   await option(RESILIENT.wrongMeanings[0]).click();
-  await submitAndSee(`${RESILIENT.meaningZh} · Try again in 10 mins`);
+  await expect(
+    shown().getByText(`${RESILIENT.meaningZh} · Try again in 10 mins`, { exact: true }),
+  ).toBeVisible();
   await expectShell(page, { due: 6, new: 7 });
   await captureScreen(page, '63-review-translate-wrong');
 });
