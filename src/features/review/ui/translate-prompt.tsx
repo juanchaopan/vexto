@@ -11,7 +11,7 @@
 import { useCallback, useRef } from 'react';
 import { ExampleCarousel } from '../../../lib/ui/example-carousel.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
-import { blurOnPointerClick, isPageShortcutIgnored, isPlainKey } from '../../../lib/ui/keyboard.ts';
+import { isPageShortcutIgnored, isPlainKey } from '../../../lib/ui/keyboard.ts';
 import { useLookupBridge } from '../../../lib/ui/lookup-bridge.ts';
 import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import type { TranslateOption, TranslateQuestion } from './review-api.ts';
@@ -50,6 +50,15 @@ function optionIndexForKey(event: KeyboardEvent): number | null {
   return Number(event.key) - 1;
 }
 
+// Clear focus from any active control (including toolbar buttons left focused after Escape on
+// WebKit pointer clicks) so pressing Enter after submitting advances to Next instead of
+// reactivating it.
+function blurActiveElement(): void {
+  if (document.activeElement instanceof HTMLElement) {
+    document.activeElement.blur();
+  }
+}
+
 function Options({
   options,
   onSubmitOption,
@@ -73,11 +82,7 @@ function Options({
       const option = options[index];
       if (option) {
         event.preventDefault();
-        // Clear focus from any independent button (e.g. Select words after Escape) so pressing
-        // Enter after a digit shortcut advances to Next rather than reactivating that button.
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
-        }
+        blurActiveElement();
         onSubmitOption(option.id);
       }
     },
@@ -93,8 +98,8 @@ function Options({
           aria-pressed={chosen === option.id}
           disabled={locked}
           className={`${optionClass} ${wrong === option.id ? wrongClass : ''}`}
-          onClick={(event) => {
-            blurOnPointerClick(event);
+          onClick={() => {
+            blurActiveElement();
             onSubmitOption(option.id);
           }}
         >

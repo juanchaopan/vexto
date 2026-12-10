@@ -968,11 +968,14 @@ test('a member chooses a wrong meaning and a right one, and goes back to Vocabul
   const wrongIndex = labels.findIndex((text) => text.startsWith(RESILIENT.wrongMeanings[0]));
   expect(wrongIndex).toBeGreaterThanOrEqual(0);
   await page.keyboard.press(String(wrongIndex + 1));
-  await expect(option(page, RESILIENT.wrongMeanings[0])).toHaveAttribute('aria-pressed', 'true');
   await expect(
     shown(page).getByText(`${RESILIENT.meaningZh} · Try again in 10 mins`, { exact: true }),
   ).toBeVisible();
-  await expect(option(page, RESILIENT.wrongMeanings[0])).toBeDisabled();
+  const wrongState = await option(page, RESILIENT.wrongMeanings[0]).evaluate((element) => ({
+    pressed: element.getAttribute('aria-pressed'),
+    disabled: (element as HTMLButtonElement).disabled,
+  }));
+  expect(wrongState).toEqual({ pressed: 'true', disabled: true });
 
   await page.keyboard.press('Enter');
   await expect(shown(page).getByText('Round 1')).toBeVisible();
@@ -1060,8 +1063,14 @@ test('Translate submits options immediately, supports empty submit, timed auto-a
 
   const submitRequests: TranslateSubmitBody[] = [];
   let nextSubmitAction: 'continue' | '503' | 'offline' = 'continue';
+  let holdSubmit: Promise<void> | null = null;
   await page.route('**/api/review/submit', async (route) => {
     submitRequests.push(route.request().postDataJSON() as TranslateSubmitBody);
+    if (holdSubmit) {
+      const gate = holdSubmit;
+      holdSubmit = null;
+      await gate;
+    }
     const action = nextSubmitAction;
     if (action === '503') {
       await route.fulfill({
@@ -1092,13 +1101,22 @@ test('Translate submits options immediately, supports empty submit, timed auto-a
   await expect(shown(page).locator('p[lang="en"]')).toHaveText(RESILIENT.lemma);
 
   // 1. Clicking an option immediately submits, locks options, updates counts, and auto-advances after ~800 ms.
+  let releaseSubmit: () => void = () => undefined;
+  holdSubmit = new Promise<void>((resolve) => {
+    releaseSubmit = resolve;
+  });
+  try {
+    await option(page, RESILIENT.meaningZh).click();
+    await expect.poll(() => submitRequests.length).toBe(1);
+    await expect(option(page, RESILIENT.meaningZh)).toHaveAttribute('aria-pressed', 'true');
+    await expect(option(page, RESILIENT.meaningZh)).toBeDisabled();
+  } finally {
+    releaseSubmit();
+  }
   const correctSubmittedAt = Date.now();
-  await option(page, RESILIENT.meaningZh).click();
-  await expect(option(page, RESILIENT.meaningZh)).toHaveAttribute('aria-pressed', 'true');
   await expect(
     shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
   ).toBeVisible();
-  await expect(option(page, RESILIENT.meaningZh)).toBeDisabled();
   await expect(topBar(page, 8, 0)).toBeVisible();
   await expect(shown(page).locator('p[lang="en"]')).toHaveText(CURRANT.lemma);
   expect(Date.now() - correctSubmittedAt).toBeGreaterThanOrEqual(650);
@@ -2610,16 +2628,16 @@ test('desktop keyboard shortcuts drive Speak, Spell and Translate reviews withou
 
   const optionButtons = shown(page).getByRole('group', { name: 'Options' }).getByRole('button');
   const labels = await optionButtons.allTextContents();
-  const correctIndex = labels.findIndex((text) => text.startsWith(RESILIENT.meaningZh));
-  expect(correctIndex).toBeGreaterThanOrEqual(0);
-  await page.keyboard.press(String(correctIndex + 1));
-  await expect(option(page, RESILIENT.meaningZh)).toHaveAttribute('aria-pressed', 'true');
+  const wrongIndex = labels.findIndex((text) => text.startsWith(RESILIENT.wrongMeanings[0]));
+  expect(wrongIndex).toBeGreaterThanOrEqual(0);
+  await page.keyboard.press(String(wrongIndex + 1));
   await expect(
-    shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+    shown(page).getByText(`${RESILIENT.meaningZh} · Try again in 10 mins`, { exact: true }),
   ).toBeVisible();
   await page.keyboard.press('Enter');
   await expect(shown(page).locator('p[lang="en"]')).toHaveText(STICKY.lemma);
   await expect(shown(page).getByText('Round 1')).toBeVisible();
+  await expect(button(page, 'Submit')).toBeVisible();
 
   await page.keyboard.press('Shift+Escape');
   await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
