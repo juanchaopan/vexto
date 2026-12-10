@@ -460,7 +460,15 @@
 ### Translate
 
 - 题面：英文词条、词性、不挖空的例句和四个中文选项（每个选项带词性）。正确选项的 ID 不发给浏览器。
-- 判定：选中的选项 ID 等于正确选项。
+- 判定：允许空答案（`optionId: null`）直接判 `incorrect`（轮次减 1、最低 0，10 分钟后再出），返回正确选项的中文释义；非空 `optionId` 校验是否属于该卡当前选项（不属于时返回 409 `CONFLICT`），等于正确选项 ID 判 `correct`，否则判 `incorrect`。
+- 立即提交与判定后自动切题（不自动播读）：
+  - 点击任意选项按钮或无输入焦点/无浮层时按键盘 `1`–`4`，立即选中该选项并向 `POST /api/review/submit` 提交判定，提交期间锁定四个选项与底部主按钮；未选选项时直接点击 `Submit →` 或按 `Enter` 直接提交空答案（`optionId: null`）判错。
+  - 当 `POST /api/review/submit`（`mode: 'translate'`）返回 `correct` 或 `incorrect`（含选中选项答对/答错与空答案判错）且当前仍停留在 Translate 复习页本题且无打开的浮层/浮窗时，立即展示结果行并刷新计数，不自动播放任何词条或例句读音，并在短暂延时（答对约 800 毫秒、答错或空提交约 1500 毫秒）后自动进入下一张 Translate 词卡（无待复习题时进入空状态 `No reviews due.`）。
+  - 遇到 409 `CONFLICT`、404 `NOT_FOUND`、断网（`NO_RESPONSE`）、500/503 或访问错误时，不自动切题。
+  - 手动打断与离开清理：
+    - 等待自动切题期间点击 `Next →` 或按 `Enter`（焦点不在其他独立按钮上时），立即取消自动切题定时器并进入下一题；
+    - 等待自动切题期间切换例句（`←`/`→`、左右箭头按钮、横滑）或在例句上触发查词/打开选词辅助（点选/拖选、选词辅助按钮、`w`）时，立即取消自动切题定时器，避免打断用户翻看或查词，后续由用户手动点 `Next →` 或按 `Enter` 切题；
+    - 离开 Translate 复习页（关闭按钮、顶栏导航、`Shift+Escape`、跳转快捷键或页面卸载）、触发 `pagehide` 或退出登录时，立即清理自动切题定时器。
 
 ### 计数
 
@@ -472,7 +480,7 @@
 - 去重回执：带 `operationId` 的写操作（哪些接口带见 `interfaces.md`），服务端在写入的同一个事务里按所有者和 `operationId` 记下操作类型、请求摘要和响应，保留 24 小时。同一个 `operationId`、同样的操作类型和请求再来一次，返回第一次的响应，不重复写入；操作类型或请求内容不同返回 409 `OPERATION_MISMATCH`。同一个 `operationId` 的两个请求同时到达时，后一个等前一个的事务结束再读回执。没有查询操作状态的接口：响应丢失时，用同一个 `operationId` 重发请求就是核对的方式。
 - 用户改了内容再提交（例如改了 Spell 的答案，或 Speak 重新录了一段）是新的操作，用新的 `operationId`；原样重试才用原来的。
 - 刷新、替换和删除不传版本号，替换只带 `DUPLICATE_WORD` 给出的 `updatedAt`，例句刷新和句子语法分析刷新带各自当前的 ID；服务端在短事务里加锁重读，状态变了就返回 409，不用 upsert。删除之后迟到的请求不会把行重新建出来；迟到的刷新只更新仍然存在、内容没被先一步替换的行。
-- Spell 和 Translate 复习：提交时在一个事务里锁住那一行复习进度复查是否到期。Spell 空答案与非空答案均按 `{ cardId, mode: 'spell', answer: { text } }` 计算请求摘要，同一 `operationId` 重放幂等、摘要不同返回 409 `OPERATION_MISMATCH`。两个不同的 `operationId` 紧接着提交同一张卡的同一种模式，先到的把到期时间推到将来，后到的得到 409，轮次不会重复加减。
+- Spell 和 Translate 复习：提交时在一个事务里锁住那一行复习进度复查是否到期。Spell 空答案与非空答案均按 `{ cardId, mode: 'spell', answer: { text } }` 计算请求摘要，Translate 空答案（`{ optionId: null }`）与选定选项提交（`{ optionId }`）均按 `{ cardId, mode: 'translate', answer: { optionId } }` 计算请求摘要，同一 `operationId` 重放幂等、摘要不同（含 Translate 空提交与选定选项提交或不同选项混用同一 `operationId`）返回 409 `OPERATION_MISMATCH`。两个不同的 `operationId` 紧接着提交同一张卡的同一种模式，先到的把到期时间推到将来，后到的得到 409，轮次不会重复加减。
 - Speak 复习：请求摘要按 `{ cardId, mode: 'speak', audioSha256 }` 计算（带录音时为 `sha256Hex(audio)`，空答案提交时为 `null`，不保存原始录音），同一 `operationId` 在空答案与带录音之间混用返回 409 `OPERATION_MISMATCH`。
   - **空答案提交**：不调用 OpenAI，直接在单个短事务里经 `operation_receipts` 去重并加行锁（`SELECT … FOR UPDATE`）重读 `review_progress`：词卡不存在返回 404，未到期或已完成返回 409 `CONFLICT`，否则按答错更新轮次与 `due_at` 并写入回执，返回 200。
   - **带录音提交**：外部调用（转写和同音词判定）不在数据库事务里：
@@ -525,4 +533,4 @@
 - 文章朗读由收集任务记录，`owner_id` 为空；其余记录当时的用户。
 - 第一版不做费用看板，项目所有者直接查表。
 
-Last changed: #69 (2026-12-08)
+Last changed: #75 (2026-12-10)
