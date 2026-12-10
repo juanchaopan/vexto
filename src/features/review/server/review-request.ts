@@ -2,9 +2,9 @@
 // `GET /api/review/next`, the JSON body of `POST /api/review/submit` (Spell and Translate), and
 // the multipart form of `POST /api/review/speak` (Speak). A Spell answer is text of 0–80
 // characters (empty or blank text is judged incorrect); a Translate answer names an option by its
-// ID; a Speak submission carries operationId, cardId and an optional non-empty whitelisted audio
-// file up to 1 MiB (omitting audio submits an empty answer). Extra or repeated fields are invalid
-// input.
+// ID or null (null submits an empty answer); a Speak submission carries operationId, cardId and
+// an optional non-empty whitelisted audio file up to 1 MiB (omitting audio submits an empty
+// answer). Extra or repeated fields are invalid input.
 import { z } from 'zod';
 import { ApiError } from '../../../lib/api/errors.ts';
 import { databaseText, parseInput, queryObject } from '../../../lib/api/route.ts';
@@ -34,7 +34,7 @@ export const submitRequest = z.discriminatedUnion('mode', [
     operationId: id,
     cardId: id,
     mode: z.literal('translate'),
-    answer: z.strictObject({ optionId: id }),
+    answer: z.strictObject({ optionId: id.nullable() }),
   }),
 ]);
 
