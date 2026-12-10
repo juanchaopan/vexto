@@ -273,6 +273,26 @@ describe('the Translate review', () => {
     expect(await screen.findByText('Correct · Next review in 1 day')).toBeVisible();
     expect(submits(sent)).toHaveLength(1);
     expect(submits(sent)[0].body).toMatchObject({ answer: { optionId: 'option-2' } });
+    cleanup();
+    cancelReviewAutoAdvance({ stopAudio: true });
+
+    // Submitting with 1–4 clears focus from any previously focused toolbar button so Enter
+    // immediately advances to Next instead of reactivating that button.
+    standIn(
+      fetchMock,
+      translateDeck(['card-1', 'resilient'], ['card-2', 'tenacious']),
+      submitRoute(() => resultAnswer({ answer: MEANING, round: 1 })),
+    );
+    renderWithCache(reviewPage('translate'));
+    expect(await findLemma('resilient')).toBeVisible();
+    const selectWords = screen.getByRole('button', { name: 'Select words for lookup' });
+    selectWords.focus();
+    await userEvent.keyboard('2');
+    expect(await screen.findByText('Correct · Next review in 1 day')).toBeVisible();
+    expect(selectWords).not.toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    expect(await findLemma('tenacious')).toBeVisible();
+    expect(openSelectionTool).not.toHaveBeenCalled();
   });
 
   it('auto-advances after 800 ms on correct answers (to next card and empty state) with zero audio', async () => {

@@ -76,6 +76,11 @@ function Options({
       const option = options[index];
       if (option) {
         event.preventDefault();
+        // Clear focus from any independent button (e.g. Select words after Escape) so pressing
+        // Enter after a digit shortcut advances to Next rather than reactivating that button.
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
         onSubmitOption(option.id);
       }
     },

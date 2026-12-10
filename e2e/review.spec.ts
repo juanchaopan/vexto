@@ -98,7 +98,7 @@ const DEFAULT_CARDS: readonly ReviewCardSeed[] = [
 
 function cardDueOnlyIn(
   card: ReviewCardSeed,
-  mode: 'speak' | 'spell',
+  mode: 'speak' | 'spell' | 'translate',
   round: number,
   dueInMinutes: number,
 ): ReviewCardSeed {
@@ -107,7 +107,7 @@ function cardDueOnlyIn(
     progress: {
       speak: mode === 'speak' ? { round, dueInMinutes } : complete,
       spell: mode === 'spell' ? { round, dueInMinutes } : complete,
-      translate: complete,
+      translate: mode === 'translate' ? { round, dueInMinutes } : complete,
     },
   };
 }
@@ -962,30 +962,299 @@ test('a member chooses a wrong meaning and a right one, and goes back to Vocabul
   await page.getByRole('button', { name: 'Translate, 1 due, 1 new' }).click();
   await expect(page.getByRole('heading', { name: 'Translate', level: 1 })).toBeVisible();
   await expect(shown(page).getByText('Round 3')).toBeVisible();
-  // Keyboard flow in Translate: digit 1-4 chooses the option, Enter submits, Enter advances Next.
+  // Keyboard flow in Translate: digit 1–4 submits immediately; Enter advances Next.
   const optionButtons = shown(page).getByRole('group', { name: 'Options' }).getByRole('button');
   const labels = await optionButtons.allTextContents();
   const wrongIndex = labels.findIndex((text) => text.startsWith(RESILIENT.wrongMeanings[0]));
   expect(wrongIndex).toBeGreaterThanOrEqual(0);
   await page.keyboard.press(String(wrongIndex + 1));
   await expect(option(page, RESILIENT.wrongMeanings[0])).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Enter');
   await expect(
     shown(page).getByText(`${RESILIENT.meaningZh} · Try again in 10 mins`, { exact: true }),
   ).toBeVisible();
   await expect(option(page, RESILIENT.wrongMeanings[0])).toBeDisabled();
-  await expect(topBar(page, 2, 3)).toBeVisible();
 
   await page.keyboard.press('Enter');
   await expect(shown(page).getByText('Round 1')).toBeVisible();
+  await expect(topBar(page, 2, 3)).toBeVisible();
   await option(page, STICKY.meaningZh).click();
-  await submitAndSee(page, 'Correct · Next review in 1 day');
+  await expect(
+    shown(page).getByText('Correct · Next review in 1 day', { exact: true }),
+  ).toBeVisible();
   await expect(topBar(page, 2, 2)).toBeVisible();
-  await nextIsEmpty(page);
+  await expect(shown(page).getByText('No reviews due.')).toBeVisible();
+  await expect(shown(page).getByText('Next review in 10 mins.')).toBeVisible();
 
   await close(page);
   await expect(page.getByRole('button', { name: 'Translate, 0 due, 0 new' })).toBeFocused();
   await expect(page.getByRole('button', { name: 'Spell, 1 due, 1 new' })).toBeVisible();
+});
+
+type TranslateSubmitBody = {
+  operationId: string;
+  cardId: string;
+  mode: string;
+  answer: { optionId: string | null };
+};
+
+async function expectEmptyTranslateOptionsUnmarked(page: Page): Promise<void> {
+  const optionsGroup = shown(page).getByRole('group', { name: 'Options' });
+  await expect(optionsGroup.locator('[data-icon="x"]')).toHaveCount(0);
+  const optionsState = await optionsGroup.getByRole('button').evaluateAll((elements) =>
+    elements.map((element) => ({
+      disabled: (element as HTMLButtonElement).disabled,
+      pressed: element.getAttribute('aria-pressed'),
+      hasDanger: element.className.includes('danger'),
+    })),
+  );
+  expect(optionsState).toHaveLength(4);
+  expect(
+    optionsState.every((item) => item.disabled && item.pressed === 'false' && !item.hasDanger),
+  ).toBe(true);
+}
+
+async function expectTranslateCancelAutoAdvance(
+  page: Page,
+  card: ReviewCardSeed,
+  interact: () => Promise<void>,
+  advance: () => Promise<void>,
+  nextLemma: string,
+): Promise<void> {
+  await option(page, card.wrongMeanings[0]).click();
+  const resultText = `${card.meaningZh} · Try again in 10 mins`;
+  await expect(shown(page).getByText(resultText, { exact: true })).toBeVisible();
+  await interact();
+  await page.waitForTimeout(1700);
+  await expect(shown(page).locator('p[lang="en"]')).toHaveText(card.lemma);
+  await expect(shown(page).getByText(resultText, { exact: true })).toBeVisible();
+  await advance();
+  await expect(shown(page).locator('p[lang="en"]')).toHaveText(nextLemma);
+}
+
+test('Translate submits options immediately, supports empty submit, timed auto-advance without audio, cancels on interaction or close, and retries 503/offline cleanly', async ({
+  page: signInPage,
+}, testInfo) => {
+  const { page } = await memberWithSeededCards(signInPage, 'review-translate-flow', testInfo, [
+    cardDueOnlyIn(RESILIENT, 'translate', 2, -100),
+    cardDueOnlyIn(CURRANT, 'translate', 1, -90),
+    cardDueOnlyIn(STICKY, 'translate', 1, -80),
+    cardDueOnlyIn(PERSPECTIVE, 'translate', 6, -70),
+    cardDueOnlyIn(ALLOCATE, 'translate', 1, -60),
+    cardDueOnlyIn(FLEXIBLE, 'translate', 1, -50),
+    cardDueOnlyIn(COATING, 'translate', 1, -40),
+    cardDueOnlyIn(SUSTAIN, 'translate', 1, -30),
+    cardDueOnlyIn(GRADUALLY, 'translate', 1, -20),
+  ]);
+
+  let playbackRequestCount = 0;
+  let nextReviewRequestCount = 0;
+  page.on('request', (request) => {
+    const url = request.url();
+    if (url.includes('/api/media/playback') && request.method() === 'POST') {
+      playbackRequestCount += 1;
+    }
+    if (url.includes('/api/review/next') && request.method() === 'GET') {
+      nextReviewRequestCount += 1;
+    }
+  });
+
+  const submitRequests: TranslateSubmitBody[] = [];
+  let nextSubmitAction: 'continue' | '503' | 'offline' = 'continue';
+  await page.route('**/api/review/submit', async (route) => {
+    submitRequests.push(route.request().postDataJSON() as TranslateSubmitBody);
+    const action = nextSubmitAction;
+    if (action === '503') {
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: {
+            code: 'UNAVAILABLE',
+            message: 'Temporary error',
+            retryable: true,
+            requestId: 'req_translate_503',
+          },
+        }),
+      });
+      return;
+    }
+    if (action === 'offline') {
+      await route.abort('internetdisconnected');
+      return;
+    }
+    await route.continue();
+  });
+
+  const toastViewport = page.locator('div[role="status"][aria-live="polite"]');
+
+  await page.getByRole('button', { name: 'Translate, 9 due, 0 new' }).click();
+  await expect(page.getByRole('heading', { name: 'Translate', level: 1 })).toBeVisible();
+  await expect(shown(page).locator('p[lang="en"]')).toHaveText(RESILIENT.lemma);
+
+  // 1. Clicking an option immediately submits, locks options, updates counts, and auto-advances after ~800 ms.
+  const correctSubmittedAt = Date.now();
+  await option(page, RESILIENT.meaningZh).click();
+  await expect(option(page, RESILIENT.meaningZh)).toHaveAttribute('aria-pressed', 'true');
+  await expect(
+    shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
+  ).toBeVisible();
+  await expect(option(page, RESILIENT.meaningZh)).toBeDisabled();
+  await expect(topBar(page, 8, 0)).toBeVisible();
+  await expect(shown(page).locator('p[lang="en"]')).toHaveText(CURRANT.lemma);
+  expect(Date.now() - correctSubmittedAt).toBeGreaterThanOrEqual(650);
+
+  // 2. Empty submit via Submit button judges incorrect without toast or red option marks, then auto-advances after ~1500 ms.
+  const emptyButtonSubmittedAt = Date.now();
+  await button(page, 'Submit').click();
+  await expect(
+    shown(page).getByText(`${CURRANT.meaningZh} · Try again in 10 mins`, { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText('Select an option.')).toHaveCount(0);
+  await expect(toastViewport).toBeEmpty();
+  await expectEmptyTranslateOptionsUnmarked(page);
+  await expect(topBar(page, 7, 0)).toBeVisible();
+  await expect(shown(page).locator('p[lang="en"]')).toHaveText(STICKY.lemma);
+  expect(Date.now() - emptyButtonSubmittedAt).toBeGreaterThanOrEqual(1300);
+
+  // 3. Switching examples (ArrowRight) during the auto-advance wait cancels auto-advance until pressing Enter.
+  await expect(shown(page).getByText('1 / 2')).toBeVisible();
+  await expectTranslateCancelAutoAdvance(
+    page,
+    STICKY,
+    async () => {
+      await page.keyboard.press('ArrowRight');
+      await expect(shown(page).getByText('2 / 2')).toBeVisible();
+    },
+    () => page.keyboard.press('Enter'),
+    PERSPECTIVE.lemma,
+  );
+
+  // 4. Opening Select words (w) during the auto-advance wait cancels auto-advance until clicking Next.
+  await expectTranslateCancelAutoAdvance(
+    page,
+    PERSPECTIVE,
+    async () => {
+      await page.keyboard.press('w');
+      await expect(page.getByRole('dialog', { name: 'Select words' })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog', { name: 'Select words' })).toHaveCount(0);
+    },
+    () => button(page, 'Next').click(),
+    ALLOCATE.lemma,
+  );
+
+  // 5. Clicking a word in the example to look up cancels auto-advance until clicking Next.
+  await expectTranslateCancelAutoAdvance(
+    page,
+    ALLOCATE,
+    async () => {
+      await shown(page).locator('[data-word-start]', { hasText: 'school' }).click();
+      const closeSheet = page.getByRole('button', { name: 'Close this explanation' });
+      await expect(closeSheet).toBeVisible();
+      await closeSheet.click();
+      await expect(closeSheet).toHaveCount(0);
+    },
+    () => button(page, 'Next').click(),
+    FLEXIBLE.lemma,
+  );
+
+  // 6. 503 failure does not auto-advance, unlocks options keeping the failed choice pressed, shows
+  // retryable toast; clicking a new option sends a new operationId, and toast Retry resends the same one.
+  await expect(topBar(page, 4, 0)).toBeVisible();
+  const submitsBefore503 = submitRequests.length;
+  nextSubmitAction = '503';
+  await option(page, FLEXIBLE.wrongMeanings[0]).click();
+  await expect.poll(() => submitRequests.length).toBe(submitsBefore503 + 1);
+  await expect(toastViewport.getByText("Couldn't save your answer.")).toBeVisible();
+  await expect(toastViewport.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+  await expect(option(page, FLEXIBLE.wrongMeanings[0])).toBeEnabled();
+  await expect(option(page, FLEXIBLE.wrongMeanings[0])).toHaveAttribute('aria-pressed', 'true');
+  await expect(topBar(page, 4, 0)).toBeVisible();
+  await page.waitForTimeout(1700);
+  await expect(shown(page).locator('p[lang="en"]')).toHaveText(FLEXIBLE.lemma);
+  const first503 = submitRequests.at(-1)!;
+
+  await option(page, FLEXIBLE.meaningZh).click();
+  await expect.poll(() => submitRequests.length).toBe(submitsBefore503 + 2);
+  await expect(option(page, FLEXIBLE.meaningZh)).toBeEnabled();
+  await expect(option(page, FLEXIBLE.meaningZh)).toHaveAttribute('aria-pressed', 'true');
+  await expect(option(page, FLEXIBLE.wrongMeanings[0])).toHaveAttribute('aria-pressed', 'false');
+  await expect(toastViewport.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+  const second503 = submitRequests.at(-1)!;
+  expect(second503.operationId).not.toBe(first503.operationId);
+  expect(second503.answer.optionId).not.toBe(first503.answer.optionId);
+
+  nextSubmitAction = 'continue';
+  await toastViewport.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.poll(() => submitRequests.length).toBe(submitsBefore503 + 3);
+  const retried503 = submitRequests.at(-1)!;
+  expect(retried503.operationId).toBe(second503.operationId);
+  expect(retried503.answer.optionId).toBe(second503.answer.optionId);
+  await expect(
+    shown(page).getByText('Correct · Next review in 2 days', { exact: true }),
+  ).toBeVisible();
+  await expect(shown(page).locator('p[lang="en"]')).toHaveText(COATING.lemma);
+
+  // 7. Offline (NO_RESPONSE) locks options, shows offline row + Retry without auto-advancing;
+  // pressing Enter resends the same operationId and succeeds.
+  await expect(topBar(page, 3, 0)).toBeVisible();
+  const submitsBeforeOffline = submitRequests.length;
+  nextSubmitAction = 'offline';
+  await option(page, COATING.meaningZh).click();
+  await expect.poll(() => submitRequests.length).toBe(submitsBeforeOffline + 1);
+  await expect(
+    shown(page).getByText('Not saved. Reconnect to check the result.', { exact: true }),
+  ).toBeVisible();
+  await expect(button(page, 'Retry')).toBeEnabled();
+  await expect(option(page, COATING.meaningZh)).toBeDisabled();
+  await expect(option(page, COATING.meaningZh)).toHaveAttribute('aria-pressed', 'true');
+  await expect(topBar(page, 3, 0)).toBeVisible();
+  await page.waitForTimeout(1700);
+  await expect(shown(page).locator('p[lang="en"]')).toHaveText(COATING.lemma);
+  const offlineSubmit = submitRequests.at(-1)!;
+
+  nextSubmitAction = 'continue';
+  await page.keyboard.press('Enter');
+  await expect.poll(() => submitRequests.length).toBe(submitsBeforeOffline + 2);
+  const retriedOffline = submitRequests.at(-1)!;
+  expect(retriedOffline.operationId).toBe(offlineSubmit.operationId);
+  expect(retriedOffline.answer.optionId).toBe(offlineSubmit.answer.optionId);
+  await expect(
+    shown(page).getByText('Correct · Next review in 2 days', { exact: true }),
+  ).toBeVisible();
+  await expect(shown(page).locator('p[lang="en"]')).toHaveText(SUSTAIN.lemma);
+
+  // 8. Closing Translate while the auto-advance timer is pending cancels it without a stale /api/review/next.
+  await option(page, SUSTAIN.wrongMeanings[0]).click();
+  await expect(
+    shown(page).getByText(`${SUSTAIN.meaningZh} · Try again in 10 mins`, { exact: true }),
+  ).toBeVisible();
+  const nextRequestsBeforeClose = nextReviewRequestCount;
+  await close(page);
+  await page.waitForTimeout(1700);
+  await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
+  expect(nextReviewRequestCount).toBe(nextRequestsBeforeClose);
+
+  // 9. Re-entering on the last card, empty submit via Enter judges incorrect without red marks and
+  // auto-advances after ~1500 ms to No reviews due.
+  await page.getByRole('button', { name: 'Translate, 1 due, 0 new' }).click();
+  await expect(page.getByRole('heading', { name: 'Translate', level: 1 })).toBeVisible();
+  await expect(shown(page).locator('p[lang="en"]')).toHaveText(GRADUALLY.lemma);
+
+  const emptyEnterSubmittedAt = Date.now();
+  await page.keyboard.press('Enter');
+  await expect(
+    shown(page).getByText(`${GRADUALLY.meaningZh} · Try again in 10 mins`, { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText('Select an option.')).toHaveCount(0);
+  await expect(toastViewport).toBeEmpty();
+  await expectEmptyTranslateOptionsUnmarked(page);
+  await expect(topBar(page, 0, 0)).toBeVisible();
+  await expect(shown(page).getByText('No reviews due.')).toBeVisible();
+  await expect(shown(page).getByText('Next review in 10 mins.')).toBeVisible();
+  expect(Date.now() - emptyEnterSubmittedAt).toBeGreaterThanOrEqual(1300);
+
+  expect(playbackRequestCount).toBe(0);
 });
 
 test('a member speaks exact, homophone, invalid, wrong and archiving words, then goes back to Vocabulary', async ({
@@ -2322,7 +2591,7 @@ test('desktop keyboard shortcuts drive Speak, Spell and Translate reviews withou
   await expect(page.locator('[data-review-mode="spell"]')).toBeFocused();
 
   // Translate: enter via r + ArrowRight x2 + Enter; ArrowRight steps examples, w opens Select
-  // words, 1–4 selects an option, Enter submits & advances, and Shift+Escape returns to Vocabulary.
+  // words, 1–4 submits immediately, Enter advances Next, and Shift+Escape returns to Vocabulary.
   await page.keyboard.press('r');
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('ArrowRight');
@@ -2345,8 +2614,6 @@ test('desktop keyboard shortcuts drive Speak, Spell and Translate reviews withou
   expect(correctIndex).toBeGreaterThanOrEqual(0);
   await page.keyboard.press(String(correctIndex + 1));
   await expect(option(page, RESILIENT.meaningZh)).toHaveAttribute('aria-pressed', 'true');
-
-  await page.keyboard.press('Enter');
   await expect(
     shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
   ).toBeVisible();
