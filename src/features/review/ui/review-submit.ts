@@ -1,13 +1,14 @@
 'use client';
 
-// Submitting an answer (.docs/design/screens.md, 复习 and 错误的显示). Empty Translate answers
-// are not sent: `Select an option.` says what is missing. Speak submits recorded audio (or an
-// empty answer when locally silent) automatically on release, while Speak's Submit button/Enter
-// and Spell submit an empty answer directly to be judged incorrect.
+// Submitting an answer (.docs/design/screens.md, 复习 and 错误的显示). Speak submits recorded audio
+// (or an empty answer when locally silent) automatically on release, Translate submits an option
+// immediately on click or keys 1–4, and Submit/Enter in Speak, Spell, or unselected Translate
+// submits an empty answer directly to be judged incorrect.
 // A sent answer gets a new operationId; then:
 //   - judged: the result row, and the answer stays read-only (Speak and Spell run the
 //     post-judgment word -> current example -> auto-advance chain, unlocked synchronously on
-//     release/submit/retry; Speak also suspends any cached microphone stream);
+//     release/submit/retry; Speak also suspends any cached microphone stream; Translate runs a
+//     timed auto-advance without audio playback);
 //   - invalid (Speak): yellow `Couldn't hear a word. Try again.`, progress and counts unchanged,
 //     controls unlocked for re-recording;
 //   - no response: the answer stays read-only with `Not saved. Reconnect to check the result.`,
@@ -40,6 +41,7 @@ import {
   type SpeakOutcome,
   type SpeakQuestion,
   type SubmitResult,
+  type TranslateQuestion,
 } from './review-api.ts';
 import {
   answerOf,
@@ -53,11 +55,14 @@ import {
   isReviewAutoAdvanceReserved,
   reserveReviewAutoAdvance,
   startReviewAutoAdvance,
+  startTranslateAutoAdvance,
+  TRANSLATE_AUTO_ADVANCE_CORRECT_MS,
+  TRANSLATE_AUTO_ADVANCE_INCORRECT_MS,
+  usesReviewAudioAutoAdvance,
   usesReviewAutoAdvance,
 } from './review-auto-advance.ts';
 import { suspendSpeakMicrophoneForPlayback } from './speak-recorder.ts';
 
-export const SELECT_OPTION = 'Select an option.';
 export const SUBMIT_FAILED = "Couldn't save your answer.";
 export const DELETED = 'This word was deleted.';
 
@@ -83,34 +88,31 @@ function buildSpeakSubmission(
   };
 }
 
-function buildSubmission(
-  state: ReviewSession,
-  question: Question,
-): { submission: SentSubmission } | { missing: string } {
+function buildTranslateSubmission(
+  question: TranslateQuestion,
+  optionId: string | null,
+): SentSubmission {
+  return {
+    operationId: crypto.randomUUID(),
+    cardId: question.cardId,
+    mode: 'translate',
+    answer: { optionId },
+  };
+}
+
+function buildSubmission(state: ReviewSession, question: Question): SentSubmission {
   if (question.mode === 'speak') {
-    return { submission: buildSpeakSubmission(question) };
+    return buildSpeakSubmission(question);
   }
   if (question.mode === 'spell') {
     return {
-      submission: {
-        operationId: crypto.randomUUID(),
-        cardId: question.cardId,
-        mode: 'spell',
-        answer: { text: state.text },
-      },
-    };
-  }
-  if (state.optionId === null) {
-    return { missing: SELECT_OPTION };
-  }
-  return {
-    submission: {
       operationId: crypto.randomUUID(),
       cardId: question.cardId,
-      mode: 'translate',
-      answer: { optionId: state.optionId },
-    },
-  };
+      mode: 'spell',
+      answer: { text: state.text },
+    };
+  }
+  return buildTranslateSubmission(question, state.optionId);
 }
 
 function canRetrySubmission(state: ReviewSession, submission: SentSubmission): boolean {
@@ -184,12 +186,25 @@ function applyJudgedOutcome(ctx: JudgedOutcomeContext): void {
   if (!shouldStartAutoAdvance(ctx)) {
     return;
   }
+  const isCurrent = () => ctx.current() && !hasOpenOverlay();
+  const onAdvance = () => askNext(ctx.mode);
+  if (ctx.submission.mode === 'translate') {
+    startTranslateAutoAdvance({
+      delayMs:
+        ctx.result.result === 'correct'
+          ? TRANSLATE_AUTO_ADVANCE_CORRECT_MS
+          : TRANSLATE_AUTO_ADVANCE_INCORRECT_MS,
+      isCurrent,
+      onAdvance,
+    });
+    return;
+  }
   startReviewAutoAdvance({
     queryClient: ctx.queryClient,
     cardId: ctx.submission.cardId,
     exampleId: shownExampleId(ctx.question, ctx.submittedExampleIndex),
-    isCurrent: () => ctx.current() && !hasOpenOverlay(),
-    onAdvance: () => askNext(ctx.mode),
+    isCurrent,
+    onAdvance,
   });
 }
 
@@ -224,13 +239,40 @@ function handleSubmitFailure(
 }
 
 export type Answering = {
-  /** Sends the answer written or chosen, or an empty Speak answer, or says what is missing. */
+  /** Sends the answer written or retained, or an empty Speak/Spell/Translate answer. */
   submit(): void;
   /** Sends a Speak recording (or empty answer when silent) directly on release. */
   submitSpeak(payload: SpeakSubmitPayload): void;
+  /** Immediately selects and sends a Translate option. */
+  submitTranslateOption(optionId: string): void;
   /** Sends the last submit again, as it was. */
   retry(): void;
 };
+
+function startSubmit(mode: ReviewableMode, submission: SentSubmission) {
+  const session = sessionOf(mode);
+  const { visit, exampleIndex: submittedExampleIndex } = session.getState();
+  const current = () => {
+    const state = session.getState();
+    return state.active && state.visit === visit;
+  };
+  dismissToast();
+  pauseAllAudio();
+  const autoAdvanceEpoch = usesReviewAutoAdvance(submission.mode)
+    ? reserveReviewAutoAdvance()
+    : null;
+  if (usesReviewAudioAutoAdvance(submission.mode)) {
+    unlockSpeechAudio();
+  }
+  session.setState({
+    sending: true,
+    sent: submission,
+    outcome: null,
+    speakError: null,
+    ...answerOf(submission),
+  });
+  return { submittedExampleIndex, autoAdvanceEpoch, current };
+}
 
 export function useAnswering(mode: ReviewableMode, question: Question): Answering {
   const queryClient = useQueryClient();
@@ -243,26 +285,7 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
   const session = sessionOf(mode);
 
   const send = async (submission: SentSubmission): Promise<void> => {
-    const { visit, exampleIndex: submittedExampleIndex } = session.getState();
-    const current = () => {
-      const state = session.getState();
-      return state.active && state.visit === visit;
-    };
-    dismissToast();
-    pauseAllAudio();
-    const autoAdvanceEpoch = usesReviewAutoAdvance(submission.mode)
-      ? reserveReviewAutoAdvance()
-      : null;
-    if (autoAdvanceEpoch !== null) {
-      unlockSpeechAudio();
-    }
-    session.setState({
-      sending: true,
-      sent: submission,
-      outcome: null,
-      speakError: null,
-      ...answerOf(submission),
-    });
+    const { submittedExampleIndex, autoAdvanceEpoch, current } = startSubmit(mode, submission);
     try {
       const result = await mutateAsync(submission);
       if (result.result === 'invalid') {
@@ -309,12 +332,7 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
       if (isLocked(state) || isSpeakBusy(state)) {
         return;
       }
-      const prepared = buildSubmission(state, question);
-      if ('missing' in prepared) {
-        showToast(prepared.missing);
-        return;
-      }
-      void send(prepared.submission);
+      void send(buildSubmission(state, question));
     },
     submitSpeak(payload: SpeakSubmitPayload) {
       const state = session.getState();
@@ -322,6 +340,13 @@ export function useAnswering(mode: ReviewableMode, question: Question): Answerin
         return;
       }
       void send(buildSpeakSubmission(question, payload));
+    },
+    submitTranslateOption(optionId: string) {
+      const state = session.getState();
+      if (question.mode !== 'translate' || isLocked(state) || isSpeakBusy(state)) {
+        return;
+      }
+      void send(buildTranslateSubmission(question, optionId));
     },
     retry() {
       const state = session.getState();

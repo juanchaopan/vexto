@@ -12,7 +12,11 @@ import { stopSpeech } from '../../../lib/ui/speech-audio.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import type { SentSubmission, SubmitResult } from './review-api.ts';
-import { cancelReviewAutoAdvance, usesReviewAutoAdvance } from './review-auto-advance.ts';
+import {
+  cancelReviewAutoAdvance,
+  usesReviewAudioAutoAdvance,
+  usesReviewAutoAdvance,
+} from './review-auto-advance.ts';
 
 /** How a submitted answer came out, as the result row shows it. */
 export type Outcome =
@@ -86,7 +90,9 @@ export function beginReview(mode: ReviewableMode): void {
 /** The screen is hidden or gone. */
 export function leaveReview(mode: ReviewableMode): void {
   if (usesReviewAutoAdvance(mode)) {
-    cancelReviewAutoAdvance();
+    cancelReviewAutoAdvance({ stopAudio: false });
+  }
+  if (usesReviewAudioAutoAdvance(mode)) {
     stopSpeech();
   }
   sessions[mode].setState({ active: false, ...unanswered });
@@ -96,6 +102,8 @@ export function leaveReview(mode: ReviewableMode): void {
 export function askNext(mode: ReviewableMode): void {
   if (usesReviewAutoAdvance(mode)) {
     cancelReviewAutoAdvance({ stopAudio: false });
+  }
+  if (usesReviewAudioAutoAdvance(mode)) {
     stopSpeech();
   }
   sessions[mode].setState((session) => ({ visit: session.visit + 1, ...unanswered }));
@@ -103,17 +111,13 @@ export function askNext(mode: ReviewableMode): void {
 
 export function showExample(mode: ReviewableMode, index: number): void {
   if (usesReviewAutoAdvance(mode)) {
-    cancelReviewAutoAdvance({ stopAudio: true });
+    cancelReviewAutoAdvance({ stopAudio: usesReviewAudioAutoAdvance(mode) });
   }
   sessions[mode].setState({ exampleIndex: index });
 }
 
 export function writeAnswer(mode: ReviewableMode, text: string): void {
   sessions[mode].setState({ text });
-}
-
-export function chooseOption(mode: ReviewableMode, optionId: string): void {
-  sessions[mode].setState({ optionId });
 }
 
 /** Marks Speak starting and clears any prior toast, error, failed submit, or invalid banner when the person presses Hold. */

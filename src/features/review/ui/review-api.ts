@@ -68,7 +68,7 @@ const speakOutcomeSchema = z.union([z.object({ result: z.literal('invalid') }), 
 
 export type SpeakOutcome = z.infer<typeof speakOutcomeSchema>;
 
-export type Answer = { text: string } | { optionId: string };
+export type Answer = { text: string } | { optionId: string | null };
 
 export const nextQuestionKey = (mode: ReviewableMode, visit: number) =>
   ['review', 'next', mode, visit] as const;
