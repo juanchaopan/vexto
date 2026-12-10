@@ -21,11 +21,6 @@ import {
 } from '../../../lib/ui/speech-audio.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
 
-/** Whether a review mode runs post-judgment auto-advance. */
-export function usesReviewAutoAdvance(mode: ReviewableMode): boolean {
-  return mode === 'speak' || mode === 'spell' || mode === 'translate';
-}
-
 /** Whether a review mode runs post-judgment audio auto-playback before auto-advancing. */
 export function usesReviewAudioAutoAdvance(mode: ReviewableMode): mode is 'speak' | 'spell' {
   return mode === 'speak' || mode === 'spell';

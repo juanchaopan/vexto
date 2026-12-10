@@ -198,8 +198,9 @@ describe('the Translate review', () => {
     expect(option(MEANING).querySelector('[data-icon="x"]')).toBeNull();
   });
 
-  it('submits an empty answer directly via Submit click and Enter without marking any option wrong', async () => {
-    for (const trigger of ['click', 'enter'] as const) {
+  it.each(['click', 'enter'] as const)(
+    'submits an empty answer directly via %s without marking any option wrong',
+    async (trigger) => {
       const sent = await openTranslate(
         submitRoute(() => resultAnswer({ result: 'incorrect', answer: MEANING, round: 2 })),
       );
@@ -227,43 +228,33 @@ describe('the Translate review', () => {
         expect(button.querySelector('[data-icon="x"]')).toBeNull();
       }
       expect(playbackRequests(sent)).toHaveLength(0);
+    },
+  );
 
-      cleanup();
-      cancelReviewAutoAdvance({ stopAudio: true });
-      act(() => dismissToast());
-    }
+  it.each([
+    ['1', 'option-1'],
+    ['2', 'option-2'],
+    ['3', 'option-3'],
+    ['4', 'option-4'],
+  ] as const)('submits immediately on key %s (ignoring auto-repeat)', async (key, expectedId) => {
+    const sent = await openTranslate(
+      submitRoute(() => resultAnswer({ answer: MEANING, round: 1 })),
+    );
+
+    fireEvent.keyDown(document, { key, repeat: true, bubbles: true, cancelable: true });
+    expect(submits(sent)).toHaveLength(0);
+
+    await userEvent.keyboard(key);
+    expect(await screen.findByText('Correct · Next review in 1 day')).toBeVisible();
+    expect(submits(sent)).toHaveLength(1);
+    expect(submits(sent)[0].body).toMatchObject({
+      cardId: 'card-1',
+      mode: 'translate',
+      answer: { optionId: expectedId },
+    });
   });
 
-  it('submits immediately on keys 1-4 (ignoring auto-repeat) and submits once on focused-option Enter', async () => {
-    const cases: Array<[key: string, expectedId: string]> = [
-      ['1', 'option-1'],
-      ['2', 'option-2'],
-      ['3', 'option-3'],
-      ['4', 'option-4'],
-    ];
-    for (const [key, expectedId] of cases) {
-      const sent = await openTranslate(
-        submitRoute(() => resultAnswer({ answer: MEANING, round: 1 })),
-      );
-
-      fireEvent.keyDown(document, { key, repeat: true, bubbles: true, cancelable: true });
-      expect(submits(sent)).toHaveLength(0);
-
-      await userEvent.keyboard(key);
-      expect(await screen.findByText('Correct · Next review in 1 day')).toBeVisible();
-      expect(submits(sent)).toHaveLength(1);
-      expect(submits(sent)[0].body).toMatchObject({
-        cardId: 'card-1',
-        mode: 'translate',
-        answer: { optionId: expectedId },
-      });
-
-      cleanup();
-      cancelReviewAutoAdvance({ stopAudio: true });
-    }
-
-    // Focusing an option via keyboard and pressing Enter submits that option once without a
-    // duplicate document-level Enter submission.
+  it('submits once on focused-option Enter without a duplicate document-level submit', async () => {
     const sent = await openTranslate(
       submitRoute(() => resultAnswer({ answer: MEANING, round: 1 })),
     );
@@ -273,11 +264,9 @@ describe('the Translate review', () => {
     expect(await screen.findByText('Correct · Next review in 1 day')).toBeVisible();
     expect(submits(sent)).toHaveLength(1);
     expect(submits(sent)[0].body).toMatchObject({ answer: { optionId: 'option-2' } });
-    cleanup();
-    cancelReviewAutoAdvance({ stopAudio: true });
+  });
 
-    // Submitting with 1–4 clears focus from any previously focused toolbar button so Enter
-    // immediately advances to Next instead of reactivating that button.
+  it('clears focus from toolbar buttons on 1-4 so Enter immediately advances to Next', async () => {
     standIn(
       fetchMock,
       translateDeck(['card-1', 'resilient'], ['card-2', 'tenacious']),
@@ -397,87 +386,66 @@ describe('the Translate review', () => {
     expect(nextRequests(sent)).toHaveLength(3);
   });
 
-  it('cancels auto-advance on example switching (arrows, button, swipe), word lookup, and Select words (button and w)', async () => {
-    const verifyInterruption = async (
-      action:
-        | 'arrow-right'
-        | 'arrow-left'
-        | 'next-button'
-        | 'swipe'
-        | 'lookup'
-        | 'select-words-button'
-        | 'select-words-key',
-    ) => {
-      const sent = standIn(
-        fetchMock,
-        translateDeck(['card-1', 'resilient'], ['card-2', 'tenacious']),
-        submitRoute(() => resultAnswer({ answer: MEANING, round: 1 })),
-      );
-      renderWithCache(reviewPage('translate'));
-      await findLemma('resilient');
+  it.each([
+    'arrow-right',
+    'arrow-left',
+    'next-button',
+    'swipe',
+    'lookup',
+    'select-words-button',
+    'select-words-key',
+  ] as const)('cancels auto-advance on %s', async (action) => {
+    const sent = standIn(
+      fetchMock,
+      translateDeck(['card-1', 'resilient'], ['card-2', 'tenacious']),
+      submitRoute(() => resultAnswer({ answer: MEANING, round: 1 })),
+    );
+    renderWithCache(reviewPage('translate'));
+    await findLemma('resilient');
 
-      if (action === 'arrow-left') {
-        await userEvent.keyboard('{ArrowRight}');
-        expect(screen.getByText('2 / 2')).toBeVisible();
-      }
-
-      await userEvent.click(option(MEANING));
-      expect(await screen.findByText('Correct · Next review in 1 day')).toBeVisible();
-
-      if (action === 'arrow-right') {
-        await userEvent.keyboard('{ArrowRight}');
-        expect(screen.getByText('2 / 2')).toBeVisible();
-      } else if (action === 'arrow-left') {
-        await userEvent.keyboard('{ArrowLeft}');
-        expect(screen.getByText('1 / 2')).toBeVisible();
-      } else if (action === 'next-button') {
-        await userEvent.click(screen.getByRole('button', { name: 'Next example' }));
-        expect(screen.getByText('2 / 2')).toBeVisible();
-      } else if (action === 'swipe') {
-        const carousel = screen.getByRole('group', { name: 'Examples' });
-        fireEvent.pointerDown(carousel, { clientX: 200, clientY: 20 });
-        fireEvent.pointerUp(carousel, { clientX: 120, clientY: 22 });
-        expect(screen.getByText('2 / 2')).toBeVisible();
-      } else if (action === 'lookup') {
-        await userEvent.click(
-          within(screen.getByRole('group', { name: 'Examples' })).getByText('adapt'),
-        );
-        expect(lookUp).toHaveBeenCalledOnce();
-      } else if (action === 'select-words-button') {
-        await userEvent.click(screen.getByRole('button', { name: 'Select words for lookup' }));
-        expect(openSelectionTool).toHaveBeenCalledOnce();
-      } else {
-        await userEvent.keyboard('w');
-        expect(openSelectionTool).toHaveBeenCalledOnce();
-      }
-
-      await waitMs(TRANSLATE_AUTO_ADVANCE_CORRECT_MS + 250);
-      expect(getLemma('resilient')).toBeVisible();
-      expect(nextRequests(sent)).toHaveLength(1);
-
-      // Manual Next still advances after interruption.
-      await userEvent.click(screen.getByRole('button', { name: 'Next' }));
-      expect(await findLemma('tenacious')).toBeVisible();
-      expect(nextRequests(sent)).toHaveLength(2);
-
-      cleanup();
-      cancelReviewAutoAdvance({ stopAudio: true });
-      lookUp.mockReset();
-      openSelectionTool.mockReset();
-      act(() => dismissToast());
-    };
-
-    for (const action of [
-      'arrow-right',
-      'arrow-left',
-      'next-button',
-      'swipe',
-      'lookup',
-      'select-words-button',
-      'select-words-key',
-    ] as const) {
-      await verifyInterruption(action);
+    if (action === 'arrow-left') {
+      await userEvent.keyboard('{ArrowRight}');
+      expect(screen.getByText('2 / 2')).toBeVisible();
     }
+
+    await userEvent.click(option(MEANING));
+    expect(await screen.findByText('Correct · Next review in 1 day')).toBeVisible();
+
+    if (action === 'arrow-right') {
+      await userEvent.keyboard('{ArrowRight}');
+      expect(screen.getByText('2 / 2')).toBeVisible();
+    } else if (action === 'arrow-left') {
+      await userEvent.keyboard('{ArrowLeft}');
+      expect(screen.getByText('1 / 2')).toBeVisible();
+    } else if (action === 'next-button') {
+      await userEvent.click(screen.getByRole('button', { name: 'Next example' }));
+      expect(screen.getByText('2 / 2')).toBeVisible();
+    } else if (action === 'swipe') {
+      const carousel = screen.getByRole('group', { name: 'Examples' });
+      fireEvent.pointerDown(carousel, { clientX: 200, clientY: 20 });
+      fireEvent.pointerUp(carousel, { clientX: 120, clientY: 22 });
+      expect(screen.getByText('2 / 2')).toBeVisible();
+    } else if (action === 'lookup') {
+      await userEvent.click(
+        within(screen.getByRole('group', { name: 'Examples' })).getByText('adapt'),
+      );
+      expect(lookUp).toHaveBeenCalledOnce();
+    } else if (action === 'select-words-button') {
+      await userEvent.click(screen.getByRole('button', { name: 'Select words for lookup' }));
+      expect(openSelectionTool).toHaveBeenCalledOnce();
+    } else {
+      await userEvent.keyboard('w');
+      expect(openSelectionTool).toHaveBeenCalledOnce();
+    }
+
+    await waitMs(TRANSLATE_AUTO_ADVANCE_CORRECT_MS + 250);
+    expect(getLemma('resilient')).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(1);
+
+    // Manual Next still advances after interruption.
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await findLemma('tenacious')).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(2);
   });
 
   it('suppresses auto-advance when an overlay is open or opens before the timer fires, or when interacted while in flight', async () => {
@@ -540,8 +508,9 @@ describe('the Translate review', () => {
     expect(nextRequests(sent)).toHaveLength(3);
   });
 
-  it('cancels auto-advance on Close, Shift+Escape, unmount, pagehide, and sign-out without stale fetches', async () => {
-    for (const trigger of ['close', 'shift-escape', 'unmount', 'pagehide', 'signout'] as const) {
+  it.each(['close', 'shift-escape', 'unmount', 'pagehide', 'signout'] as const)(
+    'cancels auto-advance on %s without stale fetches',
+    async (trigger) => {
       const sent = standIn(
         fetchMock,
         translateDeck(['card-1', 'resilient'], ['card-2', 'tenacious']),
@@ -574,15 +543,12 @@ describe('the Translate review', () => {
 
       await waitMs(TRANSLATE_AUTO_ADVANCE_CORRECT_MS + 200);
       expect(nextRequests(sent)).toHaveLength(1);
+    },
+  );
 
-      cleanup();
-      cancelReviewAutoAdvance({ stopAudio: true });
-      act(() => dismissToast());
-    }
-  });
-
-  it('handles offline (NO_RESPONSE) for option and empty submits, retrying the same operationId without auto-advance', async () => {
-    for (const kind of ['option', 'empty'] as const) {
+  it.each(['option', 'empty'] as const)(
+    'handles offline (NO_RESPONSE) for %s submit, retrying the same operationId without auto-advance',
+    async (kind) => {
       let offline = true;
       const sent = standIn(
         fetchMock,
@@ -632,26 +598,12 @@ describe('the Translate review', () => {
       expect(first.body).toMatchObject({
         answer: { optionId: kind === 'option' ? 'option-2' : null },
       });
+    },
+  );
 
-      cleanup();
-      cancelReviewAutoAdvance({ stopAudio: true });
-      act(() => dismissToast());
-    }
-  });
-
-  it('unlocks options after 500/503 preserving state, resends same operationId on toast Retry, and uses a new operationId on new submits', async () => {
-    const newOpScenarios = [
-      { initial: 'option' as const, action: 'same-option' as const, expectedOption: 'option-2' },
-      { initial: 'option' as const, action: 'other-option' as const, expectedOption: 'option-3' },
-      { initial: 'option' as const, action: 'digit-key' as const, expectedOption: 'option-4' },
-      { initial: 'option' as const, action: 'submit-button' as const, expectedOption: 'option-2' },
-      { initial: 'option' as const, action: 'enter-key' as const, expectedOption: 'option-2' },
-      { initial: 'empty' as const, action: 'submit-button' as const, expectedOption: null },
-      { initial: 'empty' as const, action: 'enter-key' as const, expectedOption: null },
-    ];
-
-    // 1. Toast Retry resends the exact same operationId (both option submit and empty submit).
-    for (const initial of ['option', 'empty'] as const) {
+  it.each(['option', 'empty'] as const)(
+    'unlocks options after 503 for %s submit and resends the same operationId on toast Retry',
+    async (initial) => {
       let fail = true;
       const sent = standIn(
         fetchMock,
@@ -694,14 +646,20 @@ describe('the Translate review', () => {
       await waitFor(() => expect(submits(sent)).toHaveLength(2));
       const [first, second] = submits(sent);
       expect(second.body).toEqual(first.body);
+    },
+  );
 
-      cleanup();
-      cancelReviewAutoAdvance({ stopAudio: true });
-      act(() => dismissToast());
-    }
-
-    // 2. Every interactive submit path after 500/503 sends a NEW operationId.
-    for (const scenario of newOpScenarios) {
+  it.each([
+    { initial: 'option' as const, action: 'same-option' as const, expectedOption: 'option-2' },
+    { initial: 'option' as const, action: 'other-option' as const, expectedOption: 'option-3' },
+    { initial: 'option' as const, action: 'digit-key' as const, expectedOption: 'option-4' },
+    { initial: 'option' as const, action: 'submit-button' as const, expectedOption: 'option-2' },
+    { initial: 'option' as const, action: 'enter-key' as const, expectedOption: 'option-2' },
+    { initial: 'empty' as const, action: 'submit-button' as const, expectedOption: null },
+    { initial: 'empty' as const, action: 'enter-key' as const, expectedOption: null },
+  ])(
+    'sends a new operationId after 500 ($initial -> $action)',
+    async ({ initial, action, expectedOption }) => {
       let fail = true;
       const sent = await openTranslate(
         submitRoute(() => {
@@ -710,14 +668,14 @@ describe('the Translate review', () => {
             return json(500, errorBody('INTERNAL', true));
           }
           return resultAnswer({
-            result: scenario.expectedOption === 'option-2' ? 'correct' : 'incorrect',
+            result: expectedOption === 'option-2' ? 'correct' : 'incorrect',
             answer: MEANING,
             round: 1,
           });
         }),
       );
 
-      if (scenario.initial === 'option') {
+      if (initial === 'option') {
         await userEvent.click(option(MEANING));
       } else {
         await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
@@ -729,16 +687,16 @@ describe('the Translate review', () => {
       }
       expect(option(MEANING)).toHaveAttribute(
         'aria-pressed',
-        scenario.initial === 'option' ? 'true' : 'false',
+        initial === 'option' ? 'true' : 'false',
       );
 
-      if (scenario.action === 'same-option') {
+      if (action === 'same-option') {
         await userEvent.click(option(MEANING));
-      } else if (scenario.action === 'other-option') {
+      } else if (action === 'other-option') {
         await userEvent.click(option('准确的；精确的'));
-      } else if (scenario.action === 'digit-key') {
+      } else if (action === 'digit-key') {
         await userEvent.keyboard('4');
-      } else if (scenario.action === 'submit-button') {
+      } else if (action === 'submit-button') {
         await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
       } else {
         await userEvent.keyboard('{Enter}');
@@ -754,17 +712,12 @@ describe('the Translate review', () => {
         answer: { optionId: string | null };
       };
       expect(secondBody.operationId).not.toBe(firstBody.operationId);
-      expect(secondBody.answer).toEqual({ optionId: scenario.expectedOption });
+      expect(secondBody.answer).toEqual({ optionId: expectedOption });
+    },
+  );
 
-      cleanup();
-      cancelReviewAutoAdvance({ stopAudio: true });
-      act(() => dismissToast());
-    }
-  });
-
-  it('does not auto-advance on 409 CONFLICT or 404 NOT_FOUND', async () => {
-    // 409 CONFLICT
-    const sentConflict = standIn(
+  it('does not auto-advance on 409 CONFLICT', async () => {
+    const sent = standIn(
       fetchMock,
       translateDeck(['card-1', 'resilient'], ['card-2', 'tenacious']),
       submitRoute(() => json(409, errorBody('CONFLICT'))),
@@ -776,12 +729,11 @@ describe('the Translate review', () => {
     expect(await screen.findByText('This word changed on another device.')).toBeVisible();
     await waitMs(TRANSLATE_AUTO_ADVANCE_CORRECT_MS + 200);
     expect(getLemma('resilient')).toBeVisible();
-    expect(nextRequests(sentConflict)).toHaveLength(1);
-    cleanup();
-    cancelReviewAutoAdvance({ stopAudio: true });
+    expect(nextRequests(sent)).toHaveLength(1);
+  });
 
-    // 404 NOT_FOUND advances immediately to the next question once without scheduling auto-advance.
-    const sentDeleted = standIn(
+  it('advances once immediately on 404 NOT_FOUND without scheduling auto-advance', async () => {
+    const sent = standIn(
       fetchMock,
       translateDeck(['card-1', 'resilient'], ['card-2', 'tenacious']),
       submitRoute(() => json(404, errorBody('NOT_FOUND'))),
@@ -792,10 +744,10 @@ describe('the Translate review', () => {
     await userEvent.click(option(MEANING));
     expect(await screen.findByText('This word was deleted.')).toBeVisible();
     expect(await findLemma('tenacious')).toBeVisible();
-    expect(nextRequests(sentDeleted)).toHaveLength(2);
+    expect(nextRequests(sent)).toHaveLength(2);
     await waitMs(TRANSLATE_AUTO_ADVANCE_CORRECT_MS + 200);
     expect(getLemma('tenacious')).toBeVisible();
-    expect(nextRequests(sentDeleted)).toHaveLength(2);
+    expect(nextRequests(sent)).toHaveLength(2);
   });
 
   it('looks up a word of the example in the card’s example', async () => {

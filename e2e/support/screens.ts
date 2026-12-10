@@ -275,33 +275,38 @@ export async function expectShell(page: Page, counts = { due: 7, new: 7 }): Prom
   await expect(page.getByRole('button', { name: 'Account menu' })).toHaveText(DEMO_INITIALS);
 }
 
-const noticeHolds = new WeakMap<Page, Disposable>();
-const autoAdvanceHolds = new WeakMap<Page, Disposable>();
+const HELD_WINDOW_FLAGS = ['holdNotices', 'holdAutoAdvance'] as const;
+type HeldWindowFlag = (typeof HELD_WINDOW_FLAGS)[number];
+
+const windowFlagHolds: Record<HeldWindowFlag, WeakMap<Page, Disposable>> = {
+  holdNotices: new WeakMap<Page, Disposable>(),
+  holdAutoAdvance: new WeakMap<Page, Disposable>(),
+};
+
+async function holdWindowFlag(page: Page, flag: HeldWindowFlag): Promise<void> {
+  const holds = windowFlagHolds[flag];
+  const setFlag = (key: HeldWindowFlag) => {
+    (window as ScreenWindow)[key] = true;
+  };
+  await holds.get(page)?.dispose();
+  holds.set(page, await page.addInitScript(setFlag, flag));
+  await page.evaluate(setFlag, flag);
+}
 
 /**
  * Keeps plain notices on screen until another replaces them, from now on and in the pages this
  * page opens next, until `settleScreen` is called. It works with and without the page clock.
  */
-export async function holdNotices(page: Page): Promise<void> {
-  const hold = () => {
-    (window as ScreenWindow).holdNotices = true;
-  };
-  await noticeHolds.get(page)?.dispose();
-  noticeHolds.set(page, await page.addInitScript(hold));
-  await page.evaluate(hold);
+export function holdNotices(page: Page): Promise<void> {
+  return holdWindowFlag(page, 'holdNotices');
 }
 
 /**
  * Keeps Translate's post-judgment auto-advance timer from firing, from now on and in the pages
  * this page opens next, until `settleScreen` is called. It works with and without the page clock.
  */
-export async function holdAutoAdvance(page: Page): Promise<void> {
-  const hold = () => {
-    (window as ScreenWindow).holdAutoAdvance = true;
-  };
-  await autoAdvanceHolds.get(page)?.dispose();
-  autoAdvanceHolds.set(page, await page.addInitScript(hold));
-  await page.evaluate(hold);
+export function holdAutoAdvance(page: Page): Promise<void> {
+  return holdWindowFlag(page, 'holdAutoAdvance');
 }
 
 /**
@@ -310,16 +315,18 @@ export async function holdAutoAdvance(page: Page): Promise<void> {
  */
 export async function settleScreen(page: Page): Promise<void> {
   await page.unrouteAll({ behavior: 'ignoreErrors' });
-  await noticeHolds.get(page)?.dispose();
-  noticeHolds.delete(page);
-  await autoAdvanceHolds.get(page)?.dispose();
-  autoAdvanceHolds.delete(page);
+  for (const flag of HELD_WINDOW_FLAGS) {
+    const holds = windowFlagHolds[flag];
+    await holds.get(page)?.dispose();
+    holds.delete(page);
+  }
   await page
-    .evaluate(() => {
+    .evaluate((flags) => {
       const scope = window as ScreenWindow;
-      scope.holdNotices = false;
-      scope.holdAutoAdvance = false;
-    })
+      for (const flag of flags) {
+        scope[flag] = false;
+      }
+    }, HELD_WINDOW_FLAGS)
     .catch(() => undefined);
 }
 

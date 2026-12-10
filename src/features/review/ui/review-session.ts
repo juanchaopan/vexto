@@ -12,11 +12,7 @@ import { stopSpeech } from '../../../lib/ui/speech-audio.ts';
 import { dismissToast } from '../../../lib/ui/toast.tsx';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import type { SentSubmission, SubmitResult } from './review-api.ts';
-import {
-  cancelReviewAutoAdvance,
-  usesReviewAudioAutoAdvance,
-  usesReviewAutoAdvance,
-} from './review-auto-advance.ts';
+import { cancelReviewAutoAdvance, usesReviewAudioAutoAdvance } from './review-auto-advance.ts';
 
 /** How a submitted answer came out, as the result row shows it. */
 export type Outcome =
@@ -35,7 +31,6 @@ export type ReviewSession = {
   visit: number;
   exampleIndex: number;
   text: string;
-  optionId: string | null;
   starting: boolean;
   recording: boolean;
   speakError: string | null;
@@ -48,7 +43,6 @@ export type ReviewSession = {
 const unanswered = {
   exampleIndex: 0,
   text: '',
-  optionId: null,
   starting: false,
   recording: false,
   speakError: null,
@@ -77,9 +71,7 @@ export function useSession<T>(mode: ReviewableMode, select: (session: ReviewSess
 
 /** The screen shows: a new question is asked. */
 export function beginReview(mode: ReviewableMode): void {
-  if (usesReviewAutoAdvance(mode)) {
-    cancelReviewAutoAdvance({ stopAudio: false });
-  }
+  cancelReviewAutoAdvance({ stopAudio: false });
   sessions[mode].setState((session) => ({
     active: true,
     visit: session.visit + 1,
@@ -89,9 +81,7 @@ export function beginReview(mode: ReviewableMode): void {
 
 /** The screen is hidden or gone. */
 export function leaveReview(mode: ReviewableMode): void {
-  if (usesReviewAutoAdvance(mode)) {
-    cancelReviewAutoAdvance({ stopAudio: false });
-  }
+  cancelReviewAutoAdvance({ stopAudio: false });
   if (usesReviewAudioAutoAdvance(mode)) {
     stopSpeech();
   }
@@ -100,9 +90,7 @@ export function leaveReview(mode: ReviewableMode): void {
 
 /** Asks for the next question. */
 export function askNext(mode: ReviewableMode): void {
-  if (usesReviewAutoAdvance(mode)) {
-    cancelReviewAutoAdvance({ stopAudio: false });
-  }
+  cancelReviewAutoAdvance({ stopAudio: false });
   if (usesReviewAudioAutoAdvance(mode)) {
     stopSpeech();
   }
@@ -110,9 +98,7 @@ export function askNext(mode: ReviewableMode): void {
 }
 
 export function showExample(mode: ReviewableMode, index: number): void {
-  if (usesReviewAutoAdvance(mode)) {
-    cancelReviewAutoAdvance({ stopAudio: usesReviewAudioAutoAdvance(mode) });
-  }
+  cancelReviewAutoAdvance({ stopAudio: true });
   sessions[mode].setState({ exampleIndex: index });
 }
 
@@ -158,12 +144,16 @@ export function isLocked(session: Pick<ReviewSession, 'sending' | 'outcome'>): b
   return session.sending || (session.outcome !== null && session.outcome.kind !== 'invalid');
 }
 
+/** The Translate option id of the last sent submission, or null. */
+export function chosenOptionId(session: Pick<ReviewSession, 'sent'>): string | null {
+  return session.sent?.mode === 'translate' && 'optionId' in session.sent.answer
+    ? session.sent.answer.optionId
+    : null;
+}
+
 /** Puts back the answer a submit sent, so Retry shows what it sends again. */
 export function answerOf(submission: SentSubmission): Partial<ReviewSession> {
-  if (submission.mode === 'speak') {
-    return {};
-  }
-  return 'text' in submission.answer
+  return submission.mode === 'spell' && 'text' in submission.answer
     ? { text: submission.answer.text }
-    : { optionId: submission.answer.optionId };
+    : {};
 }

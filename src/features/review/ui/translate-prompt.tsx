@@ -17,6 +17,7 @@ import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import type { TranslateOption, TranslateQuestion } from './review-api.ts';
 import { cancelReviewAutoAdvance } from './review-auto-advance.ts';
 import {
+  chosenOptionId,
   isLocked,
   sessionOf,
   showExample,
@@ -28,15 +29,11 @@ import { SelectWordsButton } from './select-words-button.tsx';
 
 /** The option a wrong answer chose, or null (including after an empty submit). */
 function wrongChoice(session: ReviewSession): string | null {
-  const { outcome, sent } = session;
-  if (
-    outcome?.kind !== 'answered' ||
-    outcome.result.result !== 'incorrect' ||
-    sent?.mode !== 'translate'
-  ) {
+  const { outcome } = session;
+  if (outcome?.kind !== 'answered' || outcome.result.result !== 'incorrect') {
     return null;
   }
-  return 'optionId' in sent.answer ? sent.answer.optionId : null;
+  return chosenOptionId(session);
 }
 
 const optionClass =
@@ -60,7 +57,7 @@ function Options({
   options: TranslateOption[];
   onSubmitOption: (optionId: string) => void;
 }) {
-  const chosen = useSession('translate', (session) => session.optionId);
+  const chosen = useSession('translate', chosenOptionId);
   const locked = useSession('translate', isLocked);
   const wrong = useSession('translate', wrongChoice);
 

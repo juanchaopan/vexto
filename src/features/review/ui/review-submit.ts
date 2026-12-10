@@ -46,6 +46,7 @@ import {
 import {
   answerOf,
   askNext,
+  chosenOptionId,
   isLocked,
   isSpeakBusy,
   sessionOf,
@@ -59,7 +60,6 @@ import {
   TRANSLATE_AUTO_ADVANCE_CORRECT_MS,
   TRANSLATE_AUTO_ADVANCE_INCORRECT_MS,
   usesReviewAudioAutoAdvance,
-  usesReviewAutoAdvance,
 } from './review-auto-advance.ts';
 import { suspendSpeakMicrophoneForPlayback } from './speak-recorder.ts';
 
@@ -112,7 +112,7 @@ function buildSubmission(state: ReviewSession, question: Question): SentSubmissi
       answer: { text: state.text },
     };
   }
-  return buildTranslateSubmission(question, state.optionId);
+  return buildTranslateSubmission(question, chosenOptionId(state));
 }
 
 function canRetrySubmission(state: ReviewSession, submission: SentSubmission): boolean {
@@ -157,7 +157,7 @@ type JudgedOutcomeContext = {
   submission: SentSubmission;
   result: SubmitResult;
   submittedExampleIndex: number;
-  autoAdvanceEpoch: number | null;
+  autoAdvanceEpoch: number;
   current: () => boolean;
 };
 
@@ -165,8 +165,6 @@ function shouldStartAutoAdvance(
   ctx: Pick<JudgedOutcomeContext, 'question' | 'submission' | 'autoAdvanceEpoch'>,
 ): boolean {
   return (
-    ctx.autoAdvanceEpoch !== null &&
-    usesReviewAutoAdvance(ctx.submission.mode) &&
     ctx.question.mode === ctx.submission.mode &&
     isReviewAutoAdvanceReserved(ctx.autoAdvanceEpoch) &&
     !hasOpenOverlay()
@@ -258,9 +256,7 @@ function startSubmit(mode: ReviewableMode, submission: SentSubmission) {
   };
   dismissToast();
   pauseAllAudio();
-  const autoAdvanceEpoch = usesReviewAutoAdvance(submission.mode)
-    ? reserveReviewAutoAdvance()
-    : null;
+  const autoAdvanceEpoch = reserveReviewAutoAdvance();
   if (usesReviewAudioAutoAdvance(submission.mode)) {
     unlockSpeechAudio();
   }
