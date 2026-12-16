@@ -172,25 +172,25 @@ worker.Dockerfile         Cloud Run 镜像
 
 功能：
 
-| 功能            | 做什么                                                                                     | 谁用                                                  |
-| --------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
-| `account`       | 成员和条款的检查、`GET /api/me`、确认条款、登录页、顶栏和账号菜单                          | Web 应用                                              |
-| `articles`      | 文章、句子和访问记录的表和常量                                                             | Web 应用（经 `reading`、`lookup`、`media`）、收集任务 |
-| `reading`       | 文章接口、Articles、阅读页和播放器                                                         | Web 应用                                              |
-| `collection`    | 收集流水线（读订阅源、整理正文、合成预算、存储上限、合成文章）及本机文章导入与离线朗读合成 | 收集任务、本机导入脚本                                |
-| `speech`        | Supertonic 3 的推理、lame 编码、朗读服务的 `POST /synthesize`                              | 收集任务、朗读服务                                    |
-| `audio`         | 音频的表、缓存键和对象键、朗读服务的请求和响应格式                                         | Web 应用、收集任务、朗读服务                          |
-| `playback`      | 单词和例句读音的生成（调用朗读服务）、异步预热与词条/例句预合成、签发播放地址              | Web 应用（经 `media`、查词与词卡路由入口）            |
-| `media`         | 播放地址接口 `POST /api/media/playback`：按定位找到音频并核对所有者                        | Web 应用；没有功能引用它                              |
-| `lookup`        | 查词的表、接口和浮窗；所有 OpenAI 调用（Responses API 与音频转写）都经过它的调用模块       | Web 应用                                              |
-| `grammar`       | 句子语法分析的缓存表、接口、AI 结果校验和分析卡片（卡片宿主挂在 shell 布局里）             | Web 应用                                              |
-| `vocabulary`    | 生词本的表（含复习进度）、接口和画面、保存时的 AI 任务                                     | Web 应用                                              |
-| `review`        | 复习的排期、出题、判定、接口和画面                                                         | Web 应用                                              |
-| `usage`         | 用量记录和费用估算                                                                         | Web 应用、收集任务                                    |
-| `billing-guard` | 收到预算通知后停用结算                                                                     | 结算保护                                              |
-| `health`        | 健康检查                                                                                   | Web 应用                                              |
+| 功能            | 做什么                                                                                            | 谁用                                                  |
+| --------------- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `account`       | 成员和条款的检查、`GET /api/me`、确认条款、登录页、顶栏和账号菜单                                 | Web 应用                                              |
+| `articles`      | 文章、句子和访问记录的表和常量                                                                    | Web 应用（经 `reading`、`lookup`、`media`）、收集任务 |
+| `reading`       | 文章接口、Articles、阅读页和播放器                                                                | Web 应用                                              |
+| `collection`    | 收集流水线（读订阅源、整理正文、合成预算、存储上限、合成文章）及本机文章导入与离线朗读合成        | 收集任务、本机导入脚本                                |
+| `speech`        | Supertonic 3 的推理、lame 编码、朗读服务的 `POST /synthesize`                                     | 收集任务、朗读服务                                    |
+| `audio`         | 音频的表、缓存键和对象键、朗读服务的请求和响应格式                                                | Web 应用、收集任务、朗读服务                          |
+| `playback`      | 单词和例句读音的生成（调用朗读服务）、异步预热与词条/例句预合成、只读查询已就绪音频并签发播放地址 | Web 应用（经 `media`、查词、词卡与复习路由入口）      |
+| `media`         | 播放地址接口 `POST /api/media/playback`：按定位找到音频并核对所有者                               | Web 应用；没有功能引用它                              |
+| `lookup`        | 查词的表、接口和浮窗；所有 OpenAI 调用（Responses API 与音频转写）都经过它的调用模块              | Web 应用                                              |
+| `grammar`       | 句子语法分析的缓存表、接口、AI 结果校验和分析卡片（卡片宿主挂在 shell 布局里）                    | Web 应用                                              |
+| `vocabulary`    | 生词本的表（含复习进度）、接口和画面、保存时的 AI 任务                                            | Web 应用                                              |
+| `review`        | 复习的排期、出题、判定、接口和画面                                                                | Web 应用                                              |
+| `usage`         | 用量记录和费用估算                                                                                | Web 应用、收集任务                                    |
+| `billing-guard` | 收到预算通知后停用结算                                                                            | 结算保护                                              |
+| `health`        | 健康检查                                                                                          | Web 应用                                              |
 
-功能之间的引用方向：`lookup` 不引用 `vocabulary`、`review` 和 `playback`（查词路由入口 `src/app/api/lookups/route.ts` 注入词卡上下文与预热/词条预合成回调），`vocabulary` 不引用 `review` 和 `playback`（保存、替换和刷新词卡例句三个路由入口经 `after()` 注入词条与例句预合成回调），`review` 引用 `vocabulary` 和 `lookup`，`playback` 不引用 `media`；`media` 引用 `articles`、`lookup`、`vocabulary` 和 `playback`；`grammar` 引用 `articles`、`lookup`（只用它的 OpenAI 调用模块）和 `usage`，没有功能引用 `grammar`。收集任务能引到的功能（`collection`、`articles`、`audio`、`usage`、`speech`）不引用 `account` 的 `index.ts`，因为它带着 Clerk 和页面组件；所以 `members` 表定义在 `lib/db/schema.ts`。表归哪个功能见 `.docs/design/data.md`。
+功能之间的引用方向：`lookup` 不引用 `vocabulary`、`review` 和 `playback`（查词路由入口 `src/app/api/lookups/route.ts` 注入词卡上下文与预热/词条预合成回调），`vocabulary` 不引用 `review` 和 `playback`（保存、替换和刷新词卡例句三个路由入口经 `after()` 注入词条与例句预合成回调），`review` 引用 `vocabulary` 和 `lookup`，不引用 `playback`（Speak 与 Spell 判题路由入口 `src/app/api/review/speak/route.ts` 与 `src/app/api/review/submit/route.ts` 注入只读预签名查询回调；复习页面服务端组件直读已有 `S3_ENDPOINT` 的 `origin` 输出 `preconnect`，不新增环境变量），`playback` 不引用 `media`；`media` 引用 `articles`、`lookup`、`vocabulary` 和 `playback`；`grammar` 引用 `articles`、`lookup`（只用它的 OpenAI 调用模块）和 `usage`，没有功能引用 `grammar`。收集任务能引到的功能（`collection`、`articles`、`audio`、`usage`、`speech`）不引用 `account` 的 `index.ts`，因为它带着 Clerk 和页面组件；所以 `members` 表定义在 `lib/db/schema.ts`。表归哪个功能见 `.docs/design/data.md`。
 
 依赖规则（由 dependency-cruiser 检查，分析到 0 个模块时直接失败）：
 
@@ -498,4 +498,4 @@ Vercel 项目 `vexto-staging` 的 Production 环境里只有部署写进去的�
 
 - 生产环境的搭建：包括改名、地址、GitHub 环境 `production` 和它的密钥、生产的 Google Cloud 项目、生产用的 Clerk 应用（沿用 lingocurrent 现有的 `lingocurrent-production-auth`，还是在 Clerk 应用 `vexto` 里建生产实例），以及 Clerk 生产实例的邮件问题。
 
-Last changed: #71 (2026-12-09)
+Last changed: #79 (2026-12-15)
