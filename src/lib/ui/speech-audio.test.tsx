@@ -13,12 +13,16 @@ import { createAccessHandledClient } from '../api/access-handling.ts';
 import { pauseAllAudio, takeAudioFocus } from './audio-focus.ts';
 import { runSignOutCleanups } from './sign-out-cleanup.ts';
 import {
+  clearPreloadedSpeech,
   playSpeechSilently,
+  preloadSpeechFromCache,
+  seedSpeechCache,
   setSpeechElementFactory,
   SPEECH_URL_CACHE_MS,
   SPEECH_URL_EXPIRY_MARGIN_MS,
   speechQueryKey,
   stopSpeech,
+  unlockDualSpeechAudio,
   unlockSpeechAudio,
   useSpeech,
   type SilentSpeechOutcome,
@@ -33,6 +37,16 @@ import { installFakeAudioSession } from './testing.ts';
 const WORD_LOCATOR: SpeechLocator = { kind: 'lookup-word', lookupId: 'lookup-1' };
 const CARD_WORD_LOCATOR: SpeechLocator = { kind: 'card-word', cardId: 'card-1' };
 const CARD_WORD_2_LOCATOR: SpeechLocator = { kind: 'card-word', cardId: 'card-2' };
+const CARD_EXAMPLE_1_LOCATOR: SpeechLocator = {
+  kind: 'card-example',
+  cardId: 'card-1',
+  exampleId: 'example-1',
+};
+const CARD_EXAMPLE_2_LOCATOR: SpeechLocator = {
+  kind: 'card-example',
+  cardId: 'card-1',
+  exampleId: 'example-2',
+};
 const EXAMPLE_1_LOCATOR: SpeechLocator = {
   kind: 'lookup-example',
   lookupId: 'lookup-1',
@@ -52,7 +66,12 @@ function json(status: number, body: unknown) {
 }
 
 class FakeSpeech extends EventTarget implements SpeechElement {
-  src = '';
+  private _src = '';
+  srcAssignments: string[] = [];
+  preload = '';
+  loadCount = 0;
+  removedAttributes: string[] = [];
+  errorOnReset = false;
   plays: string[] = [];
   unlockPlays = 0;
   pauses = 0;
@@ -61,8 +80,17 @@ class FakeSpeech extends EventTarget implements SpeechElement {
   rejectNextPlay: Error | null = null;
   nextPlayPromise: Promise<void> | null = null;
 
+  get src(): string {
+    return this._src;
+  }
+
+  set src(value: string) {
+    this._src = value;
+    this.srcAssignments.push(value);
+  }
+
   play(): Promise<void> {
-    if (!this.src) {
+    if (!this._src) {
       this.unlockPlays += 1;
       if (this.rejectUnlockPlay) {
         const error = this.rejectUnlockPlay;
@@ -71,7 +99,7 @@ class FakeSpeech extends EventTarget implements SpeechElement {
       }
       return Promise.resolve();
     }
-    this.plays.push(this.src);
+    this.plays.push(this._src);
     if (this.rejectNextPlay) {
       const error = this.rejectNextPlay;
       this.rejectNextPlay = null;
@@ -90,6 +118,20 @@ class FakeSpeech extends EventTarget implements SpeechElement {
   pause(): void {
     this.playing = false;
     this.pauses += 1;
+  }
+
+  load(): void {
+    this.loadCount += 1;
+    if (this.errorOnReset && this._src === '') {
+      this.dispatchEvent(new Event('error'));
+    }
+  }
+
+  removeAttribute(name: string): void {
+    this.removedAttributes.push(name);
+    if (name === 'src') {
+      this._src = '';
+    }
   }
 }
 
@@ -1496,5 +1538,370 @@ describe('playSpeechSilently', () => {
     expect(signals[0]?.aborted).toBe(true);
     expect(queryClient.getQueryState(speechQueryKey(CARD_WORD_2_LOCATOR))).toBeUndefined();
     expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
+  });
+});
+
+function installDualSlots(): [FakeSpeech, FakeSpeech] {
+  const slots: [FakeSpeech, FakeSpeech] = [new FakeSpeech(), new FakeSpeech()];
+  let created = 0;
+  setSpeechElementFactory(() => {
+    const next = slots[created] ?? new FakeSpeech();
+    created += 1;
+    return next;
+  });
+  return slots;
+}
+
+describe('seedSpeechCache, unlockDualSpeechAudio, and dual-slot preloading', () => {
+  it('reuses seeded URLs with zero playback requests, respects expiry bounds, and clears on sign-out', async () => {
+    mockWordPlayback();
+    seedSpeechCache(queryClient, [
+      {
+        locator: CARD_WORD_LOCATOR,
+        url: 'https://audio.test/seeded-word.mp3',
+        expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+      },
+      {
+        locator: CARD_EXAMPLE_1_LOCATOR,
+        url: 'https://audio.test/seeded-short.mp3',
+        expiresAt: new Date(nowMs + 2 * 60 * 1000).toISOString(),
+      },
+      {
+        locator: CARD_WORD_2_LOCATOR,
+        url: 'https://audio.test/seeded-expired.mp3',
+        expiresAt: new Date(nowMs + SPEECH_URL_EXPIRY_MARGIN_MS - 1_000).toISOString(),
+      },
+    ]);
+
+    const wordOutcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    await waitFor(() => expect(speech.plays).toEqual(['https://audio.test/seeded-word.mp3']));
+    expect(sentLocators).toEqual([]);
+    speech.dispatchEvent(new Event('ended'));
+    await expect(wordOutcome).resolves.toBe('ended');
+
+    // Within shorter expiresAt - 60s margin: still reused with 0 requests.
+    nowMs += 30 * 1000;
+    const shortOutcome = playSpeechSilently(queryClient, CARD_EXAMPLE_1_LOCATOR);
+    await waitFor(() =>
+      expect(speech.plays).toEqual([
+        'https://audio.test/seeded-word.mp3',
+        'https://audio.test/seeded-short.mp3',
+      ]),
+    );
+    expect(sentLocators).toEqual([]);
+    speech.dispatchEvent(new Event('ended'));
+    await expect(shortOutcome).resolves.toBe('ended');
+
+    // Already-expired entry was skipped, so playing fetches fresh from /api/media/playback.
+    const expiredOutcome = playSpeechSilently(queryClient, CARD_WORD_2_LOCATOR);
+    await waitFor(() => expect(sentLocators).toEqual([CARD_WORD_2_LOCATOR]));
+    speech.dispatchEvent(new Event('ended'));
+    await expect(expiredOutcome).resolves.toBe('ended');
+
+    // Past the short entry's safety margin: refetches.
+    nowMs += 30 * 1000;
+    const refetchedShort = playSpeechSilently(queryClient, CARD_EXAMPLE_1_LOCATOR);
+    await waitFor(() =>
+      expect(sentLocators).toEqual([CARD_WORD_2_LOCATOR, CARD_EXAMPLE_1_LOCATOR]),
+    );
+    speech.dispatchEvent(new Event('ended'));
+    await expect(refetchedShort).resolves.toBe('ended');
+
+    // Sign-out clears seeded entries even when no fetch had happened for that locator.
+    runSignOutCleanups();
+    expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
+    const afterSignOut = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+    await waitFor(() => expect(sentLocators).toHaveLength(3));
+    speech.dispatchEvent(new Event('ended'));
+    await expect(afterSignOut).resolves.toBe('ended');
+  });
+
+  it('unlockDualSpeechAudio sets audioSession to playback and unlocks both slots once without disturbing active playback', async () => {
+    const fakeSession = installFakeAudioSession('auto');
+    const unhandled = vi.fn();
+    window.addEventListener('unhandledrejection', unhandled);
+    try {
+      const [slot0, slot1] = installDualSlots();
+      slot0.rejectUnlockPlay = new DOMException('Empty media source', 'NotSupportedError');
+      slot1.rejectUnlockPlay = new DOMException('Empty media source', 'NotSupportedError');
+
+      unlockDualSpeechAudio();
+      await Promise.resolve();
+
+      expect(fakeSession.session.type).toBe('playback');
+      expect(slot0.unlockPlays).toBe(1);
+      expect(slot0.pauses).toBe(1);
+      expect(slot1.unlockPlays).toBe(1);
+      expect(slot1.pauses).toBe(1);
+      expect(unhandled).not.toHaveBeenCalled();
+
+      // Re-calling restores audioSession without re-unlocking or pausing slot 0 playback.
+      seedSpeechCache(queryClient, [
+        {
+          locator: CARD_WORD_LOCATOR,
+          url: 'https://audio.test/word.mp3',
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+      ]);
+      const outcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR);
+      await waitFor(() => expect(slot0.playing).toBe(true));
+      const pausesWhilePlaying = slot0.pauses;
+
+      fakeSession.session.type = 'auto';
+      unlockDualSpeechAudio();
+
+      expect(fakeSession.session.type).toBe('playback');
+      expect(slot0.playing).toBe(true);
+      expect(slot0.unlockPlays).toBe(1);
+      expect(slot0.pauses).toBe(pausesWhilePlaying);
+      expect(slot1.unlockPlays).toBe(1);
+      expect(slot1.pauses).toBe(1);
+
+      slot0.dispatchEvent(new Event('ended'));
+      await expect(outcome).resolves.toBe('ended');
+
+      // When slot 0 was already unlocked by unlockSpeechAudio(), unlockDualSpeechAudio() only unlocks slot 1.
+      const [nextSlot0, nextSlot1] = installDualSlots();
+      unlockSpeechAudio();
+      expect(nextSlot0.unlockPlays).toBe(1);
+      expect(nextSlot1.unlockPlays).toBe(0);
+      unlockDualSpeechAudio();
+      expect(nextSlot0.unlockPlays).toBe(1);
+      expect(nextSlot1.unlockPlays).toBe(1);
+    } finally {
+      window.removeEventListener('unhandledrejection', unhandled);
+      fakeSession.restore();
+    }
+  });
+
+  it('preloads cached audio on the standby slot without taking focus or calling play(), and hands off without reassigning src', async () => {
+    const [slot0, slot1] = installDualSlots();
+    unlockDualSpeechAudio();
+    const articleHolder = { pause: vi.fn() };
+    takeAudioFocus(articleHolder);
+
+    // Uncached returns false with 0 network calls and leaves slot 1 untouched.
+    expect(preloadSpeechFromCache(queryClient, CARD_EXAMPLE_1_LOCATOR)).toBe(false);
+    expect(sentLocators).toEqual([]);
+    expect(slot1.src).toBe('');
+    expect(slot1.loadCount).toBe(0);
+    expect(articleHolder.pause).not.toHaveBeenCalled();
+
+    seedSpeechCache(queryClient, [
+      {
+        locator: CARD_WORD_LOCATOR,
+        url: 'https://audio.test/word-1.mp3',
+        expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+      },
+      {
+        locator: CARD_EXAMPLE_1_LOCATOR,
+        url: 'https://audio.test/ex-1.mp3',
+        expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+      },
+    ]);
+
+    // Preloading while idle uses slot 1 without calling play() or taking audio focus.
+    expect(preloadSpeechFromCache(queryClient, CARD_EXAMPLE_1_LOCATOR)).toBe(true);
+    expect(slot1.preload).toBe('auto');
+    expect(slot1.src).toBe('https://audio.test/ex-1.mp3');
+    expect(slot1.srcAssignments).toEqual(['https://audio.test/ex-1.mp3']);
+    expect(slot1.loadCount).toBe(1);
+    expect(slot1.plays).toEqual([]);
+    expect(articleHolder.pause).not.toHaveBeenCalled();
+
+    // Repeated preload for the exact same locator and URL is a no-op.
+    expect(preloadSpeechFromCache(queryClient, CARD_EXAMPLE_1_LOCATOR)).toBe(true);
+    expect(slot1.loadCount).toBe(1);
+    expect(slot1.srcAssignments).toEqual(['https://audio.test/ex-1.mp3']);
+
+    // Playing word with preloadNext plays on slot 0 and concurrently preloads example on slot 1.
+    clearPreloadedSpeech();
+    const wordOutcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR, {
+      preloadNext: CARD_EXAMPLE_1_LOCATOR,
+    });
+    await waitFor(() => expect(slot0.plays).toEqual(['https://audio.test/word-1.mp3']));
+    expect(articleHolder.pause).toHaveBeenCalledOnce();
+    expect(slot1.preload).toBe('auto');
+    expect(slot1.src).toBe('https://audio.test/ex-1.mp3');
+    expect(slot1.plays).toEqual([]);
+    const preloadSrcCount = slot1.srcAssignments.length;
+
+    slot0.dispatchEvent(new Event('ended'));
+    await expect(wordOutcome).resolves.toBe('ended');
+
+    // Handoff plays slot 1 directly without reassigning src and with 0 network calls.
+    const exampleOutcome = playSpeechSilently(queryClient, CARD_EXAMPLE_1_LOCATOR);
+    await waitFor(() => expect(slot1.plays).toEqual(['https://audio.test/ex-1.mp3']));
+    expect(slot1.srcAssignments).toHaveLength(preloadSrcCount);
+    expect(sentLocators).toEqual([]);
+
+    slot1.dispatchEvent(new Event('ended'));
+    await expect(exampleOutcome).resolves.toBe('ended');
+  });
+
+  it('degrades preload errors silently without interrupting slot 0, and preserves preload when slot 0 fails', async () => {
+    const [slot0, slot1] = installDualSlots();
+    mockPlayback((locator) =>
+      json(200, {
+        data: {
+          url: `https://audio.test/fresh-${locator.kind}.mp3`,
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+      }),
+    );
+    seedSpeechCache(queryClient, [
+      {
+        locator: CARD_WORD_LOCATOR,
+        url: 'https://audio.test/word-1.mp3',
+        expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+      },
+      {
+        locator: CARD_EXAMPLE_1_LOCATOR,
+        url: 'https://audio.test/broken-ex.mp3',
+        expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+      },
+    ]);
+
+    // 1. Preload error on slot 1 silently clears standby slot and evicts example cache without interrupting slot 0.
+    const wordOutcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR, {
+      preloadNext: CARD_EXAMPLE_1_LOCATOR,
+    });
+    await waitFor(() => expect(slot0.playing).toBe(true));
+    expect(slot1.src).toBe('https://audio.test/broken-ex.mp3');
+
+    slot1.errorOnReset = true;
+    slot1.dispatchEvent(new Event('error'));
+
+    expect(slot0.playing).toBe(true);
+    expect(slot1.preload).toBe('none');
+    expect(slot1.src).toBe('');
+    expect(slot1.removedAttributes).toContain('src');
+    expect(queryClient.getQueryData(speechQueryKey(CARD_EXAMPLE_1_LOCATOR))).toBeUndefined();
+    expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeDefined();
+
+    slot0.dispatchEvent(new Event('ended'));
+    await expect(wordOutcome).resolves.toBe('ended');
+
+    // Example falls back to /api/media/playback because broken preload URL was evicted.
+    const fallbackEx = playSpeechSilently(queryClient, CARD_EXAMPLE_1_LOCATOR);
+    await waitFor(() => expect(sentLocators).toEqual([CARD_EXAMPLE_1_LOCATOR]));
+    slot0.dispatchEvent(new Event('ended'));
+    await expect(fallbackEx).resolves.toBe('ended');
+
+    // 2. When slot 0 fails (play() rejection), slot 1 preload stays ready for zero-fetch handoff.
+    sentLocators = [];
+    seedSpeechCache(queryClient, [
+      {
+        locator: CARD_WORD_LOCATOR,
+        url: 'https://audio.test/word-reject.mp3',
+        expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+      },
+      {
+        locator: CARD_EXAMPLE_2_LOCATOR,
+        url: 'https://audio.test/ex-2-ready.mp3',
+        expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+      },
+    ]);
+    slot0.rejectNextPlay = new DOMException('Blocked', 'NotAllowedError');
+    const failedWord = await playSpeechSilently(queryClient, CARD_WORD_LOCATOR, {
+      preloadNext: CARD_EXAMPLE_2_LOCATOR,
+    });
+    expect(failedWord).toBe('failed');
+    expect(slot1.preload).toBe('auto');
+    expect(slot1.src).toBe('https://audio.test/ex-2-ready.mp3');
+    const assignmentsBeforeHandoff = slot1.srcAssignments.length;
+
+    const ex2Outcome = playSpeechSilently(queryClient, CARD_EXAMPLE_2_LOCATOR);
+    await waitFor(() => expect(slot1.plays).toContain('https://audio.test/ex-2-ready.mp3'));
+    expect(slot1.srcAssignments).toHaveLength(assignmentsBeforeHandoff);
+    expect(sentLocators).toEqual([]);
+    slot1.dispatchEvent(new Event('ended'));
+    await expect(ex2Outcome).resolves.toBe('ended');
+  });
+
+  it('aborts and releases preloaded slot on clearPreloadedSpeech, stopSpeech, audio focus steal, non-matching play, and sign-out', async () => {
+    const [slot0, slot1] = installDualSlots();
+    unlockDualSpeechAudio();
+    const seedPair = () =>
+      seedSpeechCache(queryClient, [
+        {
+          locator: CARD_WORD_LOCATOR,
+          url: 'https://audio.test/word.mp3',
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+        {
+          locator: CARD_EXAMPLE_1_LOCATOR,
+          url: 'https://audio.test/ex-1.mp3',
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+        {
+          locator: CARD_EXAMPLE_2_LOCATOR,
+          url: 'https://audio.test/ex-2.mp3',
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+      ]);
+
+    // 1. clearPreloadedSpeech ignores synthetic error on src removal without evicting URL cache.
+    seedPair();
+    slot1.errorOnReset = true;
+    expect(preloadSpeechFromCache(queryClient, CARD_EXAMPLE_1_LOCATOR)).toBe(true);
+    const loadsBeforeClear = slot1.loadCount;
+    clearPreloadedSpeech();
+    expect(slot1.preload).toBe('none');
+    expect(slot1.src).toBe('');
+    expect(slot1.loadCount).toBe(loadsBeforeClear + 1);
+    expect(queryClient.getQueryData(speechQueryKey(CARD_EXAMPLE_1_LOCATOR))).toBeDefined();
+
+    // 2. stopSpeech() stops active slot 0 and releases preloaded slot 1.
+    const word1 = playSpeechSilently(queryClient, CARD_WORD_LOCATOR, {
+      preloadNext: CARD_EXAMPLE_1_LOCATOR,
+    });
+    await waitFor(() => expect(slot0.playing).toBe(true));
+    expect(slot1.preload).toBe('auto');
+    stopSpeech();
+    await expect(word1).resolves.toBe('cancelled');
+    expect(slot0.playing).toBe(false);
+    expect(slot1.preload).toBe('none');
+    expect(slot1.src).toBe('');
+
+    // 3. pauseAllAudio() (audio focus steal) stops slot 0 and releases preloaded slot 1.
+    const word2 = playSpeechSilently(queryClient, CARD_WORD_LOCATOR, {
+      preloadNext: CARD_EXAMPLE_1_LOCATOR,
+    });
+    await waitFor(() => expect(slot0.playing).toBe(true));
+    expect(slot1.preload).toBe('auto');
+    pauseAllAudio();
+    await expect(word2).resolves.toBe('cancelled');
+    expect(slot0.playing).toBe(false);
+    expect(slot1.preload).toBe('none');
+    expect(slot1.src).toBe('');
+
+    // 4. Non-matching playback clears preloaded slot 1 and plays on slot 0.
+    const word3 = playSpeechSilently(queryClient, CARD_WORD_LOCATOR, {
+      preloadNext: CARD_EXAMPLE_1_LOCATOR,
+    });
+    await waitFor(() => expect(slot0.playing).toBe(true));
+    expect(slot1.src).toBe('https://audio.test/ex-1.mp3');
+    const otherPlay = playSpeechSilently(queryClient, CARD_EXAMPLE_2_LOCATOR);
+    await expect(word3).resolves.toBe('cancelled');
+    await waitFor(() => expect(slot0.plays.at(-1)).toBe('https://audio.test/ex-2.mp3'));
+    expect(slot1.preload).toBe('none');
+    expect(slot1.src).toBe('');
+    slot0.dispatchEvent(new Event('ended'));
+    await expect(otherPlay).resolves.toBe('ended');
+
+    // 5. Sign-out stops slot 0, releases preloaded slot 1, and clears URL cache.
+    const word4 = playSpeechSilently(queryClient, CARD_WORD_LOCATOR, {
+      preloadNext: CARD_EXAMPLE_1_LOCATOR,
+    });
+    await waitFor(() => expect(slot0.playing).toBe(true));
+    expect(slot1.preload).toBe('auto');
+    runSignOutCleanups();
+    await expect(word4).resolves.toBe('cancelled');
+    expect(slot0.playing).toBe(false);
+    expect(slot1.preload).toBe('none');
+    expect(slot1.src).toBe('');
+    expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
+    expect(queryClient.getQueryData(speechQueryKey(CARD_EXAMPLE_1_LOCATOR))).toBeUndefined();
   });
 });

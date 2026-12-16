@@ -55,13 +55,27 @@ const nextSchema = z.object({ question: questionSchema.nullable(), nextDueAt: is
 
 export type NextQuestion = z.infer<typeof nextSchema>;
 
+const audioPlaybackSchema = z.object({
+  url: z.string().min(1),
+  expiresAt: z.string(),
+  durationMs: z.number(),
+});
+
+const reviewAudioSchema = z.object({
+  word: audioPlaybackSchema.optional(),
+  examples: z.record(z.string(), audioPlaybackSchema).optional(),
+});
+
 const resultSchema = z.object({
   result: z.enum(['correct', 'incorrect']),
   answer: z.string(),
   round: z.number().int(),
   dueAt: isoTime.nullable(),
+  audio: reviewAudioSchema.optional(),
 });
 
+export type ReviewAudioPlayback = z.infer<typeof audioPlaybackSchema>;
+export type ReviewAudio = z.infer<typeof reviewAudioSchema>;
 export type SubmitResult = z.infer<typeof resultSchema>;
 
 const speakOutcomeSchema = z.union([z.object({ result: z.literal('invalid') }), resultSchema]);

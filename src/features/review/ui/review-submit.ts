@@ -5,8 +5,9 @@
 // immediately on click or keys 1–4, and Submit/Enter in Speak, Spell, or unselected Translate
 // submits an empty answer directly to be judged incorrect.
 // A sent answer gets a new operationId; then:
-//   - judged: the result row, and the answer stays read-only (Speak and Spell run the
-//     post-judgment word -> current example -> auto-advance chain, unlocked synchronously on
+//   - judged: the result row, and the answer stays read-only (Speak and Spell seed the client URL
+//     cache from any ready `audio` attached to the verdict, then run the post-judgment word ->
+//     current example -> auto-advance chain on dual slots unlocked synchronously on
 //     release/submit/retry; Speak also suspends any cached microphone stream; Translate runs a
 //     timed auto-advance without audio playback);
 //   - invalid (Speak): yellow `Couldn't hear a word. Try again.`, progress and counts unchanged,
@@ -30,7 +31,11 @@ import { hasErrorCode, offersRetry } from '../../../lib/api/client.ts';
 import { pauseAllAudio } from '../../../lib/ui/audio-focus.ts';
 import { hasOpenOverlay } from '../../../lib/ui/keyboard.ts';
 import { refreshReviewCounts } from '../../../lib/ui/review-counts.ts';
-import { unlockSpeechAudio } from '../../../lib/ui/speech-audio.ts';
+import {
+  seedSpeechCache,
+  unlockDualSpeechAudio,
+  type SpeechCacheEntry,
+} from '../../../lib/ui/speech-audio.ts';
 import { dismissToast, showToast } from '../../../lib/ui/toast.tsx';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import {
@@ -171,6 +176,36 @@ function shouldStartAutoAdvance(
   );
 }
 
+function seedReviewResultAudio(
+  queryClient: QueryClient,
+  cardId: string,
+  audio: SubmitResult['audio'],
+): void {
+  if (!audio) {
+    return;
+  }
+  const entries: SpeechCacheEntry[] = [];
+  if (audio.word) {
+    entries.push({
+      locator: { kind: 'card-word', cardId },
+      url: audio.word.url,
+      expiresAt: audio.word.expiresAt,
+    });
+  }
+  if (audio.examples) {
+    for (const [exampleId, item] of Object.entries(audio.examples)) {
+      entries.push({
+        locator: { kind: 'card-example', cardId, exampleId },
+        url: item.url,
+        expiresAt: item.expiresAt,
+      });
+    }
+  }
+  if (entries.length > 0) {
+    seedSpeechCache(queryClient, entries);
+  }
+}
+
 function applyJudgedOutcome(ctx: JudgedOutcomeContext): void {
   const session = sessionOf(ctx.mode);
   session.setState({
@@ -178,6 +213,9 @@ function applyJudgedOutcome(ctx: JudgedOutcomeContext): void {
     outcome: { kind: 'answered', result: ctx.result },
     ...(ctx.submission.mode === 'speak' ? { sent: null } : {}),
   });
+  if (usesReviewAudioAutoAdvance(ctx.submission.mode)) {
+    seedReviewResultAudio(ctx.queryClient, ctx.submission.cardId, ctx.result.audio);
+  }
   if (ctx.submission.mode === 'speak') {
     suspendSpeakMicrophoneForPlayback();
   }
@@ -258,7 +296,7 @@ function startSubmit(mode: ReviewableMode, submission: SentSubmission) {
   pauseAllAudio();
   const autoAdvanceEpoch = reserveReviewAutoAdvance();
   if (usesReviewAudioAutoAdvance(submission.mode)) {
-    unlockSpeechAudio();
+    unlockDualSpeechAudio();
   }
   session.setState({
     sending: true,

@@ -5,10 +5,11 @@ import { act, fireEvent, screen } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
 import type { MockInstance } from 'vitest';
 import { useReviewCounts } from '../../../lib/ui/review-counts.ts';
-import type { SpeechElement } from '../../../lib/ui/speech-audio.ts';
+import { setSpeechElementFactory, type SpeechElement } from '../../../lib/ui/speech-audio.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
 import type {
   Question,
+  ReviewAudio,
   SpeakQuestion,
   SpellQuestion,
   SubmitResult,
@@ -222,14 +223,27 @@ export async function leaveAndSettle(
 
 /** Deterministic stand-in for HTMLAudioElement used by review speech tests. */
 export class FakeSpeech extends EventTarget implements SpeechElement {
-  src = '';
+  private _src = '';
+  srcAssignments: string[] = [];
+  preload = '';
+  loadCount = 0;
+  removedAttributes: string[] = [];
   playCalls: string[] = [];
   pauseCount = 0;
   nextPlayError: Error | null = null;
 
+  get src(): string {
+    return this._src;
+  }
+
+  set src(value: string) {
+    this._src = value;
+    this.srcAssignments.push(value);
+  }
+
   play(): Promise<void> {
-    this.playCalls.push(this.src);
-    if (this.src !== '' && this.nextPlayError) {
+    this.playCalls.push(this._src);
+    if (this._src !== '' && this.nextPlayError) {
       const error = this.nextPlayError;
       this.nextPlayError = null;
       return Promise.reject(error);
@@ -240,6 +254,59 @@ export class FakeSpeech extends EventTarget implements SpeechElement {
   pause(): void {
     this.pauseCount += 1;
   }
+
+  load(): void {
+    this.loadCount += 1;
+  }
+
+  removeAttribute(name: string): void {
+    this.removedAttributes.push(name);
+    if (name === 'src') {
+      this._src = '';
+    }
+  }
+}
+
+/** Installs a dual-slot speech factory returning two distinct FakeSpeech instances. */
+export function installDualSpeechSlots(): [FakeSpeech, FakeSpeech] {
+  const pair: [FakeSpeech, FakeSpeech] = [new FakeSpeech(), new FakeSpeech()];
+  let created = 0;
+  setSpeechElementFactory(() => {
+    const next = pair[created] ?? new FakeSpeech();
+    created += 1;
+    return next;
+  });
+  return pair;
+}
+
+/** Builds a server-shaped `audio` payload for Speak/Spell verdict responses in tests. */
+export function readyCardAudio(
+  cardId = 'card-1',
+  options: { word?: boolean; exampleIds?: readonly string[]; expiresAt?: string } = {},
+): ReviewAudio {
+  const expiresAt = options.expiresAt ?? futureExpiry();
+  const audio: ReviewAudio = {};
+  if (options.word !== false) {
+    audio.word = {
+      url: `https://audio.test/word-${cardId}.mp3`,
+      expiresAt,
+      durationMs: 750,
+    };
+  }
+  const exampleIds = options.exampleIds ?? ['example-1', 'example-2'];
+  if (exampleIds.length > 0) {
+    audio.examples = Object.fromEntries(
+      exampleIds.map((exampleId) => [
+        exampleId,
+        {
+          url: `https://audio.test/ex-${cardId}-${exampleId}.mp3`,
+          expiresAt,
+          durationMs: 1850,
+        },
+      ]),
+    );
+  }
+  return audio;
 }
 
 export function futureExpiry(): string {
