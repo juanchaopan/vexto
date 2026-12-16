@@ -5,17 +5,29 @@
 // devices answering the same question at once; a question that is not open; a card deleted or
 // replaced meanwhile; and archiving once all three modes complete.
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { signInAsMember } from '../../../features/account/testing.ts';
+import {
+  AUDIO_CONTENT_TYPE,
+  audioAssets,
+  normalizeSpeechText,
+  speechCacheKey,
+} from '../../../features/audio/index.ts';
 import { openAiDouble, stubOpenAiEnv } from '../../../features/lookup/testing.ts';
+import { speakAnswerResult, submitAnswerResult } from '../../../features/review/index.ts';
 import { insertReviewCard, minutesFromNow, uniqueWord } from '../../../features/review/testing.ts';
 import { usageRecords } from '../../../features/usage/index.ts';
-import { translationSets } from '../../../features/vocabulary/index.ts';
+import { translationSets, vocabularyCards } from '../../../features/vocabulary/index.ts';
 import { cardRows, setProgress } from '../../../features/vocabulary/testing.ts';
 import { expectApiError, readSuccess } from '../../../lib/api/testing.ts';
+import { speechConfig, speechVersionOf } from '../../../lib/config/speech-config.ts';
 import { closeDatabase, getDatabase } from '../../../lib/db/client.ts';
 import { operationReceipts } from '../../../lib/db/schema.ts';
+import {
+  IMMUTABLE_AUDIO_CACHE_CONTROL,
+  objectStorageFromEnv,
+} from '../../../lib/storage/object-storage.ts';
 import { GET as listCards } from '../vocabulary/route.ts';
 import {
   choice,
@@ -1325,5 +1337,319 @@ describe('archiving', () => {
     await readSubmit(choice(card.id, card.correctOptionId));
 
     expect(await stateOf(card.id, lemma)).toEqual(['ongoing']);
+  });
+});
+
+async function seedSpeechAudio(
+  text: string,
+  options: {
+    state?: 'ready' | 'pending' | 'retiring';
+    durationMs?: number;
+    bytes?: Uint8Array;
+  } = {},
+) {
+  const db = getDatabase();
+  const version = speechVersionOf(speechConfig);
+  const state = options.state ?? 'ready';
+  const id = randomUUID();
+  const objectKey = `speech/${id}.mp3`;
+  const bytes = options.bytes ?? new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00]);
+  if (state === 'ready') {
+    await objectStorageFromEnv().putObject(objectKey, bytes, AUDIO_CONTENT_TYPE, {
+      cacheControl: IMMUTABLE_AUDIO_CACHE_CONTROL,
+    });
+  }
+  const cacheKey = speechCacheKey(normalizeSpeechText(text), version);
+  await db.insert(audioAssets).values({
+    id,
+    cacheKey,
+    objectKey,
+    state,
+    byteSize: state === 'pending' ? null : bytes.byteLength,
+    durationMs: state === 'pending' ? null : (options.durationMs ?? 1230),
+    voice: version.voice,
+    modelRevision: version.modelRevision,
+    encoding: version.encoding,
+  });
+  return { id, cacheKey, objectKey, bytes };
+}
+
+describe('post-verdict ready review audio', () => {
+  it('attaches freshly presigned ready word and example audio to Spell verdicts without storing it in operation_receipts', async () => {
+    const member = await signInAsMember();
+    const lemma = uniqueWord();
+    const readyExample = `The ${lemma} bridge held firm during the storm.`;
+    const pendingExample = `Engineers praised the ${lemma} design yesterday.`;
+    const retiringExample = `A ${lemma} frame resists coastal winds.`;
+    const card = await insertReviewCard(member.id, {
+      lemma,
+      acceptedForms: [lemma],
+      examples: [readyExample, pendingExample, retiringExample],
+      progress: { spell: { round: 1, dueAt: minutesFromNow(-5) } },
+    });
+
+    const wordAudio = await seedSpeechAudio(lemma, { durationMs: 680 });
+    const ex0Audio = await seedSpeechAudio(readyExample, { durationMs: 2140 });
+    await seedSpeechAudio(pendingExample, { state: 'pending' });
+    await seedSpeechAudio(retiringExample, { state: 'retiring', durationMs: 1500 });
+
+    const operationId = randomUUID();
+    const verdict = await readSubmit(spelling(card.id, lemma, operationId));
+
+    expect(verdict).toMatchObject({
+      result: 'correct',
+      answer: lemma,
+      round: 2,
+    });
+    expect(verdict.audio?.word).toMatchObject({
+      durationMs: 680,
+      expiresAt: expect.any(String),
+      url: expect.stringContaining(wordAudio.objectKey),
+    });
+    expect(Object.keys(verdict.audio?.examples ?? {})).toEqual([card.examples[0].id]);
+    expect(verdict.audio?.examples?.[card.examples[0].id]).toMatchObject({
+      durationMs: 2140,
+      expiresAt: expect.any(String),
+      url: expect.stringContaining(ex0Audio.objectKey),
+    });
+    expect(offFrom(verdict.audio?.word?.expiresAt ?? null, 10 * 60_000)).toBeLessThan(15_000);
+
+    // The presigned URLs work directly against S3Mock.
+    const wordDownload = await fetch(verdict.audio!.word!.url);
+    expect(wordDownload.status).toBe(200);
+    expect(new Uint8Array(await wordDownload.arrayBuffer())).toEqual(wordAudio.bytes);
+
+    // No pending rows or audio usage records were created for unready examples.
+    const db = getDatabase();
+    const cardCacheKeys = [
+      speechCacheKey(lemma, speechVersionOf(speechConfig)),
+      ...card.examples.map((example) =>
+        speechCacheKey(example.text, speechVersionOf(speechConfig)),
+      ),
+    ];
+    const rows = await db
+      .select({ id: audioAssets.id, state: audioAssets.state })
+      .from(audioAssets)
+      .where(inArray(audioAssets.cacheKey, cardCacheKeys));
+    expect(rows).toHaveLength(4);
+    const audioUsage = await db
+      .select({ id: usageRecords.id })
+      .from(usageRecords)
+      .where(eq(usageRecords.ownerId, member.id));
+    expect(audioUsage).toHaveLength(0);
+
+    // operation_receipts never persists presigned audio URLs.
+    const [receipt] = await db
+      .select({ responseBody: operationReceipts.responseBody })
+      .from(operationReceipts)
+      .where(eq(operationReceipts.operationId, operationId));
+    expect(receipt.responseBody).toEqual({
+      data: {
+        result: 'correct',
+        answer: lemma,
+        round: 2,
+        dueAt: verdict.dueAt,
+      },
+    });
+    expect(JSON.stringify(receipt.responseBody)).not.toContain('audio');
+    expect(JSON.stringify(receipt.responseBody)).not.toContain('X-Amz-Signature');
+
+    // Replaying the operationId re-queries live ready audio and omits audio that was retired.
+    await db.update(audioAssets).set({ state: 'retiring' }).where(eq(audioAssets.id, wordAudio.id));
+    const replayed = await readSubmit(spelling(card.id, lemma, operationId));
+    expect(replayed.result).toBe('correct');
+    expect(replayed.audio?.word).toBeUndefined();
+    expect(Object.keys(replayed.audio?.examples ?? {})).toEqual([card.examples[0].id]);
+
+    // Deleting the card before replay cleanly omits audio while still returning the receipt verdict.
+    await db.delete(vocabularyCards).where(eq(vocabularyCards.id, card.id));
+    const replayedAfterDelete = await readSubmit(spelling(card.id, lemma, operationId));
+    expect(replayedAfterDelete).toEqual({
+      result: 'correct',
+      answer: lemma,
+      round: 2,
+      dueAt: verdict.dueAt,
+    });
+    expect(replayedAfterDelete).not.toHaveProperty('audio');
+  });
+
+  it('attaches ready audio to Speak verdicts (recorded and empty), omits it for invalid Speak and Translate, and never leaks it in GET /api/review/next', async () => {
+    const member = await signInAsMember();
+    const lemma = uniqueWord();
+    const exampleText = `Her ${lemma} voice carried across the hall.`;
+    const card = await insertReviewCard(member.id, {
+      lemma,
+      acceptedForms: [lemma],
+      examples: [exampleText],
+      progress: {
+        speak: { round: 2, dueAt: minutesFromNow(-5) },
+        translate: { round: 1, dueAt: minutesFromNow(-5) },
+      },
+    });
+    const wordAudio = await seedSpeechAudio(lemma, { durationMs: 540 });
+    const exAudio = await seedSpeechAudio(exampleText, { durationMs: 1890 });
+
+    // GET /api/review/next never includes audio.
+    const nextSpeak = await readNext('speak');
+    expect(JSON.stringify(nextSpeak)).not.toContain('X-Amz-Signature');
+    expect(nextSpeak.question).not.toHaveProperty('audio');
+
+    // Speak invalid omits audio.
+    openai.answerNextTranscription({ text: '', languages: [], seconds: 0.4 });
+    const invalidVerdict = await readSpeak(speakMultipart(card.id));
+    expect(invalidVerdict).toEqual({ result: 'invalid' });
+    expect(invalidVerdict).not.toHaveProperty('audio');
+
+    // Recorded Speak correct attaches audio and keeps receipts clean.
+    const speakOpId = randomUUID();
+    const audioBytes = new Uint8Array([9, 8, 7, 6]);
+    openai.answerNextTranscription({ text: lemma, languages: ['en'], seconds: 1.0 });
+    const speakVerdict = await readSpeak(
+      speakMultipart(card.id, { operationId: speakOpId, bytes: audioBytes }),
+    );
+    expect(speakVerdict).toMatchObject({
+      result: 'correct',
+      answer: lemma,
+      round: 3,
+      audio: {
+        word: {
+          url: expect.stringContaining(wordAudio.objectKey),
+          expiresAt: expect.any(String),
+          durationMs: 540,
+        },
+        examples: {
+          [card.examples[0].id]: {
+            url: expect.stringContaining(exAudio.objectKey),
+            expiresAt: expect.any(String),
+            durationMs: 1890,
+          },
+        },
+      },
+    });
+
+    const db = getDatabase();
+    const [speakReceipt] = await db
+      .select({ responseBody: operationReceipts.responseBody })
+      .from(operationReceipts)
+      .where(eq(operationReceipts.operationId, speakOpId));
+    expect(JSON.stringify(speakReceipt.responseBody)).not.toContain('audio');
+
+    // Replaying recorded Speak re-attaches fresh audio without re-calling OpenAI.
+    const transcriptionCount = openai.transcriptionRequests.length;
+    const replayedSpeak = await readSpeak(
+      speakMultipart(card.id, { operationId: speakOpId, bytes: audioBytes }),
+    );
+    expect(openai.transcriptionRequests).toHaveLength(transcriptionCount);
+    expect(replayedSpeak).toMatchObject({
+      result: 'correct',
+      audio: { word: { durationMs: 540 } },
+    });
+
+    // Empty Speak submission also attaches ready audio on incorrect verdict.
+    const emptyCard = await insertReviewCard(member.id, {
+      lemma,
+      acceptedForms: [lemma],
+      examples: [exampleText],
+      progress: { speak: { round: 2, dueAt: minutesFromNow(-5) } },
+    });
+    const emptyVerdict = await readSpeak(speakMultipart(emptyCard.id, { omitAudio: true }));
+    expect(emptyVerdict).toMatchObject({
+      result: 'incorrect',
+      answer: lemma,
+      round: 1,
+      audio: {
+        word: { durationMs: 540 },
+        examples: { [emptyCard.examples[0].id]: { durationMs: 1890 } },
+      },
+    });
+
+    // Translate submit NEVER attaches audio even when ready rows exist.
+    const translateVerdict = await readSubmit(choice(card.id, card.correctOptionId));
+    expect(translateVerdict).toMatchObject({ result: 'correct', round: 2 });
+    expect(translateVerdict).not.toHaveProperty('audio');
+  });
+
+  it('omits audio and logs a sanitized warning without card text when audio lookup fails', async () => {
+    const member = await signInAsMember();
+    const secretLemma = `secretlemma${randomUUID().slice(0, 8)}`;
+    const secretExample = `This contains ${secretLemma} and secretphrase.`;
+    const card = await insertReviewCard(member.id, {
+      lemma: secretLemma,
+      acceptedForms: [secretLemma],
+      examples: [secretExample],
+      progress: {
+        spell: { round: 1, dueAt: minutesFromNow(-5) },
+        speak: { round: 1, dueAt: minutesFromNow(-5) },
+      },
+    });
+
+    const loggedLines: string[] = [];
+    const writeSpy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      loggedLines.push(String(chunk));
+      return true;
+    });
+
+    try {
+      const failingLookup = async () => {
+        throw new Error(`Signing failed for ${secretLemma} / ${secretExample}`);
+      };
+
+      const spellResult = await submitAnswerResult(
+        { ownerId: member.id, requestId: randomUUID() },
+        {
+          operationId: randomUUID(),
+          cardId: card.id,
+          mode: 'spell',
+          answer: { text: secretLemma },
+        },
+        { readyCardAudio: failingLookup },
+      );
+      expect(spellResult.status).toBe(200);
+      expect((spellResult.body as { data: Record<string, unknown> }).data).toMatchObject({
+        result: 'correct',
+        answer: secretLemma,
+        round: 2,
+      });
+      expect((spellResult.body as { data: Record<string, unknown> }).data).not.toHaveProperty(
+        'audio',
+      );
+
+      const speakResult = await speakAnswerResult(
+        { ownerId: member.id, requestId: randomUUID() },
+        {
+          operationId: randomUUID(),
+          cardId: card.id,
+          audio: null,
+          mimeType: null,
+        },
+        { readyCardAudio: failingLookup },
+      );
+      expect(speakResult.status).toBe(200);
+      expect((speakResult.body as { data: Record<string, unknown> }).data).toMatchObject({
+        result: 'incorrect',
+        answer: secretLemma,
+        round: 0,
+      });
+      expect((speakResult.body as { data: Record<string, unknown> }).data).not.toHaveProperty(
+        'audio',
+      );
+
+      const warnings = loggedLines
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .filter((entry) => entry.severity === 'WARNING');
+      expect(warnings).toHaveLength(2);
+      for (const warning of warnings) {
+        expect(warning).toMatchObject({
+          severity: 'WARNING',
+          message: 'Attaching ready review audio failed.',
+          cardId: card.id,
+          error: { name: 'Error' },
+        });
+      }
+      expect(loggedLines.join('')).not.toContain(secretLemma);
+      expect(loggedLines.join('')).not.toContain('secretphrase');
+    } finally {
+      writeSpy.mockImplementation(() => true);
+    }
   });
 });

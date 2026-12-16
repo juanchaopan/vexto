@@ -1,7 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type postgres from 'postgres';
+import {
+  AUDIO_CONTENT_TYPE,
+  speechCacheKey,
+  speechObjectKey,
+} from '../../src/features/audio/index.ts';
 import { findTargetRanges } from '../../src/features/lookup/domain/explanation.ts';
 import { lemmaKey } from '../../src/features/lookup/domain/lookup-entry.ts';
+import { fakeMp3, TEST_SAMPLE_RATE } from '../../src/features/speech/testing.ts';
+import { speechConfig, speechVersionOf } from '../../src/lib/config/speech-config.ts';
+import {
+  IMMUTABLE_AUDIO_CACHE_CONTROL,
+  objectStorageFromEnv,
+} from '../../src/lib/storage/object-storage.ts';
 import demo from './demo-vocabulary.json' with { type: 'json' };
 import { withDatabase } from './members.ts';
 
@@ -59,6 +70,7 @@ export const DEMO_WORDS: readonly ReviewCardSeed[] = demo.words;
 export const MORE_DEMO_WORDS: readonly ReviewCardSeed[] = demo.moreWords;
 
 const MODES = ['speak', 'spell', 'translate'] as const;
+const storage = objectStorageFromEnv();
 
 async function insertCard(sql: postgres.Sql, email: string, seed: ReviewCardSeed, from: Date) {
   const forms = seed.acceptedForms ?? [seed.lemma];
@@ -126,5 +138,76 @@ export function seedVocabulary(
       await insertCard(sql, email, { savedMinutesAgo: seeds.length - index, ...seed }, from);
     }
     return from;
+  });
+}
+
+export type SeededSpeechAudio = {
+  id: string;
+  objectKey: string;
+};
+
+/**
+ * Seeds a site-wide speech audio row in `audio_assets` for `text` using the active speech version
+ * (`config/speech.json` and `config/speech-model.json`). When `state` is `'ready'` (the default),
+ * a valid silent MP3 is uploaded to object storage with immutable Cache-Control metadata before
+ * inserting the row. Idempotent across concurrent test workers sharing the database and bucket.
+ */
+export async function seedSpeechAudio(
+  text: string,
+  options: { state?: 'ready' | 'pending'; durationMs?: number } = {},
+): Promise<SeededSpeechAudio> {
+  const state = options.state ?? 'ready';
+  const durationMs = options.durationMs ?? 300;
+  const version = speechVersionOf(speechConfig);
+  const cacheKey = speechCacheKey(text, version);
+
+  return withDatabase(async (sql) => {
+    const [existing] = await sql<{ id: string; object_key: string; state: string }[]>`
+      SELECT id, object_key, state FROM audio_assets
+      WHERE cache_key = ${cacheKey} AND state <> 'retiring'`;
+    if (existing) {
+      if (existing.state !== state) {
+        throw new Error(
+          `Speech audio for "${text}" already exists with state "${existing.state}" (wanted "${state}").`,
+        );
+      }
+      return { id: existing.id, objectKey: existing.object_key };
+    }
+
+    const id = randomUUID();
+    const objectKey = speechObjectKey(id);
+    let byteSize: number | null = null;
+    let duration: number | null = null;
+    if (state === 'ready') {
+      const body = fakeMp3(
+        Math.ceil((durationMs / 1000) * TEST_SAMPLE_RATE),
+        'AI-generated voice (test)',
+      );
+      await storage.putObject(objectKey, body, AUDIO_CONTENT_TYPE, {
+        cacheControl: IMMUTABLE_AUDIO_CACHE_CONTROL,
+      });
+      byteSize = body.byteLength;
+      duration = durationMs;
+    }
+
+    const [inserted] = await sql<{ id: string; object_key: string }[]>`
+      INSERT INTO audio_assets
+        (id, cache_key, object_key, state, byte_size, duration_ms, voice, model_revision, encoding)
+      VALUES
+        (${id}, ${cacheKey}, ${objectKey}, ${state}, ${byteSize}, ${duration},
+         ${version.voice}, ${version.modelRevision}, ${version.encoding})
+      ON CONFLICT (cache_key) WHERE state <> 'retiring' DO NOTHING
+      RETURNING id, object_key`;
+    if (inserted) {
+      return { id: inserted.id, objectKey: inserted.object_key };
+    }
+
+    const [winner] = await sql<{ id: string; object_key: string }[]>`
+      SELECT id, object_key FROM audio_assets
+      WHERE cache_key = ${cacheKey} AND state <> 'retiring'`;
+    if (!winner) {
+      throw new Error(`Failed to seed speech audio row for "${text}".`);
+    }
+    return { id: winner.id, objectKey: winner.object_key };
   });
 }

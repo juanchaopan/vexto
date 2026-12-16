@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { speechConfig } from '../../../lib/config/speech-config.ts';
 import {
   createObjectStorage,
+  IMMUTABLE_AUDIO_CACHE_CONTROL,
   storageSettingsFromEnv,
 } from '../../../lib/storage/object-storage.ts';
 import { failingStorage, testBucket } from '../../../lib/storage/testing.ts';
@@ -62,9 +63,12 @@ describe('the speech article synthesizer', () => {
       { startMs: ms(18) + gap, endMs: ms(18) + gap + ms(10) },
     ]);
     expect(result.durationMs).toBe(ms(18) + gap + ms(10));
-    const stored = await testBucket().read(asked.objectKey);
+    const bucket = testBucket();
+    const stored = await bucket.read(asked.objectKey);
+    const meta = await bucket.head(asked.objectKey);
     expect(result.byteSize).toBe(stored.bytes.byteLength);
     expect(stored.contentType).toBe('audio/mpeg');
+    expect(meta.cacheControl).toBe(IMMUTABLE_AUDIO_CACHE_CONTROL);
     expect(readMp3(stored.bytes).comment).toBe(speechConfig.encoding.comment);
   });
 

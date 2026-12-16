@@ -11,7 +11,7 @@
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
-import { takeAudioFocus } from '../../../lib/ui/audio-focus.ts';
+import { pauseAllAudio, takeAudioFocus } from '../../../lib/ui/audio-focus.ts';
 import { runSignOutCleanups } from '../../../lib/ui/sign-out-cleanup.ts';
 import {
   setSpeechElementFactory,
@@ -51,6 +51,7 @@ import {
   deferredResponse,
   FakeSpeech,
   futureExpiry,
+  installDualSpeechSlots,
   lastPlaybackSignal as lastPlaybackSignalFrom,
   leaveableReviewPage,
   leaveAndSettle,
@@ -61,6 +62,7 @@ import {
   noResponse,
   playbackRequests,
   questionAnswer,
+  readyCardAudio,
   resultAnswer,
   reviewPage,
   speakInvalidAnswer,
@@ -2426,12 +2428,19 @@ describe('the Speak review', () => {
     expect(speakSubmits(sent)).toHaveLength(2);
   });
 
-  it('synchronously unlocks speech audio and sets playback audioSession on pointer/keyboard release, empty Submit, Enter, offline Retry, and 503 Retry (and not for Translate)', async () => {
+  it('synchronously unlocks both speech audio slots and sets playback audioSession on pointer/keyboard release, empty Submit, Enter, offline Retry, and 503 Retry (and not for Translate)', async () => {
     const fakeSession = installFakeAudioSession('auto');
     try {
-      // 1. Pointer release unlocks synchronously inside pointerup even before active.stop() settles.
-      let speech = new FakeSpeech();
-      setSpeechElementFactory(() => speech);
+      const expectBothUnlocked = (slot0: FakeSpeech, slot1: FakeSpeech) => {
+        expect(slot0.playCalls).toEqual(['']);
+        expect(slot0.pauseCount).toBe(1);
+        expect(slot1.playCalls).toEqual(['']);
+        expect(slot1.pauseCount).toBe(1);
+        expect(fakeSession.session.type).toBe('playback');
+      };
+
+      // 1. Pointer release unlocks both slots synchronously inside pointerup even before active.stop() settles.
+      let [slot0, slot1] = installDualSpeechSlots();
       const pendingStop = createDeferred<RecordingOutcome>();
       const releaseSubmit = deferredResponse();
       recorderGlobal.__vextoSpeakRecorder = {
@@ -2447,9 +2456,7 @@ describe('the Speak review', () => {
       fakeSession.session.type = 'auto';
 
       fireEvent.pointerUp(btn1, { button: 0, pointerId: 1 });
-      expect(speech.playCalls).toEqual(['']);
-      expect(speech.pauseCount).toBe(1);
-      expect(fakeSession.session.type).toBe('playback');
+      expectBothUnlocked(slot0, slot1);
 
       await act(async () => {
         pendingStop.resolve(clipOutcome(1.6));
@@ -2457,12 +2464,11 @@ describe('the Speak review', () => {
         releaseSubmit.resolve(resultAnswer({ round: 3 }));
         await Promise.resolve();
       });
-      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+      await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-1.mp3'));
       cleanup();
 
-      // 2. Keyboard Space release unlocks synchronously inside keyup before active.stop() settles.
-      speech = new FakeSpeech();
-      setSpeechElementFactory(() => speech);
+      // 2. Keyboard Space release unlocks both slots synchronously inside keyup before active.stop() settles.
+      [slot0, slot1] = installDualSpeechSlots();
       const pendingKeyStop = createDeferred<RecordingOutcome>();
       const keyReleaseSubmit = deferredResponse();
       recorderGlobal.__vextoSpeakRecorder = {
@@ -2478,9 +2484,7 @@ describe('the Speak review', () => {
       fakeSession.session.type = 'auto';
 
       fireEvent.keyUp(document.body, { key: ' ' });
-      expect(speech.playCalls).toEqual(['']);
-      expect(speech.pauseCount).toBe(1);
-      expect(fakeSession.session.type).toBe('playback');
+      expectBothUnlocked(slot0, slot1);
 
       await act(async () => {
         pendingKeyStop.resolve(clipOutcome(1.6));
@@ -2488,13 +2492,12 @@ describe('the Speak review', () => {
         keyReleaseSubmit.resolve(resultAnswer({ round: 3 }));
         await Promise.resolve();
       });
-      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+      await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-1.mp3'));
       cleanup();
 
-      // 3. Clicking Submit on an unrecorded card unlocks synchronously before POST resolves.
+      // 3. Clicking Submit on an unrecorded card unlocks both slots synchronously before POST resolves.
       installRecorder(() => clipOutcome(1.6));
-      speech = new FakeSpeech();
-      setSpeechElementFactory(() => speech);
+      [slot0, slot1] = installDualSpeechSlots();
       const emptySubmit = deferredResponse();
       await openQuestion(
         speakSubmitRoute(() => emptySubmit.promise),
@@ -2503,20 +2506,17 @@ describe('the Speak review', () => {
       fakeSession.session.type = 'auto';
 
       fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
-      expect(speech.playCalls).toEqual(['']);
-      expect(speech.pauseCount).toBe(1);
-      expect(fakeSession.session.type).toBe('playback');
+      expectBothUnlocked(slot0, slot1);
 
       await act(async () => {
         emptySubmit.resolve(resultAnswer({ result: 'incorrect', answer: 'resilient', round: 1 }));
         await Promise.resolve();
       });
-      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+      await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-1.mp3'));
       cleanup();
 
-      // 4. Pressing Enter to submit empty answer unlocks synchronously before POST resolves.
-      speech = new FakeSpeech();
-      setSpeechElementFactory(() => speech);
+      // 4. Pressing Enter to submit empty answer unlocks both slots synchronously before POST resolves.
+      [slot0, slot1] = installDualSpeechSlots();
       const enterSubmit = deferredResponse();
       await openQuestion(
         speakSubmitRoute(() => enterSubmit.promise),
@@ -2526,18 +2526,16 @@ describe('the Speak review', () => {
       (document.activeElement as HTMLElement | null)?.blur();
 
       fireEvent.keyDown(document.body, { key: 'Enter' });
-      expect(speech.playCalls).toEqual(['']);
-      expect(speech.pauseCount).toBe(1);
-      expect(fakeSession.session.type).toBe('playback');
+      expectBothUnlocked(slot0, slot1);
 
       await act(async () => {
         enterSubmit.resolve(resultAnswer({ result: 'incorrect', answer: 'resilient', round: 1 }));
         await Promise.resolve();
       });
-      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+      await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-1.mp3'));
       cleanup();
 
-      // 5. Offline Retry button and Enter both unlock synchronously before the retried request resolves.
+      // 5. Offline Retry button and Enter both unlock both slots synchronously before the retried request resolves.
       const offlineRetryBtn = deferredResponse();
       let offlineCall = 0;
       await openQuestion(
@@ -2550,18 +2548,15 @@ describe('the Speak review', () => {
       await holdAndRelease();
       expect(await screen.findByText('Not saved. Reconnect to check the result.')).toBeVisible();
 
-      speech = new FakeSpeech();
-      setSpeechElementFactory(() => speech);
+      [slot0, slot1] = installDualSpeechSlots();
       fakeSession.session.type = 'auto';
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-      expect(speech.playCalls).toEqual(['']);
-      expect(speech.pauseCount).toBe(1);
-      expect(fakeSession.session.type).toBe('playback');
+      expectBothUnlocked(slot0, slot1);
       await act(async () => {
         offlineRetryBtn.resolve(resultAnswer({ round: 3 }));
         await Promise.resolve();
       });
-      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+      await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-1.mp3'));
       cleanup();
 
       const offlineRetryEnter = deferredResponse();
@@ -2576,22 +2571,19 @@ describe('the Speak review', () => {
       await holdAndRelease();
       expect(await screen.findByText('Not saved. Reconnect to check the result.')).toBeVisible();
 
-      speech = new FakeSpeech();
-      setSpeechElementFactory(() => speech);
+      [slot0, slot1] = installDualSpeechSlots();
       fakeSession.session.type = 'auto';
       (document.activeElement as HTMLElement | null)?.blur();
       fireEvent.keyDown(document.body, { key: 'Enter' });
-      expect(speech.playCalls).toEqual(['']);
-      expect(speech.pauseCount).toBe(1);
-      expect(fakeSession.session.type).toBe('playback');
+      expectBothUnlocked(slot0, slot1);
       await act(async () => {
         offlineRetryEnter.resolve(resultAnswer({ round: 3 }));
         await Promise.resolve();
       });
-      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+      await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-1.mp3'));
       cleanup();
 
-      // 6. 503 toast Retry unlocks synchronously before the retried request resolves.
+      // 6. 503 toast Retry unlocks both slots synchronously before the retried request resolves.
       const toastRetry = deferredResponse();
       let toastCall = 0;
       await openQuestion(
@@ -2604,23 +2596,19 @@ describe('the Speak review', () => {
       await holdAndRelease();
       expect(await screen.findByText("Couldn't save your answer.")).toBeVisible();
 
-      speech = new FakeSpeech();
-      setSpeechElementFactory(() => speech);
+      [slot0, slot1] = installDualSpeechSlots();
       fakeSession.session.type = 'auto';
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-      expect(speech.playCalls).toEqual(['']);
-      expect(speech.pauseCount).toBe(1);
-      expect(fakeSession.session.type).toBe('playback');
+      expectBothUnlocked(slot0, slot1);
       await act(async () => {
         toastRetry.resolve(resultAnswer({ round: 3 }));
         await Promise.resolve();
       });
-      await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+      await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-1.mp3'));
       cleanup();
 
-      // 7. Translate submits do not unlock speech audio or request card-word playback.
-      speech = new FakeSpeech();
-      setSpeechElementFactory(() => speech);
+      // 7. Translate submits do not unlock either speech slot or request card-word playback.
+      [slot0, slot1] = installDualSpeechSlots();
       fakeSession.session.type = 'auto';
       const translateSent = standIn(
         fetchMock,
@@ -2632,7 +2620,8 @@ describe('the Speak review', () => {
       await screen.findByRole('group', { name: 'Options' });
       await userEvent.click(screen.getByRole('button', { name: new RegExp(MEANING) }));
       expect(await screen.findByText('Correct · Next review in 4 days')).toBeVisible();
-      expect(speech.playCalls).toEqual([]);
+      expect(slot0.playCalls).toEqual([]);
+      expect(slot1.playCalls).toEqual([]);
       expect(fakeSession.session.type).toBe('auto');
       expect(playbackRequests(translateSent)).toHaveLength(0);
     } finally {
@@ -3813,5 +3802,343 @@ describe('the Speak review', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
     expect(sessionOf('speak').getState().sent).toBeNull();
+  });
+
+  it('seeds verdict audio with zero playback requests, concurrently preloads the selected example on slot 2, and hands off without reassigning src', async () => {
+    const [slot0, slot1] = installDualSpeechSlots();
+    installRecorder(() => clipOutcome(1.6));
+    let verdictIdx = 0;
+    const verdicts = [
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-1') }),
+      () =>
+        resultAnswer({
+          result: 'incorrect',
+          answer: 'resilient',
+          round: 1,
+          audio: readyCardAudio('card-2'),
+        }),
+    ];
+    const sent = await openSpeak(
+      nextRoute(
+        () => questionAnswer(speakQuestion({ cardId: 'card-1', meaningZh: '预签名录音题' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-2', meaningZh: '预签名例句二空提交' })),
+        () => noQuestionAnswer(null),
+      ),
+      speakSubmitRoute(() => verdicts[verdictIdx++]()),
+      cardWordUrlRoute(),
+    );
+
+    // 1. Recorded submit: card-word plays on slot 0 while example-1 preloads on slot 1 with 0 fetches.
+    await screen.findByText('预签名录音题');
+    await holdAndRelease();
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-1.mp3'));
+    expect(slot1.preload).toBe('auto');
+    expect(slot1.src).toBe('https://audio.test/ex-card-1-example-1.mp3');
+    expect(slot1.loadCount).toBe(1);
+    expect(slot1.playCalls).toEqual(['']);
+    expect(playbackRequests(sent)).toHaveLength(0);
+
+    const ex1Assignments = slot1.srcAssignments.length;
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    await waitFor(
+      () => expect(slot1.playCalls).toContain('https://audio.test/ex-card-1-example-1.mp3'),
+      {
+        timeout: 1500,
+      },
+    );
+    expect(slot1.srcAssignments).toHaveLength(ex1Assignments);
+    expect(playbackRequests(sent)).toHaveLength(0);
+
+    act(() => slot1.dispatchEvent(new Event('ended')));
+    await screen.findByText('预签名例句二空提交', {}, { timeout: 1500 });
+
+    // 2. Empty submit after switching to example 2 preloads example-2 on slot 1 with 0 fetches.
+    await userEvent.click(screen.getByRole('button', { name: 'Next example' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-2.mp3'));
+    expect(slot1.preload).toBe('auto');
+    expect(slot1.src).toBe('https://audio.test/ex-card-2-example-2.mp3');
+    expect(playbackRequests(sent)).toHaveLength(0);
+
+    const ex2Assignments = slot1.srcAssignments.length;
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    await waitFor(
+      () => expect(slot1.playCalls).toContain('https://audio.test/ex-card-2-example-2.mp3'),
+      {
+        timeout: 1500,
+      },
+    );
+    expect(slot1.srcAssignments).toHaveLength(ex2Assignments);
+    expect(playbackRequests(sent)).toHaveLength(0);
+
+    act(() => slot1.dispatchEvent(new Event('ended')));
+    expect(await screen.findByText('No reviews due.', {}, { timeout: 1500 })).toBeVisible();
+    expect(playbackRequests(sent)).toHaveLength(0);
+  });
+
+  it('falls back cleanly on partial/omitted audio, word failure with preloaded slot, and silent preload error', async () => {
+    const [slot0, slot1] = installDualSpeechSlots();
+    installRecorder(() => clipOutcome(1.6));
+    let verdictIdx = 0;
+    const verdicts = [
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-word-only', { exampleIds: [] }) }),
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-ex-only', { word: false }) }),
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-word-err') }),
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-preload-err') }),
+    ];
+    const sent = await openSpeak(
+      nextRoute(
+        () => questionAnswer(speakQuestion({ cardId: 'card-word-only', meaningZh: '仅词就绪' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-ex-only', meaningZh: '仅例句就绪' })),
+        () => questionAnswer(speakQuestion({ cardId: 'card-word-err', meaningZh: '词播错走预载' })),
+        () =>
+          questionAnswer(
+            speakQuestion({ cardId: 'card-preload-err', meaningZh: '预载错静默兜底' }),
+          ),
+        () => noQuestionAnswer(null),
+      ),
+      speakSubmitRoute(() => verdicts[verdictIdx++]()),
+      cardWordUrlRoute(),
+    );
+
+    // 1. Only audio.word ready: 0 fetches during word playback; falls back to /api/media/playback for example after 300 ms.
+    await screen.findByText('仅词就绪');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-word-only.mp3'));
+    expect(slot1.src).toBe('');
+    expect(playbackRequests(sent)).toHaveLength(0);
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    await waitFor(
+      () => expect(slot0.src).toBe('https://audio.test/ex-card-word-only-example-1.mp3'),
+      {
+        timeout: 1500,
+      },
+    );
+    expect(playbackRequests(sent).map((r) => r.body)).toEqual([
+      { kind: 'card-example', cardId: 'card-word-only', exampleId: 'example-1' },
+    ]);
+    act(() => slot0.dispatchEvent(new Event('ended')));
+
+    // 2. Only audio.examples ready: fetches word, then preloads example on slot 1 with 0 example fetches.
+    await screen.findByText('仅例句就绪', {}, { timeout: 1500 });
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-ex-only.mp3'));
+    expect(slot1.preload).toBe('auto');
+    expect(slot1.src).toBe('https://audio.test/ex-card-ex-only-example-1.mp3');
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    await waitFor(
+      () => expect(slot1.playCalls).toContain('https://audio.test/ex-card-ex-only-example-1.mp3'),
+      { timeout: 1500 },
+    );
+    expect(playbackRequests(sent).map((r) => r.body)).toEqual([
+      { kind: 'card-example', cardId: 'card-word-only', exampleId: 'example-1' },
+      { kind: 'card-word', cardId: 'card-ex-only' },
+    ]);
+    act(() => slot1.dispatchEvent(new Event('ended')));
+
+    // 3. Word playback failure skips straight to the preloaded example on slot 1 with 0 fetches.
+    await screen.findByText('词播错走预载', {}, { timeout: 1500 });
+    const reqsBeforeWordErr = playbackRequests(sent).length;
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-word-err.mp3'));
+    expect(slot1.src).toBe('https://audio.test/ex-card-word-err-example-1.mp3');
+    const preloadedAssignments = slot1.srcAssignments.length;
+    act(() => slot0.dispatchEvent(new Event('error')));
+    await waitFor(() =>
+      expect(slot1.playCalls).toContain('https://audio.test/ex-card-word-err-example-1.mp3'),
+    );
+    expect(slot1.srcAssignments).toHaveLength(preloadedAssignments);
+    expect(playbackRequests(sent)).toHaveLength(reqsBeforeWordErr);
+    act(() => slot1.dispatchEvent(new Event('ended')));
+
+    // 4. Preload error on slot 1 degrades silently without interrupting word, then falls back to fetch.
+    await screen.findByText('预载错静默兜底', {}, { timeout: 1500 });
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-preload-err.mp3'));
+    expect(slot1.src).toBe('https://audio.test/ex-card-preload-err-example-1.mp3');
+    const slot0Pauses = slot0.pauseCount;
+    act(() => slot1.dispatchEvent(new Event('error')));
+    expect(slot0.pauseCount).toBe(slot0Pauses);
+    expect(slot1.preload).toBe('none');
+    expect(slot1.src).toBe('');
+    expect(screen.queryByRole('alert')).toBeNull();
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    await waitFor(
+      () => expect(slot0.src).toBe('https://audio.test/ex-card-preload-err-example-1.mp3'),
+      { timeout: 1500 },
+    );
+    expect(playbackRequests(sent).at(-1)?.body).toEqual({
+      kind: 'card-example',
+      cardId: 'card-preload-err',
+      exampleId: 'example-1',
+    });
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    expect(await screen.findByText('No reviews due.', {}, { timeout: 1500 })).toBeVisible();
+  });
+
+  it('aborts and clears slot 2 preload on Next, Enter, Play example, e, example switch, leave, pagehide, and sign-out', async () => {
+    const triggers = [
+      'next',
+      'enter',
+      'play-example',
+      'key-e',
+      'switch-example',
+      'leave',
+      'pagehide',
+      'signout',
+    ] as const;
+
+    for (const trigger of triggers) {
+      const [slot0, slot1] = installDualSpeechSlots();
+      standIn(
+        fetchMock,
+        nextRoute(
+          () => questionAnswer(speakQuestion({ cardId: `card-${trigger}`, meaningZh: '中断预载' })),
+          () => noQuestionAnswer(null),
+        ),
+        speakSubmitRoute(() =>
+          resultAnswer({ round: 3, audio: readyCardAudio(`card-${trigger}`) }),
+        ),
+        cardWordUrlRoute(),
+      );
+      const { queryClient: client } = renderWithCache(leaveableReviewPage('speak'));
+      await screen.findByText('中断预载');
+      await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+      await waitFor(() => expect(slot0.src).toBe(`https://audio.test/word-card-${trigger}.mp3`));
+      expect(slot1.preload).toBe('auto');
+      expect(slot1.src).toBe(`https://audio.test/ex-card-${trigger}-example-1.mp3`);
+      const loadsBefore = slot1.loadCount;
+
+      if (trigger === 'next') {
+        await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+      } else if (trigger === 'enter') {
+        (document.activeElement as HTMLElement | null)?.blur();
+        await userEvent.keyboard('{Enter}');
+      } else if (trigger === 'play-example') {
+        await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+      } else if (trigger === 'key-e') {
+        (document.activeElement as HTMLElement | null)?.blur();
+        await userEvent.keyboard('e');
+      } else if (trigger === 'switch-example') {
+        await userEvent.click(screen.getByRole('button', { name: 'Next example' }));
+      } else if (trigger === 'leave') {
+        fireEvent.click(screen.getByRole('button', { name: 'Leave review' }));
+      } else if (trigger === 'pagehide') {
+        act(() => window.dispatchEvent(new Event('pagehide')));
+      } else {
+        act(() => runSignOutCleanups());
+      }
+
+      expect(slot1.preload).toBe('none');
+      expect(slot1.src).toBe('');
+      expect(slot1.removedAttributes).toContain('src');
+      expect(slot1.loadCount).toBeGreaterThan(loadsBefore);
+      if (trigger === 'signout') {
+        expect(
+          client.getQueryData(speechQueryKey({ kind: 'card-word', cardId: `card-${trigger}` })),
+        ).toBeUndefined();
+      }
+      cleanup();
+      cancelReviewAutoAdvance({ stopAudio: true });
+      stopSpeech();
+    }
+  });
+
+  it('cancels preloaded slot 2 and auto-advance when another audio takes focus or pauseAllAudio runs during the 300 ms gaps', async () => {
+    const [slot0, slot1] = installDualSpeechSlots();
+    let verdictIdx = 0;
+    const verdicts = [
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-gap-word') }),
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-gap-pause') }),
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-gap-example') }),
+    ];
+    const sent = await openSpeak(
+      nextRoute(
+        () => questionAnswer(speakQuestion({ cardId: 'card-gap-word', meaningZh: '词后焦点抢占' })),
+        () =>
+          questionAnswer(speakQuestion({ cardId: 'card-gap-pause', meaningZh: '词后全局暂停' })),
+        () =>
+          questionAnswer(
+            speakQuestion({ cardId: 'card-gap-example', meaningZh: '例句后焦点抢占' }),
+          ),
+        () => noQuestionAnswer(null),
+      ),
+      speakSubmitRoute(() => verdicts[verdictIdx++]()),
+      cardWordUrlRoute(),
+    );
+
+    // 1. After card-word ends (300 ms gap before example), takeAudioFocus(other) immediately
+    // releases slot 1 preload and cancels auto-advance without ever pausing other.
+    await screen.findByText('词后焦点抢占');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-gap-word.mp3'));
+    expect(slot1.preload).toBe('auto');
+    expect(slot1.src).toBe('https://audio.test/ex-card-gap-word-example-1.mp3');
+    const loadsBeforeFocus = slot1.loadCount;
+    const slot1PlaysBeforeFocus = slot1.playCalls.length;
+
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    const articleHolder = { pause: vi.fn() };
+    act(() => takeAudioFocus(articleHolder));
+
+    expect(slot1.preload).toBe('none');
+    expect(slot1.src).toBe('');
+    expect(slot1.removedAttributes).toContain('src');
+    expect(slot1.loadCount).toBe(loadsBeforeFocus + 1);
+
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
+    });
+    expect(slot1.playCalls).toHaveLength(slot1PlaysBeforeFocus);
+    expect(articleHolder.pause).not.toHaveBeenCalled();
+    expect(screen.getByText('词后焦点抢占')).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(1);
+
+    // 2. After card-word ends, pauseAllAudio() also releases slot 1 preload and cancels auto-advance.
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('词后全局暂停');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-gap-pause.mp3'));
+    expect(slot1.preload).toBe('auto');
+    const loadsBeforePauseAll = slot1.loadCount;
+    const slot1PlaysBeforePauseAll = slot1.playCalls.length;
+
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    act(() => pauseAllAudio());
+
+    expect(slot1.preload).toBe('none');
+    expect(slot1.src).toBe('');
+    expect(slot1.loadCount).toBe(loadsBeforePauseAll + 1);
+
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
+    });
+    expect(slot1.playCalls).toHaveLength(slot1PlaysBeforePauseAll);
+    expect(screen.getByText('词后全局暂停')).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(2);
+
+    // 3. After card-example ends (300 ms gap before auto-advance), takeAudioFocus(other) cancels
+    // auto-advance so the card stays on screen and other.pause() is never called.
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('例句后焦点抢占');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-gap-example.mp3'));
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    await waitFor(
+      () =>
+        expect(slot1.playCalls).toContain('https://audio.test/ex-card-gap-example-example-1.mp3'),
+      { timeout: 1500 },
+    );
+
+    act(() => slot1.dispatchEvent(new Event('ended')));
+    const resumedArticle = { pause: vi.fn() };
+    act(() => takeAudioFocus(resumedArticle));
+
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
+    });
+    expect(resumedArticle.pause).not.toHaveBeenCalled();
+    expect(screen.getByText('例句后焦点抢占')).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(3);
   });
 });

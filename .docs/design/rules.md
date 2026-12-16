@@ -165,7 +165,7 @@
 
 1. 建这篇文章的音频行（`pending`，规则见“朗读和存储上限”）。
 2. 用 Supertonic 3 的 F1 声音逐句合成；模型不输出时间戳，按每句音频的长度得出时间轴。
-3. 拼成整篇，句子之间插入 300 毫秒静音（`config/speech.json` 的 `sentenceGapMs`）；静音不算进前后任何一句的起止时间，第一句之前和最后一句之后没有静音。用 lame 编码成单声道 MP3 32 kbps，ID3 注释写 `AI-generated voice (Supertonic 3)`，上传到音频行的对象键。
+3. 拼成整篇，句子之间插入 300 毫秒静音（`config/speech.json` 的 `sentenceGapMs`）；静音不算进前后任何一句的起止时间，第一句之前和最后一句之后没有静音。用 lame 编码成单声道 MP3 32 kbps，ID3 注释写 `AI-generated voice (Supertonic 3)`，上传到音频行的对象键（携带 `Cache-Control: public, max-age=31536000, immutable`）。
 4. 在一个事务里把音频行标成 `ready`、写入每句的起止毫秒、把文章标成 `ready`：`collected_at` 设为这一刻，清空 `retry_at`。它就出现在列表里；推迟到下个月才合成的文章也按合成完的时间排在最前面。
 5. 每篇文章的合成写一条用量记录（模型版本、CPU 时间、音频时长），并记进当月的合成用量。
 
@@ -198,7 +198,7 @@
 - **去重与断点续传**：在合成前按 `body_hash` 查询目标数据库，已存在时直接跳过，不重复合成也不重复上传。
 - **预检模式（`--dry-run`）**：仅解析输入、切句、校验字数、计算 `body_hash` 并查询目标库去重，不加载朗读模型、不合成、不上传、不写库，输出统计结果供确认。
 - **离线合成与发布**：
-  1. 在数据库事务外：先为文章分配 UUID 并建一条 `pending` 的 `audio_assets` 行（对象键 `articles/<音频 ID>.mp3`）；再用本机固定版本的 Supertonic 3（F1）逐句合成，句子间插 300 毫秒静音，经 `lame`（优先本机 `LAME_BIN`/`lame`，未安装时自动回退本机 `vexto-worker` Docker 镜像内 `lame` 流式编码）编码为单声道 32 kbps MP3（含 ID3 注释 `AI-generated voice (Supertonic 3)`），上传到目标环境的 Neon 对象存储。
+  1. 在数据库事务外：先为文章分配 UUID 并建一条 `pending` 的 `audio_assets` 行（对象键 `articles/<音频 ID>.mp3`）；再用本机固定版本的 Supertonic 3（F1）逐句合成，句子间插 300 毫秒静音，经 `lame`（优先本机 `LAME_BIN`/`lame`，未安装时自动回退本机 `vexto-worker` Docker 镜像内 `lame` 流式编码）编码为单声道 32 kbps MP3（含 ID3 注释 `AI-generated voice (Supertonic 3)`），上传到目标环境的 Neon 对象存储（携带 `Cache-Control: public, max-age=31536000, immutable`）。
   2. 在单个数据库事务内：核对 `audio_assets` 仍为 `pending` 并将其标为 `ready`（写入 `byte_size`、`duration_ms`），插入 `articles`（`state = 'ready'`、`origin = 'import'`、`source_url` 可空、`collected_at`、`audio_asset_id`）与全部 `article_sentences`（含 `start_ms`、`end_ms`）。
   3. 若并发导入或动态采集抢先写入了相同 `body_hash`（触发唯一约束冲突），事务回滚，脚本立即删除刚上传的对象与 `pending` 行并记为重复跳过；若合成、上传或事务失败，脚本同样尝试清理刚上传的对象和 `pending` 行（若进程被强制终止，遗留的 `pending` 行及其对象会在 1 小时后由 `vexto-collect` 自动清理）。
 - **批量容错与隔离**：单篇校验不合格、合成或上传失败时记录错误类别和序号并继续处理后续文章，全部结束后打印 `imported / skipped_duplicate / skipped_invalid / failed` 汇总；存在失败或不合格条目时以非 0 退出码结束，重跑可断点续传。终端日志和错误消息绝不打印文章正文、本地私钥或连接串。
@@ -210,7 +210,7 @@
 - 读音的规范文字：NFC 规范化，去掉首尾空格，连续空白合并成一个空格，保留大小写。单词读音的文字是词条，例句读音的文字是例句。
 - 模型的字符表里没有的字符，合成时直接去掉；文章、单词和例句都一样。
 - `cache_key` 用来找已有的音频：单词和例句是“规范文字、声音、模型版本、编码版本”用换行连起来后的 SHA-256（十六进制），同一段文字不分单词和例句共用一个音频；文章是“`article`、文章 ID、声音、模型版本、编码版本”的 SHA-256。不是 `retiring` 的行里，`cache_key` 唯一。
-- 对象键用音频行的 ID：单词和例句是 `speech/<音频 ID>.mp3`，文章是 `articles/<音频 ID>.mp3`。对象键不含原文，Speak 和 Spell 题的例句音频地址不透露例句文字；一个 `cache_key` 被淘汰后重新生成时用新的 ID 和新的对象键，删除旧对象不会删掉新的。
+- 对象键用音频行的 ID：单词和例句是 `speech/<音频 ID>.mp3`，文章是 `articles/<音频 ID>.mp3`。对象键不含原文，Speak 和 Spell 题的例句音频地址不透露例句文字；一个 `cache_key` 被淘汰后重新生成时用新的 ID 和新的对象键，删除旧对象不会删掉新的。所有写入不可变音频对象（`speech/<音频 ID>.mp3` 与 `articles/<音频 ID>.mp3`，无论由 `vexto-tts`、`vexto-collect`、`task import-articles` 还是 `task pregenerate-vocabulary-audio` 上传）时均附带对象元数据 `Cache-Control: public, max-age=31536000, immutable`。
 - 单词和例句的读音由 Cloud Run 服务 `vexto-tts` 当场合成。用户点播放时，Web 应用：
   1. 按 `cache_key` 找不是 `retiring` 的音频行；是 `ready` 就直接签发播放地址。
   2. 没有就插入一行 `pending`（新的 ID 和对象键），和别的请求同时插入时以先插入的那一行为准（`ON CONFLICT DO NOTHING` 后重读）。
@@ -222,11 +222,11 @@
 - 本机离线预生成词卡读音：项目所有者可以通过长期可复用的本机运维命令 `task pregenerate-vocabulary-audio` 为目标环境（`staging` 或 `production`）中全部成员的所有词卡（含已归档）补齐缺失的词条（`vocabulary_cards.lemma`）与例句（`vocabulary_examples.text`）读音，不调用 Cloud Run，不写 `usage_records`，不争抢 `job_leases`，不计入月度合成预算，也不触发存储淘汰。命令参数、凭据获取和退出码见 `interfaces.md`。
   - **去重与校验**：查询目标库全部词卡词条与例句，按读音规范文字与当前配置（声音、模型版本、编码版本）的 `cache_key` 去重，跳过已有 `ready` 音频的条目；规范化后为空或超过 300 字符的异常文本记为无效跳过（`skipped_invalid`）并继续处理其余条目。
   - **预检模式（`--dry-run`）**：仅查询目标库、规范化去重并统计待补齐、已有 `ready` 跳过与无效跳过数量，不加载朗读模型、不合成、不上传、不写库。
-  - **离线合成与并发规则**：对每条待补齐的唯一规范文本，先按 `cache_key` 获取或插入非 `retiring` 的音频行（`ON CONFLICT DO NOTHING` 后重读）；若此时已为 `ready` 则计为跳过；若为 `pending` 则在数据库事务外用本机固定版本 Supertonic 3（F1）与 `lame`（优先本机 `LAME_BIN`/`lame`，未安装时自动回退本机 `vexto-worker` Docker 镜像流式编码）生成单声道 32 kbps MP3（含 ID3 注释 `AI-generated voice (Supertonic 3)`），上传至目标 S3 的 `speech/<音频 ID>.mp3`，再将音频行从 `pending` 标为 `ready`（写入 `byte_size`、`duration_ms`）。若标记 `ready` 时该行已被并发请求先标为 `ready` 或被收集任务淘汰，则按全站 `cache_key` 重查：若本行已不再是活跃行则删除刚上传的 S3 对象；当前已有 `ready` 行时计为跳过，否则计为失败。
+  - **离线合成与并发规则**：对每条待补齐的唯一规范文本，先按 `cache_key` 获取或插入非 `retiring` 的音频行（`ON CONFLICT DO NOTHING` 后重读）；若此时已为 `ready` 则计为跳过；若为 `pending` 则在数据库事务外用本机固定版本 Supertonic 3（F1）与 `lame`（优先本机 `LAME_BIN`/`lame`，未安装时自动回退本机 `vexto-worker` Docker 镜像流式编码）生成单声道 32 kbps MP3（含 ID3 注释 `AI-generated voice (Supertonic 3)`），上传至目标 S3 的 `speech/<音频 ID>.mp3`（携带 `Cache-Control: public, max-age=31536000, immutable`），再将音频行从 `pending` 标为 `ready`（写入 `byte_size`、`duration_ms`）。若标记 `ready` 时该行已被并发请求先标为 `ready` 或被收集任务淘汰，则按全站 `cache_key` 重查：若本行已不再是活跃行则删除刚上传的 S3 对象；当前已有 `ready` 行时计为跳过，否则计为失败。
   - **单条容错、清理与脱敏**：单条合成、编码或上传失败时，尝试删除本次刚上传的对象（如已上传）；仅当该 `pending` 行由本次命令新建且仍为 `pending` 时才删除该行，避免误删并发 Web 请求正在使用的 `pending` 行；随后继续处理后续条目，结束时打印汇总计数；存在失败或无效跳过条目时以非 0 退出码结束，重复执行幂等跳过全部已有条目并支持断点续传。终端日志和错误消息绝不打印词条、例句正文、成员邮箱或任何凭据。
 - 读音不分用户，所有人共用。朗读服务用的是 Cloud Run 服务的免费额度，不计入收集任务的合成预算。
-- 部署后的冒烟测试让 `vexto-tts` 写固定的对象键 `smoke/check.mp3`，每次覆盖；它没有音频行，不计入存储容量。
-- 播放用预签名地址，服务端签发 10 分钟有效，过期时重新签发；音频不经过 Web 应用转发。客户端对单词和例句的预签名地址按播放定位在内存/查询缓存中短期缓存最多 5 分钟（并结合服务端返回的 `expiresAt` 保留安全余量），有效期内重复点播同一词或例句直接复用、不重复请求 `POST /api/media/playback`；请求或音频播放失败时立刻清除该定位的缓存（点 Retry 或再次点击时重新请求服务端），退出登录时清空全部缓存。
+- 部署后的冒烟测试让 `vexto-tts` 写固定的对象键 `smoke/check.mp3`，每次覆盖；它没有音频行，不计入存储容量，也不设置 `Cache-Control: public, max-age=31536000, immutable`。
+- 播放用预签名地址，服务端签发 10 分钟有效，过期时重新签发；音频不经过 Web 应用转发。客户端对单词和例句的预签名地址按播放定位在内存/查询缓存中短期缓存最多 5 分钟（并结合服务端返回的 `expiresAt` 保留安全余量），来源包括 `POST /api/media/playback` 以及 Speak/Spell 判题响应附带的 `audio` 字段；有效期内重复点播或判题后自动连播直接复用、不重复请求 `POST /api/media/playback`；请求或音频播放失败时立刻清除该定位的缓存（点 Retry 或再次点击时重新请求服务端），退出登录时清空全部缓存。Speak 与 Spell 复习页（`/review/speak`、`/review/spell`）的服务端组件读取环境变量 `S3_ENDPOINT` 并仅提取 `origin`（`http:`/`https:` 协议加主机端口，不含凭据、桶名或路径；未配置或无法解析时静默省略），输出 `<link rel="preconnect">` 提前建立到对象存储域名的连接。
 - 存储上限：容量上限写在配置里（5 GB）。容量按还有对象的音频行算，即 `ready` 和 `retiring` 的行的 `byte_size` 合计，`retiring` 的行在对象删掉之前一直计入。收集任务每次合成文章之前先估算这篇文章的音频大小：字数按每分钟 150 词折算成时长，加上句子之间的静音，按 32 kbps 换算成字节。合计（含手动导入文章在内的所有 `ready` 与 `retiring` 音频，反映真实存储桶占用）达到上限的 95%，或者合计加上这篇的估算会超过 95%，就按 `created_at`、`id` 从早到晚把可淘汰的 `ready` 音频标成 `retiring` 并删除，直到合计加上这篇的估算低于 90%；每批最多 50 个。被手动导入文章（`articles.origin = 'import'`）引用的音频豁免自动淘汰，只淘汰动态采集文章（`origin = 'feed'`，连同文章、句子、句子的语法分析和访问记录一起删除）以及单词和例句的音频；当没有可淘汰的 `ready` 音频时记录告警并停止淘汰，不删导入文章。播放不刷新时间，淘汰顺序只看创建时间。Web 应用写单词和例句音频，以及本机文章导入或词卡读音预生成命令上传音频时不触发淘汰。
 - 被删除的单词或例句音频，下次有人点播放时重新生成。
 - 结算保护停用 Google Cloud 结算后，新文章和单词、例句的读音不再生成，已有的文章和音频照常可用；点读音时显示 `Audio isn't available right now.`。
@@ -426,17 +426,19 @@
   4. 严格同音词判定：仅当转写非空且未精确命中时，复用 `runModelTask` 调用 `gpt-6-luna`（Responses API、严格 JSON schema、`store: false`、`reasoning: { effort: 'low' }`，同样 15 秒超时 + 1 次临时错误重试 + 1 次语义修复）。严格 JSON schema 按“先音标与理由、后结论”顺序输出 `{ heardIpa, bestCandidate, candidateIpa, reason, match }`（全部文本字段非空，服务端通过 Zod 校验），要求模型按标准美式/英式英语音标逐音素比对 `heard` 与 `acceptable` 中最接近的单个词形，命中列表中任一可接受词形即判 `true`（不得因其他词形带额外音素而否定；接受标准同音词、同音短语如 `fishing resistant`/`phishing-resistant`、`current`/`currant` 以及字母/数字读音如 `C`/`see`、`4`/`four`，严格拒绝近音最小对立词、截断碎片与多余词）。判定为同音词即 `correct`，否则 `incorrect`。
 - 原始录音只在请求内存中流转，判定完立即丢弃，不保存。
 - 判定后自动连播词条与当前例句并自动切题：
-  - 录音有效范围内松手（`pointerup` / `keyup` 自动提交）、点击 `Submit →`（手动空答案提交）、按键盘 `Enter` 提交、断网后点击 `Retry`（或按 `Enter`）及失败短提示点 `Retry` 的交互瞬间，同步调用浏览器语音解锁逻辑（并将 `navigator.audioSession.type` 设为 `'playback'`），避免移动浏览器在等待异步停止录音或服务端判定返回后拦截自动播放。
-  - 当 `POST /api/review/speak` 返回 `correct` 或 `incorrect`（含正常录音提交、静音自动空提交与手动空答案判错）且当前仍停留在 Speak 复习页本题时，立即展示结果行、刷新计数并确保挂起已缓存的麦克风流以恢复 `'playback'` 正常音量路由，随后复用 `POST /api/media/playback`、5 分钟预签名地址内存缓存与全站单例语音播放器，按顺序自动静默播读：
-    1. 目标词条读音（`{ kind: 'card-word', cardId }`）；
-    2. 词条自然播完（`ended`）后停顿约 300 毫秒，接着播读提交时当前题面选中的例句读音（`{ kind: 'card-example', cardId, exampleId }`，默认第 1 条）；
-    3. 例句自然播完（`ended`）后停顿约 300 毫秒，自动进入下一张 Speak 单词卡（无待复习题时进入空状态 `No reviews due.`）。两段自动播读播完时均不触发后台麦克风预热。
+  - 录音有效范围内松手（`pointerup` / `keyup` 自动提交）、点击 `Submit →`（手动空答案提交）、按键盘 `Enter` 提交、断网后点击 `Retry`（或按 `Enter`）及失败短提示点 `Retry` 的交互瞬间，同步将 `navigator.audioSession.type` 设为 `'playback'` 并解锁双 `<audio>` 播放槽位（槽位 1 与槽位 2），避免移动浏览器在等待异步停止录音或服务端判定返回后拦截自动播放与预加载例句起播。
+  - 服务端在返回 200 `correct` 或 `incorrect` 后（答案已公开，零泄题风险），在数据库事务外按当前成员与 `cardId` 只读查询该词卡的 `lemma` 与全部 `vocabulary_examples` 在 `audio_assets` 中处于 `ready` 状态（且 `duration_ms` 非空）的行，本地签发 10 分钟有效的预签名地址随响应 `audio`（`{ word?, examples? }`）返回；未 `ready` 的项直接省略，不创建 `pending` 行、不调用 `vexto-tts`、不写 `usage_records`；若只读查询或本地签发意外失败，仅记不含词条与例句正文的警告日志并省略 `audio`，绝不影响 200 判题结果返回。
+  - 当 `POST /api/review/speak` 返回 `correct` 或 `incorrect`（含正常录音提交、静音自动空提交与手动空答案判错）且当前仍停留在 Speak 复习页本题时，立即展示结果行、刷新计数、将响应中附带的 `audio.word` 与全部 `audio.examples` 写入客户端 5 分钟预签名地址内存缓存，并确保挂起已缓存的麦克风流以恢复 `'playback'` 正常音量路由，随后复用全站语音播放器双 `<audio>` 槽位，按顺序自动静默播读：
+    1. 槽位 1 播读目标词条读音（`{ kind: 'card-word', cardId }`，命中已写入缓存时不发 `POST /api/media/playback`；未附带时自动回退 `POST /api/media/playback` 按需合成兜底）；
+    2. 在目标词条开始播放的同时，若提交时选中的当前例句（`{ kind: 'card-example', cardId, exampleId }`）在客户端地址缓存中已有有效预签名地址（来自本次判题响应或答题前手动点播缓存），槽位 2 立即设置该地址并以 `preload="auto"` 并发静默预加载（不调用 `play()`、不抢占音频焦点；未命中缓存时不提前请求 `POST /api/media/playback`）；若槽位 2 预加载触发错误，静默丢弃预加载状态并清除该例句缓存，不打断词条播放也不显示任何错误提示；
+    3. 词条自然播完（`ended`）后停顿约 300 毫秒，直接由已预加载的槽位 2 起播当前例句（未预加载或预加载失败时自动回退常规缓存/按需 `POST /api/media/playback` 路径）；
+    4. 例句自然播完（`ended`）后停顿约 300 毫秒，自动进入下一张 Speak 单词卡（无待复习题时进入空状态 `No reviews due.`）。两段自动播读播完时均不触发后台麦克风预热。
   - 当判定结果为 `invalid`，或出现 409 `CONFLICT`、404 `NOT_FOUND`、断网（`NO_RESPONSE`）、500/503 或访问错误时，不触发自动播读，也不自动切题。
-  - 自动播读降级处理：遇到非访问错误（404、500/503、断网、音频加载错误或 `audio.play()` 被浏览器拒绝）时静默忽略，不显示错误行或短提示，并清除对应定位的内存缓存——若目标词条无法播放，立即跳过词条继续播读当前例句；若仅词条播完而例句无法播放，例句失败后停顿约 300 毫秒自动切到下一题；若词条与例句均无法播放，停留约 1.5 秒展示结果行后自动跳到下一题。遇到访问错误（401 `UNAUTHENTICATED`、403 `NOT_A_MEMBER`、`TERMS_REQUIRED`）时取消自动切题，沿用 `queryClient` 全局会话续期或切页处理，本地不显示错误行。
+  - 自动播读降级处理：遇到非访问错误（404、500/503、断网、音频加载错误或 `audio.play()` 被浏览器拒绝）时静默忽略，不显示错误行或短提示，并清除对应定位的内存缓存——若目标词条无法播放，立即跳过词条继续播读当前例句（优先复用已预加载槽位）；若仅词条播完而例句无法播放，例句失败后停顿约 300 毫秒自动切到下一题；若词条与例句均无法播放，停留约 1.5 秒展示结果行后自动跳到下一题。遇到访问错误（401 `UNAUTHENTICATED`、403 `NOT_A_MEMBER`、`TERMS_REQUIRED`）时取消自动切题，沿用 `queryClient` 全局会话续期或切页处理，本地不显示错误行。
   - 手动打断与离开清理：
-    - 播读或等待自动切题期间点击 `Next →` 或按 `Enter`（焦点不在其他独立按钮上时），立即停止剩余自动播读、中止在途音频请求、清理自动切题定时器并进入下一题；
-    - 播读或等待自动切题期间点击 `Play example`（含键盘 `e`）或手动切换例句（`←`/`→`、左右箭头按钮、横滑）时，立即取消当前题的自动播读链与自动切题定时器，避免打断用户重听或翻看例句，后续由用户手动点 `Next →` 或按 `Enter` 切题；
-    - 离开 Speak 复习页（关闭按钮、顶栏导航、`Shift+Escape`、跳转快捷键或页面卸载）、触发 `pagehide` 或退出登录时，立即停止自动播读、中止在途请求并清理自动切题定时器（退出登录同时清空预签名地址缓存）。
+    - 播读或等待自动切题期间点击 `Next →` 或按 `Enter`（焦点不在其他独立按钮上时），立即停止剩余自动播读、中止在途音频请求与槽位 2 预加载并释放其媒体状态、清理自动切题定时器并进入下一题；
+    - 播读或等待自动切题期间点击 `Play example`（含键盘 `e`）或手动切换例句（`←`/`→`、左右箭头按钮、横滑）时，立即取消当前题的自动播读链、中止槽位 2 预加载并清理自动切题定时器，避免打断用户重听或翻看例句，后续由用户手动点 `Next →` 或按 `Enter` 切题；
+    - 离开 Speak 复习页（关闭按钮、顶栏导航、`Shift+Escape`、跳转快捷键或页面卸载）、触发 `pagehide`、其他音频抢占焦点或退出登录时，立即停止自动播读、中止在途请求与预加载槽位并清理自动切题定时器（退出登录同时清空预签名地址缓存）。
 
 ### Spell
 
@@ -445,17 +447,19 @@
 - 作答前，目标词和它的所有变形不出现在接口数据、页面元素、可访问名称、提示文字和音频地址里；音频地址用不透露文字的对象键。
 - 判定：答案不超过 80 字符，允许为空或全空白；做 NFC 规范化、去掉首尾空格、合并连续空格、不区分大小写、弯撇号换成直撇号后，为空字符串时直接判 `incorrect`（轮次减 1、最低 0，10 分钟后再出），否则和同样处理过的可接受词形逐个精确比较，不算编辑距离。
 - 判定后自动连播词条与当前例句并自动切题：
-  - 点击 `Submit →`（含空答案提交）、在输入框或页面按 `Enter` 提交、断网后点击 `Retry`（或按 `Enter`）及失败短提示点 `Retry` 的交互瞬间，同步调用浏览器语音解锁逻辑（并将 `navigator.audioSession.type` 设为 `'playback'`），避免移动浏览器在等待服务端判定返回后拦截自动播放。
-  - 当 `POST /api/review/submit`（`mode: 'spell'`）返回 `correct` 或 `incorrect`（含正常拼写提交与空答案判错）且当前仍停留在 Spell 复习页本题时，立即展示结果行并刷新计数，随后复用 `POST /api/media/playback`、5 分钟预签名地址内存缓存与全站单例语音播放器，按顺序自动静默播读：
-    1. 目标词条读音（`{ kind: 'card-word', cardId }`）；
-    2. 词条自然播完（`ended`）后停顿约 300 毫秒，接着播读提交时当前题面选中的完整例句读音（`{ kind: 'card-example', cardId, exampleId }`，默认第 1 条）；
-    3. 例句自然播完（`ended`）后停顿约 300 毫秒，自动进入下一张 Spell 词卡（无待复习题时进入空状态 `No reviews due.`）。自动切入新题后不自动播读新题例句。
+  - 点击 `Submit →`（含空答案提交）、在输入框或页面按 `Enter` 提交、断网后点击 `Retry`（或按 `Enter`）及失败短提示点 `Retry` 的交互瞬间，同步将 `navigator.audioSession.type` 设为 `'playback'` 并解锁双 `<audio>` 播放槽位（槽位 1 与槽位 2），避免移动浏览器在等待服务端判定返回后拦截自动播放与预加载例句起播。
+  - 服务端在 `POST /api/review/submit`（`mode: 'spell'`）返回 200 `correct` 或 `incorrect` 后，按与 Speak 相同的规则在数据库事务外只读查询该词卡已 `ready` 的词条及例句音频并本地签发 10 分钟有效的预签名地址随 `audio` 返回（未 `ready` 的项省略，异常时仅记脱敏警告并省略 `audio`，绝不创建 `pending` 行或触发合成）。
+  - 当 `POST /api/review/submit`（`mode: 'spell'`）返回 `correct` 或 `incorrect`（含正常拼写提交与空答案判错）且当前仍停留在 Spell 复习页本题时，立即展示结果行、刷新计数并将响应中附带的 `audio.word` 与全部 `audio.examples` 写入客户端 5 分钟预签名地址内存缓存，随后复用全站语音播放器双 `<audio>` 槽位，按顺序自动静默播读：
+    1. 槽位 1 播读目标词条读音（`{ kind: 'card-word', cardId }`，命中缓存时不发 `POST /api/media/playback`；未附带时自动回退 `POST /api/media/playback`）；
+    2. 在目标词条开始播放的同时，若提交时选中的当前完整例句（`{ kind: 'card-example', cardId, exampleId }`）在客户端地址缓存中已有有效预签名地址，槽位 2 立即设置该地址并以 `preload="auto"` 并发静默预加载（不调用 `play()`、不抢占焦点；未命中缓存时不提前请求 `POST /api/media/playback`；预加载错误静默丢弃并清缓存）；
+    3. 词条自然播完（`ended`）后停顿约 300 毫秒，直接由已预加载的槽位 2 起播当前完整例句（未预加载或预加载失败时回退常规缓存/按需 `POST /api/media/playback` 路径）；
+    4. 例句自然播完（`ended`）后停顿约 300 毫秒，自动进入下一张 Spell 词卡（无待复习题时进入空状态 `No reviews due.`）。自动切入新题后不自动播读新题例句。
   - 遇到 409 `CONFLICT`、404 `NOT_FOUND`、断网（`NO_RESPONSE`）、500/503 或访问错误时，不触发自动播读，也不自动切题。
-  - 自动播读降级处理与 Speak 一致：遇到非访问错误（404、500/503、断网、音频加载错误或 `audio.play()` 被浏览器拒绝）时静默忽略，不显示错误行或短提示，并清除对应定位的内存缓存——若目标词条无法播放，立即跳过词条继续播读当前例句；若仅词条播完而例句无法播放，例句失败后停顿约 300 毫秒自动切到下一题；若词条与例句均无法播放，停留约 1.5 秒展示结果行后自动跳到下一题。遇到访问错误（401 `UNAUTHENTICATED`、403 `NOT_A_MEMBER`、`TERMS_REQUIRED`）时取消自动切题，沿用 `queryClient` 全局会话续期或切页处理，本地不显示错误行。
+  - 自动播读降级处理与 Speak 一致：遇到非访问错误（404、500/503、断网、音频加载错误或 `audio.play()` 被浏览器拒绝）时静默忽略，不显示错误行或短提示，并清除对应定位的内存缓存——若目标词条无法播放，立即跳过词条继续播读当前例句（优先复用已预加载槽位）；若仅词条播完而例句无法播放，例句失败后停顿约 300 毫秒自动切到下一题；若词条与例句均无法播放，停留约 1.5 秒展示结果行后自动跳到下一题。遇到访问错误（401 `UNAUTHENTICATED`、403 `NOT_A_MEMBER`、`TERMS_REQUIRED`）时取消自动切题，沿用 `queryClient` 全局会话续期或切页处理，本地不显示错误行。
   - 手动打断与离开清理：
-    - 播读或等待自动切题期间点击 `Next →` 或按 `Enter`（含焦点仍在只读输入框内，焦点不在其他独立按钮上时），立即停止剩余自动播读、中止在途音频请求、清理自动切题定时器并进入下一题；
-    - 播读或等待自动切题期间点击 `Play example`（含键盘 `Shift+Enter` 或 `e`）、手动切换例句（`←`/`→`、左右箭头按钮、横滑）或在例句上触发查词/打开选词辅助（点选/拖选（含点中挖空处触发提示）、点击选词辅助按钮或按 `w`）时，立即取消当前题的自动播读链与自动切题定时器（点击 `Play example` 时由手动播音接管播放；切换例句、查词或打开选词辅助时同时停止当前自动播读），避免打断用户重听、翻看或查词，后续由用户手动点 `Next →` 或按 `Enter` 切题；
-    - 离开 Spell 复习页（关闭按钮、顶栏导航、`Shift+Escape`、跳转快捷键或页面卸载）、触发 `pagehide` 或退出登录时，立即停止自动播读、中止在途请求并清理自动切题定时器（退出登录同时清空预签名地址缓存）。
+    - 播读或等待自动切题期间点击 `Next →` 或按 `Enter`（含焦点仍在只读输入框内，焦点不在其他独立按钮上时），立即停止剩余自动播读、中止在途音频请求与槽位 2 预加载并释放其媒体状态、清理自动切题定时器并进入下一题；
+    - 播读或等待自动切题期间点击 `Play example`（含键盘 `Shift+Enter` 或 `e`）、手动切换例句（`←`/`→`、左右箭头按钮、横滑）或在例句上触发查词/打开选词辅助（点选/拖选（含点中挖空处触发提示）、点击选词辅助按钮或按 `w`）时，立即取消当前题的自动播读链、中止槽位 2 预加载并清理自动切题定时器（点击 `Play example` 时由手动播音接管播放；切换例句、查词或打开选词辅助时同时停止当前自动播读），避免打断用户重听、翻看或查词，后续由用户手动点 `Next →` 或按 `Enter` 切题；
+    - 离开 Spell 复习页（关闭按钮、顶栏导航、`Shift+Escape`、跳转快捷键或页面卸载）、触发 `pagehide`、其他音频抢占焦点或退出登录时，立即停止自动播读、中止在途请求与预加载槽位并清理自动切题定时器（退出登录同时清空预签名地址缓存）。
 
 ### Translate
 
@@ -480,8 +484,8 @@
 - 去重回执：带 `operationId` 的写操作（哪些接口带见 `interfaces.md`），服务端在写入的同一个事务里按所有者和 `operationId` 记下操作类型、请求摘要和响应，保留 24 小时。同一个 `operationId`、同样的操作类型和请求再来一次，返回第一次的响应，不重复写入；操作类型或请求内容不同返回 409 `OPERATION_MISMATCH`。同一个 `operationId` 的两个请求同时到达时，后一个等前一个的事务结束再读回执。没有查询操作状态的接口：响应丢失时，用同一个 `operationId` 重发请求就是核对的方式。
 - 用户改了内容再提交（例如改了 Spell 的答案，或 Speak 重新录了一段）是新的操作，用新的 `operationId`；原样重试才用原来的。
 - 刷新、替换和删除不传版本号，替换只带 `DUPLICATE_WORD` 给出的 `updatedAt`，例句刷新和句子语法分析刷新带各自当前的 ID；服务端在短事务里加锁重读，状态变了就返回 409，不用 upsert。删除之后迟到的请求不会把行重新建出来；迟到的刷新只更新仍然存在、内容没被先一步替换的行。
-- Spell 和 Translate 复习：提交时在一个事务里锁住那一行复习进度复查是否到期。Spell 空答案与非空答案均按 `{ cardId, mode: 'spell', answer: { text } }` 计算请求摘要，Translate 空答案（`{ optionId: null }`）与选定选项提交（`{ optionId }`）均按 `{ cardId, mode: 'translate', answer: { optionId } }` 计算请求摘要，同一 `operationId` 重放幂等、摘要不同（含 Translate 空提交与选定选项提交或不同选项混用同一 `operationId`）返回 409 `OPERATION_MISMATCH`。两个不同的 `operationId` 紧接着提交同一张卡的同一种模式，先到的把到期时间推到将来，后到的得到 409，轮次不会重复加减。
-- Speak 复习：请求摘要按 `{ cardId, mode: 'speak', audioSha256 }` 计算（带录音时为 `sha256Hex(audio)`，空答案提交时为 `null`，不保存原始录音），同一 `operationId` 在空答案与带录音之间混用返回 409 `OPERATION_MISMATCH`。
+- Spell 和 Translate 复习：提交时在一个事务里锁住那一行复习进度复查是否到期。Spell 空答案与非空答案均按 `{ cardId, mode: 'spell', answer: { text } }` 计算请求摘要，Translate 空答案（`{ optionId: null }`）与选定选项提交（`{ optionId }`）均按 `{ cardId, mode: 'translate', answer: { optionId } }` 计算请求摘要，同一 `operationId` 重放幂等、摘要不同（含 Translate 空提交与选定选项提交或不同选项混用同一 `operationId`）返回 409 `OPERATION_MISMATCH`。`operation_receipts` 只保存 `{ result, answer, round, dueAt }`，不保存临时预签名地址；Spell 首次提交或 `operationId` 重放返回 200 后，服务端在事务外按 `(ownerId, cardId)` 现查已 `ready` 音频并现签返回（若词卡已删或音频已被淘汰则省略 `audio`，绝不返回已过期的旧签名）。两个不同的 `operationId` 紧接着提交同一张卡的同一种模式，先到的把到期时间推到将来，后到的得到 409，轮次不会重复加减。
+- Speak 复习：请求摘要按 `{ cardId, mode: 'speak', audioSha256 }` 计算（带录音时为 `sha256Hex(audio)`，空答案提交时为 `null`，不保存原始录音），同一 `operationId` 在空答案与带录音之间混用返回 409 `OPERATION_MISMATCH`。与 Spell 相同，`operation_receipts` 只保存 `{ result, answer, round, dueAt }`，首次提交与 `operationId` 重放返回 200 `correct`/`incorrect` 后均在事务外按 `(ownerId, cardId)` 现查已 `ready` 音频并现签返回（卡已删或音频已被淘汰时省略 `audio`）。
   - **空答案提交**：不调用 OpenAI，直接在单个短事务里经 `operation_receipts` 去重并加行锁（`SELECT … FOR UPDATE`）重读 `review_progress`：词卡不存在返回 404，未到期或已完成返回 409 `CONFLICT`，否则按答错更新轮次与 `due_at` 并写入回执，返回 200。
   - **带录音提交**：外部调用（转写和同音词判定）不在数据库事务里：
     1. 先查 `operation_receipts`：命中同摘要直接返回原响应，摘要不同返回 409 `OPERATION_MISMATCH`。
@@ -533,4 +537,4 @@
 - 文章朗读由收集任务记录，`owner_id` 为空；其余记录当时的用户。
 - 第一版不做费用看板，项目所有者直接查表。
 
-Last changed: #75 (2026-12-10)
+Last changed: #79 (2026-12-15)

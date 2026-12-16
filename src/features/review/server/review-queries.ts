@@ -10,6 +10,7 @@ import {
   reviewProgress,
   translationSets,
   vocabularyCards,
+  vocabularyExamples,
   type TranslationOption,
 } from '../../vocabulary/index.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
@@ -208,4 +209,41 @@ export async function modeRound(
     .from(reviewProgress)
     .where(and(ownProgress(ownerId, mode), eq(reviewProgress.cardId, cardId)));
   return row?.round;
+}
+
+export type CardSpeechTexts = {
+  lemma: string;
+  examples: { id: string; text: string }[];
+};
+
+/**
+ * The member's card lemma and ordered example texts for read-only audio lookup, or null when the
+ * card does not exist or belongs to another member.
+ */
+export async function cardSpeechTexts(
+  executor: Executor,
+  ownerId: string,
+  cardId: string,
+): Promise<CardSpeechTexts | null> {
+  const rows = await executor
+    .select({
+      lemma: vocabularyCards.lemma,
+      exampleId: vocabularyExamples.id,
+      exampleText: vocabularyExamples.text,
+    })
+    .from(vocabularyCards)
+    .leftJoin(vocabularyExamples, eq(vocabularyExamples.cardId, vocabularyCards.id))
+    .where(and(eq(vocabularyCards.id, cardId), eq(vocabularyCards.ownerId, ownerId)))
+    .orderBy(asc(vocabularyExamples.position));
+  if (rows.length === 0) {
+    return null;
+  }
+  return {
+    lemma: rows[0].lemma,
+    examples: rows.flatMap((row) =>
+      row.exampleId !== null && row.exampleText !== null
+        ? [{ id: row.exampleId, text: row.exampleText }]
+        : [],
+    ),
+  };
 }

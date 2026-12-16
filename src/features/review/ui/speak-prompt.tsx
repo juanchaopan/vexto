@@ -30,7 +30,7 @@ import {
   isPlainKey,
 } from '../../../lib/ui/keyboard.ts';
 import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
-import { unlockSpeechAudio, useSpeech, type Speech } from '../../../lib/ui/speech-audio.ts';
+import { unlockDualSpeechAudio, useSpeech, type Speech } from '../../../lib/ui/speech-audio.ts';
 import { SpeechFailureRow } from '../../../lib/ui/speech-controls.tsx';
 import { useDocumentKey, useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
 import { PlayExampleButton } from './play-example-button.tsx';
@@ -275,10 +275,11 @@ function finishHold(
 ): void {
   resetHold(state);
   state.finishing = true;
-  // Stop samples and closes the audio meter synchronously before unlocking speech playback
-  // inside the release gesture so audio session routing cannot corrupt the last silence reading.
+  // Stop samples and closes the audio meter synchronously before unlocking both speech playback
+  // slots inside the release gesture so audio session routing cannot corrupt the last silence
+  // reading.
   const stopPromise = active.stop();
-  unlockSpeechAudio();
+  unlockDualSpeechAudio();
   void stopPromise.then(
     (outcome) => deliverOutcome(state, token, outcome, callbacks),
     () =>

@@ -42,6 +42,7 @@ import {
   deferredResponse,
   FakeSpeech,
   futureExpiry,
+  installDualSpeechSlots,
   lastPlaybackSignal as lastPlaybackSignalFrom,
   leaveableReviewPage,
   leaveAndSettle,
@@ -52,6 +53,7 @@ import {
   noResponse,
   playbackRequests,
   questionAnswer,
+  readyCardAudio,
   resultAnswer,
   reviewPage,
   spellQuestion,
@@ -775,46 +777,46 @@ describe('the Spell review', () => {
     }
   });
 
-  it('synchronously unlocks speech audio and sets playback audioSession on Submit, empty Submit, Enter, offline Retry, and 503 Retry', async () => {
+  it('synchronously unlocks both speech audio slots and sets playback audioSession on Submit, empty Submit, Enter, offline Retry, and 503 Retry', async () => {
     const fakeSession = installFakeAudioSession('auto');
     try {
       const assertUnlockedThenPlays = async (
         pending: ReturnType<typeof deferredResponse>,
-        speech: FakeSpeech,
+        [slot0, slot1]: [FakeSpeech, FakeSpeech],
         trigger: () => void,
         verdict = resultAnswer({ round: 3 }),
       ) => {
         fakeSession.session.type = 'auto';
         trigger();
-        expect(speech.playCalls).toEqual(['']);
-        expect(speech.pauseCount).toBe(1);
+        expect(slot0.playCalls).toEqual(['']);
+        expect(slot0.pauseCount).toBe(1);
+        expect(slot1.playCalls).toEqual(['']);
+        expect(slot1.pauseCount).toBe(1);
         expect(fakeSession.session.type).toBe('playback');
         await act(async () => {
           pending.resolve(verdict);
           await Promise.resolve();
         });
-        await waitFor(() => expect(speech.src).toBe('https://audio.test/word-card-1.mp3'));
+        await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-1.mp3'));
         cleanup();
         cancelReviewAutoAdvance({ stopAudio: true });
         stopSpeech();
       };
 
       // 1. Typed Submit button click
-      let speech = new FakeSpeech();
-      setSpeechElementFactory(() => speech);
+      let slots = installDualSpeechSlots();
       const clickPending = deferredResponse();
       await openQuestion(
         submitRoute(() => clickPending.promise),
         cardWordUrlRoute(),
       );
       await userEvent.fill(field(), 'resilient');
-      await assertUnlockedThenPlays(clickPending, speech, () => {
+      await assertUnlockedThenPlays(clickPending, slots, () => {
         fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
       });
 
       // 2. Empty Submit button click
-      speech = new FakeSpeech();
-      setSpeechElementFactory(() => speech);
+      slots = installDualSpeechSlots();
       const emptyPending = deferredResponse();
       await openQuestion(
         submitRoute(() => emptyPending.promise),
@@ -822,7 +824,7 @@ describe('the Spell review', () => {
       );
       await assertUnlockedThenPlays(
         emptyPending,
-        speech,
+        slots,
         () => {
           fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
         },
@@ -830,8 +832,7 @@ describe('the Spell review', () => {
       );
 
       // 3. Enter submit from page/input
-      speech = new FakeSpeech();
-      setSpeechElementFactory(() => speech);
+      slots = installDualSpeechSlots();
       const enterPending = deferredResponse();
       await openQuestion(
         submitRoute(() => enterPending.promise),
@@ -839,7 +840,7 @@ describe('the Spell review', () => {
       );
       await userEvent.fill(field(), 'resilient');
       field().blur();
-      await assertUnlockedThenPlays(enterPending, speech, () => {
+      await assertUnlockedThenPlays(enterPending, slots, () => {
         fireEvent.keyDown(document.body, { key: 'Enter' });
       });
 
@@ -857,9 +858,8 @@ describe('the Spell review', () => {
         await answer('resilient');
         expect(await screen.findByText('Not saved. Reconnect to check the result.')).toBeVisible();
 
-        speech = new FakeSpeech();
-        setSpeechElementFactory(() => speech);
-        await assertUnlockedThenPlays(retryPending, speech, () => {
+        slots = installDualSpeechSlots();
+        await assertUnlockedThenPlays(retryPending, slots, () => {
           if (mode === 'button') {
             fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
           } else {
@@ -884,9 +884,8 @@ describe('the Spell review', () => {
       await answer('resilient');
       expect(await screen.findByText("Couldn't save your answer.")).toBeVisible();
 
-      speech = new FakeSpeech();
-      setSpeechElementFactory(() => speech);
-      await assertUnlockedThenPlays(toastPending, speech, () => {
+      slots = installDualSpeechSlots();
+      await assertUnlockedThenPlays(toastPending, slots, () => {
         fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
       });
     } finally {
@@ -1890,6 +1889,211 @@ describe('the Spell review', () => {
       expect(input).not.toHaveAttribute('readonly');
     } finally {
       lookupLayer.remove();
+    }
+  });
+
+  it('seeds verdict audio with zero playback requests, preloads selected example on slot 2 during word playback, and handles partial audio or playback failures', async () => {
+    const [slot0, slot1] = installDualSpeechSlots();
+    let idx = 0;
+    const responses = [
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-typed') }),
+      () =>
+        resultAnswer({
+          result: 'incorrect',
+          answer: 'resilient',
+          round: 1,
+          audio: readyCardAudio('card-empty-ex2'),
+        }),
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-word-only', { exampleIds: [] }) }),
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-ex-only', { word: false }) }),
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-word-reject') }),
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-preload-err') }),
+    ];
+    const sent = await openSpell(
+      spellDeck(
+        ['card-typed', '拼写预签'],
+        ['card-empty-ex2', '拼写空提交例句二'],
+        ['card-word-only', '拼写仅词就绪'],
+        ['card-ex-only', '拼写仅例句就绪'],
+        ['card-word-reject', '拼写词拒播'],
+        ['card-preload-err', '拼写预载错'],
+      ),
+      submitRoute(() => responses[idx++]()),
+      cardWordUrlRoute(),
+    );
+
+    // 1. Typed submit: 0 /api/media/playback calls, slot 1 preloads example-1 and hands off without reassigning src.
+    await screen.findByText('拼写预签');
+    await answer('resilient');
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-typed.mp3'));
+    expect(slot1.preload).toBe('auto');
+    expect(slot1.src).toBe('https://audio.test/ex-card-typed-example-1.mp3');
+    expect(slot1.playCalls).toEqual(['']);
+    expect(playbackRequests(sent)).toHaveLength(0);
+    const typedAssignments = slot1.srcAssignments.length;
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    await waitFor(
+      () => expect(slot1.playCalls).toContain('https://audio.test/ex-card-typed-example-1.mp3'),
+      { timeout: 1500 },
+    );
+    expect(slot1.srcAssignments).toHaveLength(typedAssignments);
+    expect(playbackRequests(sent)).toHaveLength(0);
+    act(() => slot1.dispatchEvent(new Event('ended')));
+
+    // 2. Empty submit after switching to example 2: preloads example-2 on slot 1 with 0 fetches.
+    await screen.findByText('拼写空提交例句二', {}, { timeout: 1500 });
+    await userEvent.click(screen.getByRole('button', { name: 'Next example' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-empty-ex2.mp3'));
+    expect(slot1.preload).toBe('auto');
+    expect(slot1.src).toBe('https://audio.test/ex-card-empty-ex2-example-2.mp3');
+    expect(playbackRequests(sent)).toHaveLength(0);
+    const ex2Assignments = slot1.srcAssignments.length;
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    await waitFor(
+      () => expect(slot1.playCalls).toContain('https://audio.test/ex-card-empty-ex2-example-2.mp3'),
+      { timeout: 1500 },
+    );
+    expect(slot1.srcAssignments).toHaveLength(ex2Assignments);
+    expect(playbackRequests(sent)).toHaveLength(0);
+    act(() => slot1.dispatchEvent(new Event('ended')));
+
+    // 3. Only word ready: no example fetch during word playback, falls back after 300 ms.
+    await screen.findByText('拼写仅词就绪', {}, { timeout: 1500 });
+    await answer('resilient');
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-word-only.mp3'));
+    expect(playbackRequests(sent)).toHaveLength(0);
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    await waitFor(
+      () => expect(slot0.src).toBe('https://audio.test/ex-card-word-only-example-1.mp3'),
+      { timeout: 1500 },
+    );
+    expect(playbackRequests(sent).map((r) => r.body)).toEqual([
+      { kind: 'card-example', cardId: 'card-word-only', exampleId: 'example-1' },
+    ]);
+    act(() => slot0.dispatchEvent(new Event('ended')));
+
+    // 4. Only examples ready: fetches word, preloads cached example on slot 1 with 0 example fetches.
+    await screen.findByText('拼写仅例句就绪', {}, { timeout: 1500 });
+    await answer('resilient');
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-ex-only.mp3'));
+    expect(slot1.preload).toBe('auto');
+    expect(slot1.src).toBe('https://audio.test/ex-card-ex-only-example-1.mp3');
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    await waitFor(
+      () => expect(slot1.playCalls).toContain('https://audio.test/ex-card-ex-only-example-1.mp3'),
+      { timeout: 1500 },
+    );
+    expect(playbackRequests(sent).map((r) => r.body)).toEqual([
+      { kind: 'card-example', cardId: 'card-word-only', exampleId: 'example-1' },
+      { kind: 'card-word', cardId: 'card-ex-only' },
+    ]);
+    act(() => slot1.dispatchEvent(new Event('ended')));
+
+    // 5. Word play() rejection skips straight to preloaded example on slot 1 with 0 fetches.
+    await screen.findByText('拼写词拒播', {}, { timeout: 1500 });
+    const reqsBeforeReject = playbackRequests(sent).length;
+    slot0.nextPlayError = new DOMException('Blocked', 'NotAllowedError');
+    await answer('resilient');
+    await waitFor(() =>
+      expect(slot1.playCalls).toContain('https://audio.test/ex-card-word-reject-example-1.mp3'),
+    );
+    expect(playbackRequests(sent)).toHaveLength(reqsBeforeReject);
+    act(() => slot1.dispatchEvent(new Event('ended')));
+
+    // 6. Preload error on slot 1 degrades silently without interrupting word, then fetches fallback.
+    await screen.findByText('拼写预载错', {}, { timeout: 1500 });
+    await answer('resilient');
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-preload-err.mp3'));
+    expect(slot1.src).toBe('https://audio.test/ex-card-preload-err-example-1.mp3');
+    const slot0Pauses = slot0.pauseCount;
+    act(() => slot1.dispatchEvent(new Event('error')));
+    expect(slot0.pauseCount).toBe(slot0Pauses);
+    expect(slot1.preload).toBe('none');
+    expect(slot1.src).toBe('');
+    expect(screen.queryByRole('alert')).toBeNull();
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    await waitFor(
+      () => expect(slot0.src).toBe('https://audio.test/ex-card-preload-err-example-1.mp3'),
+      { timeout: 1500 },
+    );
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    expect(await screen.findByText('No reviews due.', {}, { timeout: 1500 })).toBeVisible();
+  });
+
+  it('aborts and clears slot 2 preload on Next, Enter, Play example, Shift+Enter, e, example switch, lookup, w, leave, pagehide, and sign-out', async () => {
+    const triggers = [
+      'next',
+      'enter',
+      'play-example',
+      'shift-enter',
+      'key-e',
+      'switch-example',
+      'lookup',
+      'key-w',
+      'leave',
+      'pagehide',
+      'signout',
+    ] as const;
+
+    for (const trigger of triggers) {
+      const [slot0, slot1] = installDualSpeechSlots();
+      standIn(
+        fetchMock,
+        spellDeck([`card-${trigger}`, '拼写中断预载']),
+        submitRoute(() => resultAnswer({ round: 3, audio: readyCardAudio(`card-${trigger}`) })),
+        cardWordUrlRoute(),
+      );
+      const { queryClient: client } = renderWithCache(leaveableReviewPage('spell'));
+      await screen.findByText('拼写中断预载');
+      await userEvent.fill(field(), 'resilient');
+      field().focus();
+      await userEvent.keyboard('{Enter}');
+      await waitFor(() => expect(slot0.src).toBe(`https://audio.test/word-card-${trigger}.mp3`));
+      expect(slot1.preload).toBe('auto');
+      expect(slot1.src).toBe(`https://audio.test/ex-card-${trigger}-example-1.mp3`);
+      const loadsBefore = slot1.loadCount;
+
+      if (trigger === 'next') {
+        await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+      } else if (trigger === 'enter') {
+        await userEvent.keyboard('{Enter}');
+      } else if (trigger === 'play-example') {
+        await userEvent.click(screen.getByRole('button', { name: 'Play the full example' }));
+      } else if (trigger === 'shift-enter') {
+        await userEvent.keyboard('{Shift>}{Enter}{/Shift}');
+      } else if (trigger === 'key-e') {
+        await userEvent.keyboard('{Escape}');
+        await userEvent.keyboard('e');
+      } else if (trigger === 'switch-example') {
+        await userEvent.click(screen.getByRole('button', { name: 'Next example' }));
+      } else if (trigger === 'lookup') {
+        await userEvent.click(
+          within(screen.getByRole('group', { name: 'Examples' })).getByText('city'),
+        );
+      } else if (trigger === 'key-w') {
+        await userEvent.keyboard('{Escape}');
+        await userEvent.keyboard('w');
+      } else if (trigger === 'leave') {
+        fireEvent.click(screen.getByRole('button', { name: 'Leave review' }));
+      } else if (trigger === 'pagehide') {
+        act(() => window.dispatchEvent(new Event('pagehide')));
+      } else {
+        act(() => runSignOutCleanups());
+      }
+
+      expect(slot1.preload).toBe('none');
+      expect(slot1.src).toBe('');
+      expect(slot1.removedAttributes).toContain('src');
+      expect(slot1.loadCount).toBeGreaterThan(loadsBefore);
+      if (trigger === 'signout') {
+        expect(
+          client.getQueryData(speechQueryKey({ kind: 'card-word', cardId: `card-${trigger}` })),
+        ).toBeUndefined();
+      }
+      cleanup();
+      cancelReviewAutoAdvance({ stopAudio: true });
+      stopSpeech();
     }
   });
 });

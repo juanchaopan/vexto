@@ -3,20 +3,26 @@
 // Post-judgment auto-advance for review modes (.docs/design/rules.md, Speak, Spell, and Translate;
 // .docs/design/screens.md, Speak, Spell, and Translate). After a card is judged `correct` or
 // `incorrect`:
-//   - Speak and Spell silently play `card-word`, wait 300 ms, play the currently selected
-//     `card-example`, wait 300 ms, and advance to the next card. Non-access audio failures degrade
-//     silently without UI errors (skipping a failed word straight to the example, waiting 300 ms if
-//     the word played and the example failed, or waiting 1500 ms if neither played); access errors
-//     cancel auto-advance so the query client's session/access handling takes over.
+//   - Speak and Spell silently play `card-word` on slot 0 while concurrently preloading the
+//     currently selected `card-example` on slot 1 from the client URL cache when present (never
+//     issuing `/api/media/playback` early), wait 300 ms, play `card-example` (reusing the
+//     preloaded slot without reassigning `src`, or falling back to `/api/media/playback`), wait
+//     300 ms, and advance to the next card. Non-access audio failures degrade silently without UI
+//     errors (skipping a failed word straight to the example, waiting 300 ms if the word played
+//     and the example failed, or waiting 1500 ms if neither played); access errors cancel
+//     auto-advance so the query client's session/access handling takes over.
 //   - Translate advances after a short timer without playing any audio (800 ms after `correct`,
 //     1500 ms after `incorrect`).
 // Manual Next/Enter, Play example, example switching, lookup/word selection, leaving review,
-// pagehide, and sign-out cancel any active run immediately.
+// pagehide, sign-out, and external audio focus interruptions cancel any active run immediately.
 import type { QueryClient } from '@tanstack/react-query';
 import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
 import {
+  clearPreloadedSpeech,
+  onSpeechAudioInterrupted,
   playSpeechSilently,
   stopSpeech,
+  type SilentSpeechOptions,
   type SpeechLocator,
 } from '../../../lib/ui/speech-audio.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
@@ -93,8 +99,9 @@ async function playStep(
   queryClient: QueryClient,
   locator: SpeechLocator,
   isRunCurrent: () => boolean,
+  options?: SilentSpeechOptions,
 ): Promise<StepStatus> {
-  const outcome = await playSpeechSilently(queryClient, locator);
+  const outcome = await playSpeechSilently(queryClient, locator, options);
   if (!isRunCurrent() || outcome === 'cancelled' || outcome === 'access-error') {
     return 'stop';
   }
@@ -103,11 +110,12 @@ async function playStep(
 
 async function playExampleStep(
   token: number,
-  options: ReviewAutoAdvanceOptions,
+  queryClient: QueryClient,
+  exampleLocator: SpeechLocator | undefined,
   wordPlayed: boolean,
   isRunCurrent: () => boolean,
 ): Promise<StepStatus> {
-  if (options.exampleId === null) {
+  if (!exampleLocator) {
     return 'failed';
   }
   if (wordPlayed && !(await waitForDelay(REVIEW_AUTO_STEP_DELAY_MS, token))) {
@@ -116,11 +124,20 @@ async function playExampleStep(
   if (!isRunCurrent()) {
     return 'stop';
   }
-  return playStep(
-    options.queryClient,
-    { kind: 'card-example', cardId: options.cardId, exampleId: options.exampleId },
-    isRunCurrent,
-  );
+  return playStep(queryClient, exampleLocator, isRunCurrent);
+}
+
+function exampleLocatorOf(
+  options: Pick<ReviewAutoAdvanceOptions, 'cardId' | 'exampleId'>,
+): SpeechLocator | undefined {
+  return options.exampleId !== null
+    ? { kind: 'card-example', cardId: options.cardId, exampleId: options.exampleId }
+    : undefined;
+}
+
+function advanceDelayMs(wordStatus: StepStatus, exampleStatus: StepStatus): number {
+  const anyPlayed = wordStatus === 'ended' || exampleStatus === 'ended';
+  return anyPlayed ? REVIEW_AUTO_STEP_DELAY_MS : REVIEW_AUTO_FALLBACK_DELAY_MS;
 }
 
 async function runReviewAutoAdvance(
@@ -134,10 +151,12 @@ async function runReviewAutoAdvance(
       return;
     }
 
+    const exampleLocator = exampleLocatorOf(options);
     const wordStatus = await playStep(
       options.queryClient,
       { kind: 'card-word', cardId: options.cardId },
       isRunCurrent,
+      exampleLocator ? { preloadNext: exampleLocator } : undefined,
     );
     if (wordStatus === 'stop') {
       return;
@@ -145,7 +164,8 @@ async function runReviewAutoAdvance(
 
     const exampleStatus = await playExampleStep(
       token,
-      options,
+      options.queryClient,
+      exampleLocator,
       wordStatus === 'ended',
       isRunCurrent,
     );
@@ -153,11 +173,12 @@ async function runReviewAutoAdvance(
       return;
     }
 
-    const anyPlayed = wordStatus === 'ended' || exampleStatus === 'ended';
-    const delay = anyPlayed ? REVIEW_AUTO_STEP_DELAY_MS : REVIEW_AUTO_FALLBACK_DELAY_MS;
-    const waited = await waitForDelay(delay, token);
+    const waited = await waitForDelay(advanceDelayMs(wordStatus, exampleStatus), token);
     shouldAdvance = waited && options.isCurrent();
   } finally {
+    if (activeToken === token) {
+      clearPreloadedSpeech();
+    }
     finishRun(token);
   }
   if (shouldAdvance) {
@@ -230,10 +251,20 @@ export function cancelReviewAutoAdvance(options?: { stopAudio?: boolean }): void
   const cancelWait = cancelPendingWait;
   cancelPendingWait = null;
   cancelWait?.();
-  if (wasActive && hadAudio && options?.stopAudio) {
-    stopSpeech();
+  if (wasActive && hadAudio) {
+    if (options?.stopAudio) {
+      stopSpeech();
+    } else {
+      clearPreloadedSpeech();
+    }
   }
 }
+
+onSpeechAudioInterrupted(() => {
+  if (active && activeHasAudio) {
+    cancelReviewAutoAdvance({ stopAudio: false });
+  }
+});
 
 onSignOut(() => {
   cancelReviewAutoAdvance({ stopAudio: true });

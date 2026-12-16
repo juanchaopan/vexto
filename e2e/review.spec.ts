@@ -1,12 +1,15 @@
 import { expect as baseExpect, test, type Page, type TestInfo } from '@playwright/test';
+import { storageOriginFromEnv } from '../src/lib/storage/object-storage.ts';
 import { ensureClerkUser, signInAndOpen, testEmail } from './support/clerk.ts';
 import { inviteMember } from './support/members.ts';
 import {
   DEMO_WORDS,
   RESILIENT,
   seedReviewCard,
+  seedSpeechAudio,
   STICKY,
   type ReviewCardSeed,
+  type SeededSpeechAudio,
 } from './support/review-cards.ts';
 import {
   beginSpeakHold,
@@ -813,17 +816,19 @@ async function expectBothFailuresFallbackAdvance(
   nextMeaningZh: string,
 ): Promise<void> {
   await expect
-    .poll(() =>
-      playbackRequests
-        .filter((request) => request.cardId === cardId)
-        .map((request) => request.kind),
+    .poll(
+      () =>
+        playbackRequests
+          .filter((request) => request.cardId === cardId)
+          .map((request) => request.kind),
+      { intervals: [50] },
     )
     .toEqual(['card-word', 'card-example']);
-  const failedAt = Date.now();
+  const failedAt = performance.now();
   await checkUi();
   expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
   await expect(shown(page).getByText(nextMeaningZh, { exact: true })).toBeVisible();
-  expect(Date.now() - failedAt).toBeGreaterThanOrEqual(1100);
+  expect(performance.now() - failedAt).toBeGreaterThanOrEqual(1100);
 }
 
 async function expectCloseStopsActivePlayback(
@@ -1113,16 +1118,16 @@ test('Translate submits options immediately, supports empty submit, timed auto-a
   } finally {
     releaseSubmit();
   }
-  const correctSubmittedAt = Date.now();
+  const correctSubmittedAt = performance.now();
   await expect(
     shown(page).getByText('Correct · Next review in 4 days', { exact: true }),
   ).toBeVisible();
   await expect(topBar(page, 8, 0)).toBeVisible();
   await expect(shown(page).locator('p[lang="en"]')).toHaveText(CURRANT.lemma);
-  expect(Date.now() - correctSubmittedAt).toBeGreaterThanOrEqual(650);
+  expect(performance.now() - correctSubmittedAt).toBeGreaterThanOrEqual(650);
 
   // 2. Empty submit via Submit button judges incorrect without toast or red option marks, then auto-advances after ~1500 ms.
-  const emptyButtonSubmittedAt = Date.now();
+  const emptyButtonSubmittedAt = performance.now();
   await button(page, 'Submit').click();
   await expect(
     shown(page).getByText(`${CURRANT.meaningZh} · Try again in 10 mins`, { exact: true }),
@@ -1132,7 +1137,7 @@ test('Translate submits options immediately, supports empty submit, timed auto-a
   await expectEmptyTranslateOptionsUnmarked(page);
   await expect(topBar(page, 7, 0)).toBeVisible();
   await expect(shown(page).locator('p[lang="en"]')).toHaveText(STICKY.lemma);
-  expect(Date.now() - emptyButtonSubmittedAt).toBeGreaterThanOrEqual(1300);
+  expect(performance.now() - emptyButtonSubmittedAt).toBeGreaterThanOrEqual(1300);
 
   // 3. Switching examples (ArrowRight) during the auto-advance wait cancels auto-advance until pressing Enter.
   await expect(shown(page).getByText('1 / 2')).toBeVisible();
@@ -1259,7 +1264,7 @@ test('Translate submits options immediately, supports empty submit, timed auto-a
   await expect(page.getByRole('heading', { name: 'Translate', level: 1 })).toBeVisible();
   await expect(shown(page).locator('p[lang="en"]')).toHaveText(GRADUALLY.lemma);
 
-  const emptyEnterSubmittedAt = Date.now();
+  const emptyEnterSubmittedAt = performance.now();
   await page.keyboard.press('Enter');
   await expect(
     shown(page).getByText(`${GRADUALLY.meaningZh} · Try again in 10 mins`, { exact: true }),
@@ -1270,7 +1275,7 @@ test('Translate submits options immediately, supports empty submit, timed auto-a
   await expect(topBar(page, 0, 0)).toBeVisible();
   await expect(shown(page).getByText('No reviews due.')).toBeVisible();
   await expect(shown(page).getByText('Next review in 10 mins.')).toBeVisible();
-  expect(Date.now() - emptyEnterSubmittedAt).toBeGreaterThanOrEqual(1300);
+  expect(performance.now() - emptyEnterSubmittedAt).toBeGreaterThanOrEqual(1300);
 
   expect(playbackRequestCount).toBe(0);
 });
@@ -2642,4 +2647,572 @@ test('desktop keyboard shortcuts drive Speak, Spell and Translate reviews withou
   await page.keyboard.press('Shift+Escape');
   await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
   await expect(page.locator('[data-review-mode="translate"]')).toBeFocused();
+});
+
+// Dedicated vocabulary cards for pre-signed review audio and fallback E2E coverage so their
+// site-wide `audio_assets` rows never collide with cards used by other parallel tests.
+const LANTERN: ReviewCardSeed = {
+  lemma: 'lantern',
+  pos: 'noun',
+  meaningZh: '灯笼；提灯',
+  acceptedForms: ['lantern', 'lanterns'],
+  examples: [
+    'A warm lantern lit the stone path behind the cottage.',
+    'Each brass lantern glowed softly in the evening mist.',
+  ],
+  wrongMeanings: ['河流；水流', '季节；时节', '工具；器具'],
+};
+
+const HARBOR: ReviewCardSeed = {
+  lemma: 'harbor',
+  pos: 'noun',
+  meaningZh: '港口；避风港',
+  acceptedForms: ['harbor', 'harbors'],
+  examples: [
+    'Fishing boats returned to the quiet harbor before dawn.',
+    'A tall lighthouse marks the narrow harbor entrance.',
+  ],
+  wrongMeanings: ['高原；台地', '沙漠；荒漠', '森林；林地'],
+};
+
+const MEADOW: ReviewCardSeed = {
+  lemma: 'meadow',
+  pos: 'noun',
+  meaningZh: '草地；牧场',
+  acceptedForms: ['meadow', 'meadows'],
+  examples: [
+    'Wildflowers spread across the sunny meadow after rain.',
+    'Cattle grazed peacefully along the green meadow edge.',
+  ],
+  wrongMeanings: ['桥梁；桥身', '隧道；地道', '码头；船坞'],
+};
+
+const COMPASS: ReviewCardSeed = {
+  lemma: 'compass',
+  pos: 'noun',
+  meaningZh: '指南针；罗盘',
+  acceptedForms: ['compass', 'compasses'],
+  examples: [
+    'Her pocket compass pointed north through the dense fog.',
+    'Sailors relied on a steady compass across open water.',
+  ],
+  wrongMeanings: ['钟表；计时器', '秤砣；天平', '卷尺；标尺'],
+};
+
+const ORCHARD: ReviewCardSeed = {
+  lemma: 'orchard',
+  pos: 'noun',
+  meaningZh: '果园',
+  acceptedForms: ['orchard', 'orchards'],
+  examples: ['Sweet apples ripened throughout the hillside orchard in autumn.'],
+  wrongMeanings: ['池塘；水洼', '矿井；矿场', '车站；站点'],
+};
+
+const CANYON: ReviewCardSeed = {
+  lemma: 'canyon',
+  pos: 'noun',
+  meaningZh: '峡谷',
+  acceptedForms: ['canyon', 'canyons'],
+  examples: ['Red cliffs rose high above the winding canyon floor.'],
+  wrongMeanings: ['海湾；港湾', '岛屿；海岛', '瀑布；飞瀑'],
+};
+
+function cardDueInSpeakAndSpell(
+  card: ReviewCardSeed,
+  round: number,
+  dueInMinutes: number,
+): ReviewCardSeed {
+  return {
+    ...card,
+    progress: {
+      speak: { round, dueInMinutes },
+      spell: { round, dueInMinutes },
+      translate: complete,
+    },
+  };
+}
+
+type VerdictAudioItem = {
+  url: string;
+  expiresAt: string;
+  durationMs: number;
+};
+
+type VerdictAudio = {
+  word?: VerdictAudioItem;
+  examples?: Record<string, VerdictAudioItem>;
+};
+
+type VerdictPayload = {
+  result: 'correct' | 'incorrect' | 'invalid';
+  answer?: string;
+  audio?: VerdictAudio;
+};
+
+function requiredStorageOrigin(): string {
+  const origin = storageOriginFromEnv();
+  expect(origin).toBeTruthy();
+  const parsed = new URL(origin!);
+  expect(parsed.pathname).toBe('/');
+  expect(parsed.username).toBe('');
+  expect(parsed.password).toBe('');
+  expect(parsed.search).toBe('');
+  return origin!;
+}
+
+async function readHeadPreconnectHrefs(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    Array.from(document.head.querySelectorAll('link[rel="preconnect"]'), (el) =>
+      el.getAttribute('href'),
+    ).filter((href): href is string => href !== null),
+  );
+}
+
+async function seedReadyCardAudio(card: ReviewCardSeed): Promise<{
+  word: SeededSpeechAudio;
+  examples: SeededSpeechAudio[];
+}> {
+  const word = await seedSpeechAudio(card.lemma, { state: 'ready', durationMs: 300 });
+  const examples: SeededSpeechAudio[] = [];
+  for (const example of card.examples) {
+    examples.push(await seedSpeechAudio(example, { state: 'ready', durationMs: 300 }));
+  }
+  return { word, examples };
+}
+
+async function captureVerdict(
+  page: Page,
+  endpoint: '/api/review/speak' | '/api/review/submit',
+  trigger: () => Promise<void>,
+): Promise<VerdictPayload> {
+  const responsePromise = page.waitForResponse(
+    (response) =>
+      response.url().includes(endpoint) &&
+      response.request().method() === 'POST' &&
+      response.status() === 200,
+  );
+  await trigger();
+  const payload = (await (await responsePromise).json()) as { data: VerdictPayload };
+  return payload.data;
+}
+
+function trackMediaPlaybackPosts(page: Page): PlaybackLocator[] {
+  const calls: PlaybackLocator[] = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/api/media/playback') && request.method() === 'POST') {
+      calls.push(request.postDataJSON() as PlaybackLocator);
+    }
+  });
+  return calls;
+}
+
+async function speakBySpaceKey(page: Page, holdMs = 350): Promise<void> {
+  const hold = button(page, 'Hold to speak');
+  await expect(hold).toBeEnabled();
+  await hold.focus();
+  await page.keyboard.down(' ');
+  await expect(shown(page).getByText(/Recording… 0:00/)).toBeVisible();
+  if (holdMs > 0) {
+    await page.waitForTimeout(holdMs);
+  }
+  await page.keyboard.up(' ');
+}
+
+function expectPresignedUrlFor(item: VerdictAudioItem | undefined, origin: string, key: string) {
+  expect(item).toBeDefined();
+  expect(item!.url.startsWith(`${origin}/`)).toBe(true);
+  expect(item!.url).toContain(key);
+  expect(Date.parse(item!.expiresAt)).toBeGreaterThan(Date.now());
+  expect(item!.durationMs).toBeGreaterThan(0);
+}
+
+test('Speak and Spell pages emit S3 <link rel="preconnect"> in <head> while Translate omits it', async ({
+  page: signInPage,
+}, testInfo) => {
+  const origin = requiredStorageOrigin();
+  const bucket = process.env.S3_BUCKET ?? '';
+  const page = await memberWithCards(signInPage, 'review-preconnect', testInfo);
+
+  for (const [path, heading] of [
+    ['/review/speak', 'Speak'],
+    ['/review/spell', 'Spell'],
+  ] as const) {
+    await page.goto(path);
+    await expect(page.getByRole('heading', { name: heading, level: 1 })).toBeVisible();
+    const hrefs = await readHeadPreconnectHrefs(page);
+    expect(hrefs).toContain(origin);
+    if (bucket) {
+      expect(hrefs.some((href) => href.includes(bucket))).toBe(false);
+    }
+  }
+
+  await page.goto('/review/translate');
+  await expect(page.getByRole('heading', { name: 'Translate', level: 1 })).toBeVisible();
+  const translateHrefs = await readHeadPreconnectHrefs(page);
+  expect(translateHrefs).not.toContain(origin);
+});
+
+test('Speak and Spell auto-play ready verdict audio from S3 and auto-advance with zero POST /api/media/playback calls', async ({
+  page: signInPage,
+}, testInfo) => {
+  const origin = requiredStorageOrigin();
+  const lanternAudio = await seedReadyCardAudio(LANTERN);
+  const harborAudio = await seedReadyCardAudio(HARBOR);
+
+  const page = await memberWithCards(signInPage, 'review-ready-audio', testInfo, [
+    cardDueInSpeakAndSpell(LANTERN, 2, -60),
+    cardDueInSpeakAndSpell(HARBOR, 1, -50),
+  ]);
+
+  const playbackPosts = trackMediaPlaybackPosts(page);
+  const fetchedStorageKeys = new Set<string>();
+  page.on('response', (response) => {
+    if (response.url().startsWith(`${origin}/`) && response.ok()) {
+      fetchedStorageKeys.add(new URL(response.url()).pathname);
+    }
+  });
+
+  // 1. Speak: verdict attaches ready word and example presigned URLs; real audio plays word ->
+  // selected 2nd example -> auto-advances to HARBOR, then empty Enter submit auto-advances to empty.
+  const speakFirst = await captureNextReviewQuestion<{ cardId: string; exampleIds: string[] }>(
+    page,
+    () => page.getByRole('button', { name: 'Speak, 2 due, 0 new' }).click(),
+  );
+  await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
+  await expect(shown(page).getByText(LANTERN.meaningZh, { exact: true })).toBeVisible();
+  await installSpeakRecorder(page, [
+    { kind: 'clip', payload: 'transcript:Lantern.', durationSeconds: 1.5 },
+  ]);
+
+  await button(page, 'Next example').click();
+  await expect(shown(page).getByText('2 / 2')).toBeVisible();
+  const speakLanternVerdict = await captureVerdict(page, '/api/review/speak', () =>
+    speakBySpaceKey(page, 0),
+  );
+  expect(speakLanternVerdict.result).toBe('correct');
+  expectPresignedUrlFor(speakLanternVerdict.audio?.word, origin, lanternAudio.word.objectKey);
+  expectPresignedUrlFor(
+    speakLanternVerdict.audio?.examples?.[speakFirst.exampleIds[1]],
+    origin,
+    lanternAudio.examples[1].objectKey,
+  );
+  await expect(shown(page).getByText(HARBOR.meaningZh, { exact: true })).toBeVisible();
+  expect([...fetchedStorageKeys].some((path) => path.includes(lanternAudio.word.objectKey))).toBe(
+    true,
+  );
+  expect(
+    [...fetchedStorageKeys].some((path) => path.includes(lanternAudio.examples[1].objectKey)),
+  ).toBe(true);
+
+  const speakHarborVerdict = await captureVerdict(page, '/api/review/speak', () =>
+    page.keyboard.press('Enter'),
+  );
+  expect(speakHarborVerdict.result).toBe('incorrect');
+  expectPresignedUrlFor(speakHarborVerdict.audio?.word, origin, harborAudio.word.objectKey);
+  expect(Object.keys(speakHarborVerdict.audio?.examples ?? {})).toHaveLength(2);
+  await expect(shown(page).getByText('No reviews due.')).toBeVisible();
+  await expect(shown(page).getByText(/Next review in (10|11) mins\./)).toBeVisible();
+  expect(playbackPosts).toEqual([]);
+  await close(page);
+
+  // 2. Spell: verdict attaches ready word and example presigned URLs; real audio plays and
+  // auto-advances through both cards to No reviews due with zero /api/media/playback calls.
+  await page.goto('/vocabulary');
+  await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
+  const spellFirst = await captureNextReviewQuestion<{
+    cardId: string;
+    examples: { id: string }[];
+  }>(page, () => page.getByRole('button', { name: 'Spell, 2 due, 0 new' }).click());
+  await expect(page.getByRole('heading', { name: 'Spell', level: 1 })).toBeVisible();
+  await expect(shown(page).getByText(LANTERN.meaningZh, { exact: true })).toBeVisible();
+
+  const answer = shown(page).getByRole('textbox', { name: 'Your answer' });
+  await answer.fill('lantern');
+  const spellLanternVerdict = await captureVerdict(page, '/api/review/submit', () =>
+    page.keyboard.press('Enter'),
+  );
+  expect(spellLanternVerdict.result).toBe('correct');
+  expectPresignedUrlFor(spellLanternVerdict.audio?.word, origin, lanternAudio.word.objectKey);
+  expectPresignedUrlFor(
+    spellLanternVerdict.audio?.examples?.[spellFirst.examples[0].id],
+    origin,
+    lanternAudio.examples[0].objectKey,
+  );
+  await expect(shown(page).getByText(HARBOR.meaningZh, { exact: true })).toBeVisible();
+
+  await answer.fill('harbor');
+  const spellHarborVerdict = await captureVerdict(page, '/api/review/submit', () =>
+    button(page, 'Submit').click(),
+  );
+  expect(spellHarborVerdict.result).toBe('correct');
+  expectPresignedUrlFor(spellHarborVerdict.audio?.word, origin, harborAudio.word.objectKey);
+  await expect(shown(page).getByText('No reviews due.')).toBeVisible();
+  expect(playbackPosts).toEqual([]);
+  await expect(shown(page).getByRole('alert')).toHaveCount(0);
+  await expect(page.locator('div[role="status"][aria-live="polite"]')).toBeEmpty();
+});
+
+async function runPartialAudioFallbackFlow(params: {
+  page: Page;
+  mode: 'speak' | 'spell';
+  origin: string;
+  orchardId: string;
+  canyonId: string;
+  orchardWordKey: string;
+  canyonExampleKey: string;
+  playbackRequests: PlaybackLocator[];
+  submitOrchard: () => Promise<VerdictPayload>;
+  submitCanyon: () => Promise<VerdictPayload>;
+  checkUi: () => Promise<void>;
+}): Promise<void> {
+  const { page, mode, origin, orchardId, canyonId, playbackRequests } = params;
+  const endpointHeading = mode === 'speak' ? 'Speak' : 'Spell';
+  const entryButton = page.getByRole('button', { name: `${endpointHeading}, 2 due, 0 new` });
+  const firstQuestion = await captureNextReviewQuestion<{
+    cardId: string;
+    exampleIds?: string[];
+    examples?: { id: string }[];
+  }>(page, () => entryButton.click());
+  const orchardExampleId = firstQuestion.exampleIds?.[0] ?? firstQuestion.examples?.[0]?.id ?? '';
+  expect(orchardExampleId).toBeTruthy();
+  await expect(page.getByRole('heading', { name: endpointHeading, level: 1 })).toBeVisible();
+  await expect(shown(page).getByText(ORCHARD.meaningZh, { exact: true })).toBeVisible();
+
+  // ORCHARD: word is ready (verdict presigned), example is pending (omitted -> fallback POST).
+  const orchardVerdict = await params.submitOrchard();
+  expectPresignedUrlFor(orchardVerdict.audio?.word, origin, params.orchardWordKey);
+  expect(orchardVerdict.audio?.examples).toBeUndefined();
+  await expectActiveAudio(page, orchardVerdict.audio!.word!.url);
+  expect(playbackRequests).toEqual([]);
+  await finishLastAudioPlayback(page);
+  await expectActiveAudio(page, exampleAudioUrl(orchardId, orchardExampleId));
+  expect(playbackRequests).toEqual([
+    { kind: 'card-example', cardId: orchardId, exampleId: orchardExampleId },
+  ]);
+  await params.checkUi();
+  await finishLastAudioPlayback(page);
+  await expect(shown(page).getByText(CANYON.meaningZh, { exact: true })).toBeVisible();
+
+  // CANYON: word is missing (omitted -> fallback POST), example is ready (verdict presigned).
+  const canyonVerdict = await params.submitCanyon();
+  expect(canyonVerdict.audio?.word).toBeUndefined();
+  const canyonExampleAudio = Object.values(canyonVerdict.audio?.examples ?? {})[0];
+  expectPresignedUrlFor(canyonExampleAudio, origin, params.canyonExampleKey);
+  await expectActiveAudio(page, wordAudioUrl(canyonId));
+  expect(playbackRequests).toEqual([
+    { kind: 'card-example', cardId: orchardId, exampleId: orchardExampleId },
+    { kind: 'card-word', cardId: canyonId },
+  ]);
+  await finishLastAudioPlayback(page);
+  await expectActiveAudio(page, canyonExampleAudio!.url);
+  expect(playbackRequests).toEqual([
+    { kind: 'card-example', cardId: orchardId, exampleId: orchardExampleId },
+    { kind: 'card-word', cardId: canyonId },
+  ]);
+  await params.checkUi();
+  await finishLastAudioPlayback(page);
+  await expect(shown(page).getByText('No reviews due.')).toBeVisible();
+}
+
+test('Speak and Spell fall back to POST /api/media/playback only for pending or missing audio without error UI', async ({
+  page: signInPage,
+}, testInfo) => {
+  const origin = requiredStorageOrigin();
+  const orchardWord = await seedSpeechAudio(ORCHARD.lemma, { state: 'ready', durationMs: 300 });
+  await seedSpeechAudio(ORCHARD.examples[0], { state: 'pending' });
+  const canyonExample = await seedSpeechAudio(CANYON.examples[0], {
+    state: 'ready',
+    durationMs: 300,
+  });
+
+  const {
+    page,
+    cardIds: [orchardId, canyonId],
+  } = await memberWithSeededCards(signInPage, 'review-unready-fallback', testInfo, [
+    cardDueInSpeakAndSpell(ORCHARD, 2, -60),
+    cardDueInSpeakAndSpell(CANYON, 1, -50),
+  ]);
+
+  const playbackRequests = await routeTestPlayback(page);
+  await installFakeBrowserMic(page, []);
+  await installSpeakRecorder(page, [
+    { kind: 'clip', payload: 'transcript:Orchard.', durationSeconds: 1.5 },
+    { kind: 'clip', payload: 'transcript:Canyon.', durationSeconds: 1.5 },
+  ]);
+
+  await runPartialAudioFallbackFlow({
+    page,
+    mode: 'speak',
+    origin,
+    orchardId,
+    canyonId,
+    orchardWordKey: orchardWord.objectKey,
+    canyonExampleKey: canyonExample.objectKey,
+    playbackRequests,
+    submitOrchard: () =>
+      captureVerdict(page, '/api/review/speak', () => holdAndReleaseSpeak(shown(page))),
+    submitCanyon: () =>
+      captureVerdict(page, '/api/review/speak', () => holdAndReleaseSpeak(shown(page))),
+    checkUi: () => expectNoExtraSpeakAudioUi(page),
+  });
+
+  // Reload Vocabulary so Spell starts with a cold speech URL cache.
+  playbackRequests.length = 0;
+  await page.goto('/vocabulary');
+  await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
+  await installFakeBrowserMic(page, []);
+  const answer = shown(page).getByRole('textbox', { name: 'Your answer' });
+
+  await runPartialAudioFallbackFlow({
+    page,
+    mode: 'spell',
+    origin,
+    orchardId,
+    canyonId,
+    orchardWordKey: orchardWord.objectKey,
+    canyonExampleKey: canyonExample.objectKey,
+    playbackRequests,
+    submitOrchard: async () => {
+      await answer.fill('orchard');
+      return captureVerdict(page, '/api/review/submit', () => button(page, 'Submit').click());
+    },
+    submitCanyon: async () => {
+      await answer.fill('canyon');
+      return captureVerdict(page, '/api/review/submit', () => button(page, 'Submit').click());
+    },
+    checkUi: () => expectNoExtraSpellAudioUi(page),
+  });
+});
+
+async function runPresignedInterruptionFlow(params: {
+  page: Page;
+  mode: 'speak' | 'spell';
+  origin: string;
+  playbackPosts: readonly PlaybackLocator[];
+  submitCard: (lemma: string) => Promise<VerdictPayload>;
+  expectedResult: (lemma: string, wait: string) => string;
+}): Promise<void> {
+  const { page, mode, origin, playbackPosts } = params;
+  const heading = mode === 'speak' ? 'Speak' : 'Spell';
+  await page.getByRole('button', { name: `${heading}, 4 due, 0 new` }).click();
+  await expect(page.getByRole('heading', { name: heading, level: 1 })).toBeVisible();
+  await expect(shown(page).getByText(LANTERN.meaningZh, { exact: true })).toBeVisible();
+
+  // 1. Clicking Next during pre-signed word playback pauses audio and advances without playing example.
+  const lanternVerdict = await params.submitCard(LANTERN.lemma);
+  const lanternWordUrl = lanternVerdict.audio?.word?.url ?? '';
+  expect(lanternWordUrl.startsWith(`${origin}/`)).toBe(true);
+  await expectActiveAudio(page, lanternWordUrl);
+  await button(page, 'Next').click();
+  await expect(shown(page).getByText(HARBOR.meaningZh, { exact: true })).toBeVisible();
+  expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
+  expect((await readFakeAudioStats(page)).pausedSrcs).toContain(lanternWordUrl);
+
+  // 2. Clicking Play example during pre-signed word playback plays the cached presigned example
+  // with zero /api/media/playback calls and cancels auto-advance until manual Next.
+  const harborVerdict = await params.submitCard(HARBOR.lemma);
+  const harborWordUrl = harborVerdict.audio?.word?.url ?? '';
+  const harborExampleUrls = Object.values(harborVerdict.audio?.examples ?? {}).map((e) => e.url);
+  expect(harborWordUrl.startsWith(`${origin}/`)).toBe(true);
+  expect(harborExampleUrls).toHaveLength(2);
+  await expectActiveAudio(page, harborWordUrl);
+  await shown(page).getByRole('button', { name: 'Play the full example' }).click();
+  await expect
+    .poll(async () => {
+      const src = (await readFakeAudioStats(page)).activeSrc;
+      return src !== null && harborExampleUrls.includes(src);
+    })
+    .toBe(true);
+  expect((await readFakeAudioStats(page)).pausedSrcs).toContain(harborWordUrl);
+  await finishLastAudioPlayback(page);
+  await page.waitForTimeout(600);
+  await expect(shown(page).getByText(HARBOR.meaningZh, { exact: true })).toBeVisible();
+  await expect(
+    shown(page).getByText(params.expectedResult(HARBOR.lemma, '2 days'), { exact: true }),
+  ).toBeVisible();
+  await button(page, 'Next').click();
+  await expect(shown(page).getByText(MEADOW.meaningZh, { exact: true })).toBeVisible();
+
+  // 3. Switching example during pre-signed word playback pauses audio and cancels auto-advance.
+  const meadowVerdict = await params.submitCard(MEADOW.lemma);
+  const meadowWordUrl = meadowVerdict.audio?.word?.url ?? '';
+  expect(meadowWordUrl.startsWith(`${origin}/`)).toBe(true);
+  await expectActiveAudio(page, meadowWordUrl);
+  await button(page, 'Next example').click();
+  await expect(shown(page).getByText('2 / 2')).toBeVisible();
+  expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
+  expect((await readFakeAudioStats(page)).pausedSrcs).toContain(meadowWordUrl);
+  await page.waitForTimeout(600);
+  await expect(shown(page).getByText(MEADOW.meaningZh, { exact: true })).toBeVisible();
+  await expect(
+    shown(page).getByText(params.expectedResult(MEADOW.lemma, '2 days'), { exact: true }),
+  ).toBeVisible();
+  await button(page, 'Next').click();
+  await expect(shown(page).getByText(COMPASS.meaningZh, { exact: true })).toBeVisible();
+
+  // 4. Leaving the review page during pre-signed word playback pauses audio and cancels auto-advance.
+  const compassVerdict = await params.submitCard(COMPASS.lemma);
+  const compassWordUrl = compassVerdict.audio?.word?.url ?? '';
+  expect(compassWordUrl.startsWith(`${origin}/`)).toBe(true);
+  await expectActiveAudio(page, compassWordUrl);
+  await close(page);
+  expect((await readFakeAudioStats(page)).activeSrc).toBeNull();
+  expect((await readFakeAudioStats(page)).pausedSrcs).toContain(compassWordUrl);
+  await page.waitForTimeout(400);
+  await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
+  expect(playbackPosts).toEqual([]);
+}
+
+test('manual Next, Play example, example switch, and leaving cleanly interrupt pre-signed playback in Speak and Spell', async ({
+  page: signInPage,
+}, testInfo) => {
+  const origin = requiredStorageOrigin();
+  for (const card of [LANTERN, HARBOR, MEADOW, COMPASS]) {
+    await seedReadyCardAudio(card);
+  }
+
+  const page = await memberWithCards(signInPage, 'review-presigned-interrupt', testInfo, [
+    cardDueInSpeakAndSpell(LANTERN, 2, -60),
+    cardDueInSpeakAndSpell(HARBOR, 1, -50),
+    cardDueInSpeakAndSpell(MEADOW, 1, -40),
+    cardDueInSpeakAndSpell(COMPASS, 1, -30),
+  ]);
+
+  const playbackPosts = trackMediaPlaybackPosts(page);
+  await installFakeBrowserMic(page, []);
+  await installSpeakRecorder(page, [
+    { kind: 'clip', payload: 'transcript:Lantern.', durationSeconds: 1.5 },
+    { kind: 'clip', payload: 'transcript:Harbor.', durationSeconds: 1.5 },
+    { kind: 'clip', payload: 'transcript:Meadow.', durationSeconds: 1.5 },
+    { kind: 'clip', payload: 'transcript:Compass.', durationSeconds: 1.5 },
+  ]);
+
+  await runPresignedInterruptionFlow({
+    page,
+    mode: 'speak',
+    origin,
+    playbackPosts,
+    submitCard: () =>
+      captureVerdict(page, '/api/review/speak', () => holdAndReleaseSpeak(shown(page))),
+    expectedResult: (lemma, wait) => `Correct · ${lemma} · Next review in ${wait}`,
+  });
+
+  await page.goto('/vocabulary');
+  await expect(page.getByRole('heading', { name: 'Vocabulary', level: 1 })).toBeVisible();
+  await installFakeBrowserMic(page, []);
+  const answer = shown(page).getByRole('textbox', { name: 'Your answer' });
+
+  await runPresignedInterruptionFlow({
+    page,
+    mode: 'spell',
+    origin,
+    playbackPosts,
+    submitCard: async (lemma) => {
+      await answer.fill(lemma);
+      return captureVerdict(page, '/api/review/submit', () => button(page, 'Submit').click());
+    },
+    expectedResult: (_lemma, wait) => `Correct · Next review in ${wait}`,
+  });
+
+  expect(playbackPosts).toEqual([]);
 });

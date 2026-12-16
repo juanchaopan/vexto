@@ -7,6 +7,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
+import { pauseAllAudio, takeAudioFocus } from '../../../lib/ui/audio-focus.ts';
 import {
   provideLookup,
   type LookupTarget,
@@ -937,5 +938,27 @@ describe('the Translate review', () => {
     expect(screen.getByText('1 / 2')).toBeVisible();
     expect(openSelectionTool).not.toHaveBeenCalled();
     expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it('keeps Translate silent auto-advance running when another audio takes focus or pauseAllAudio runs', async () => {
+    const sent = standIn(
+      fetchMock,
+      translateDeck(['card-1', 'resilient'], ['card-2', 'tenacious']),
+      submitRoute(() => resultAnswer({ answer: MEANING, round: 1 })),
+    );
+    renderWithCache(reviewPage('translate'));
+    await findLemma('resilient');
+
+    await userEvent.click(option(MEANING));
+    expect(await screen.findByText('Correct · Next review in 1 day')).toBeVisible();
+
+    const articleHolder = { pause: vi.fn() };
+    act(() => {
+      takeAudioFocus(articleHolder);
+      pauseAllAudio();
+    });
+
+    expect(await findLemma('tenacious', TRANSLATE_AUTO_ADVANCE_CORRECT_MS + 1000)).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(2);
   });
 });

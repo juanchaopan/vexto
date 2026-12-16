@@ -15,6 +15,7 @@ import {
   speechConfig,
   speechVersionOf,
   type SpeechConfig,
+  type SpeechVersion,
 } from '../../../lib/config/speech-config.ts';
 import { getDatabase, type Database } from '../../../lib/db/client.ts';
 import { errorFields, log } from '../../../lib/log.ts';
@@ -22,6 +23,7 @@ import { objectStorageFromEnv, type ObjectStorage } from '../../../lib/storage/o
 import { objectUrlsFromEnv, type ObjectUrls } from '../../../lib/storage/presigned-url.ts';
 import {
   findLiveAudio,
+  findReadyAudioByCacheKeys,
   markAudioReady,
   normalizeSpeechText,
   SPEECH_TEXT_MAX_LENGTH,
@@ -220,6 +222,103 @@ export async function signedPlayback(
   const expiresAt = playbackExpiry(services.now());
   const url = await services.urls.getUrl(audio.objectKey, PLAYBACK_URL_SECONDS);
   return { url, expiresAt, durationMs: audio.durationMs };
+}
+
+export type CardSpeechTarget = {
+  lemma: string;
+  examples: readonly { id: string; text: string }[];
+};
+
+export type CardSpeechPlayback = {
+  word?: Playback;
+  examples?: Record<string, Playback>;
+};
+
+export type ReadyPlaybackServices = Pick<PlaybackServices, 'database' | 'urls' | 'config' | 'now'>;
+
+function readyPlaybackServices(services?: ReadyPlaybackServices): ReadyPlaybackServices {
+  if (services) {
+    return services;
+  }
+  return {
+    database: getDatabase(),
+    urls: sharedBucketClients().urls,
+    config: speechConfig,
+    now: () => new Date(),
+  };
+}
+
+function validSpeechCacheKey(text: string, version: SpeechVersion): string | null {
+  const normalized = normalizeSpeechText(text);
+  if (normalized === '' || normalized.length > SPEECH_TEXT_MAX_LENGTH) {
+    return null;
+  }
+  return speechCacheKey(normalized, version);
+}
+
+function buildCardSpeechPlayback(
+  wordKey: string | null,
+  exampleKeys: readonly { id: string; key: string | null }[],
+  signedByKey: ReadonlyMap<string, Playback>,
+): CardSpeechPlayback | undefined {
+  const word = wordKey ? signedByKey.get(wordKey) : undefined;
+  const examples: Record<string, Playback> = {};
+  let hasExamples = false;
+  for (const example of exampleKeys) {
+    const signed = example.key ? signedByKey.get(example.key) : undefined;
+    if (signed) {
+      examples[example.id] = signed;
+      hasExamples = true;
+    }
+  }
+  if (!word && !hasExamples) {
+    return undefined;
+  }
+  return {
+    ...(word ? { word } : {}),
+    ...(hasExamples ? { examples } : {}),
+  };
+}
+
+/**
+ * Looks up already-ready speech audio for a card's lemma and examples in one read-only query and
+ * locally signs ten-minute playback URLs. Never inserts `pending` rows, calls `vexto-tts` or
+ * writes `usage_records`; items without ready audio are omitted, and `undefined` is returned when
+ * neither the word nor any example is ready.
+ */
+export async function readyCardSpeechPlaybacks(
+  target: CardSpeechTarget,
+  services?: ReadyPlaybackServices,
+): Promise<CardSpeechPlayback | undefined> {
+  const resolved = readyPlaybackServices(services);
+  const version = speechVersionOf(resolved.config);
+  const wordKey = validSpeechCacheKey(target.lemma, version);
+  const exampleKeys = target.examples.map((example) => ({
+    id: example.id,
+    key: validSpeechCacheKey(example.text, version),
+  }));
+  const cacheKeys = [wordKey, ...exampleKeys.map((example) => example.key)].filter(
+    (key): key is string => key !== null,
+  );
+  if (cacheKeys.length === 0) {
+    return undefined;
+  }
+
+  const readyByKey = await findReadyAudioByCacheKeys(resolved.database, cacheKeys);
+  if (readyByKey.size === 0) {
+    return undefined;
+  }
+
+  const expiresAt = playbackExpiry(resolved.now());
+  const signedByKey = new Map<string, Playback>();
+  await Promise.all(
+    [...readyByKey.entries()].map(async ([cacheKey, row]) => {
+      const url = await resolved.urls.getUrl(row.objectKey, PLAYBACK_URL_SECONDS);
+      signedByKey.set(cacheKey, { url, expiresAt, durationMs: row.durationMs });
+    }),
+  );
+
+  return buildCardSpeechPlayback(wordKey, exampleKeys, signedByKey);
 }
 
 /**

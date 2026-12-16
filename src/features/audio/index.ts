@@ -18,11 +18,13 @@ export {
   deletePendingAudio,
   deleteRetiringAudioRow,
   findLiveAudio,
+  findReadyAudioByCacheKeys,
   markAudioReady,
   retirePendingAudioRow,
   type AudioVersion,
   type ClaimedAudioRow,
   type LiveAudioRow,
+  type ReadyAudioRow,
 } from './server/audio-rows.ts';
 export {
   deleteRetiringAudio,

@@ -9,6 +9,12 @@ export {
   reviewCountsResult,
   speakAnswerResult,
   submitAnswerResult,
+  type ReviewAudio,
+  type ReviewAudioLookup,
+  type ReviewAudioPlayback,
+  type ReviewSubmitDependencies,
+  type SpeakReviewDependencies,
 } from './server/review-api.ts';
+export type { CardSpeechTexts } from './server/review-queries.ts';
 export { speakRequest, submitRequest } from './server/review-request.ts';
 export { ReviewScreen } from './ui/review-screen.tsx';
