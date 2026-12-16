@@ -1,4 +1,3 @@
-import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { createHash, randomUUID } from 'node:crypto';
 import type postgres from 'postgres';
 import {
@@ -12,8 +11,7 @@ import { fakeMp3, TEST_SAMPLE_RATE } from '../../src/features/speech/testing.ts'
 import { speechConfig, speechVersionOf } from '../../src/lib/config/speech-config.ts';
 import {
   IMMUTABLE_AUDIO_CACHE_CONTROL,
-  s3ClientFor,
-  storageSettingsFromEnv,
+  objectStorageFromEnv,
 } from '../../src/lib/storage/object-storage.ts';
 import demo from './demo-vocabulary.json' with { type: 'json' };
 import { withDatabase } from './members.ts';
@@ -72,6 +70,7 @@ export const DEMO_WORDS: readonly ReviewCardSeed[] = demo.words;
 export const MORE_DEMO_WORDS: readonly ReviewCardSeed[] = demo.moreWords;
 
 const MODES = ['speak', 'spell', 'translate'] as const;
+const storage = objectStorageFromEnv();
 
 async function insertCard(sql: postgres.Sql, email: string, seed: ReviewCardSeed, from: Date) {
   const forms = seed.acceptedForms ?? [seed.lemma];
@@ -177,44 +176,30 @@ export async function seedSpeechAudio(
 
     const id = randomUUID();
     const objectKey = speechObjectKey(id);
+    let byteSize: number | null = null;
+    let duration: number | null = null;
     if (state === 'ready') {
       const body = fakeMp3(
         Math.ceil((durationMs / 1000) * TEST_SAMPLE_RATE),
         'AI-generated voice (test)',
       );
-      const settings = storageSettingsFromEnv();
-      await s3ClientFor(settings).send(
-        new PutObjectCommand({
-          Bucket: settings.bucket,
-          Key: objectKey,
-          Body: body,
-          ContentType: AUDIO_CONTENT_TYPE,
-          CacheControl: IMMUTABLE_AUDIO_CACHE_CONTROL,
-        }),
-      );
-      const [inserted] = await sql<{ id: string; object_key: string }[]>`
-        INSERT INTO audio_assets
-          (id, cache_key, object_key, state, byte_size, duration_ms, voice, model_revision, encoding)
-        VALUES
-          (${id}, ${cacheKey}, ${objectKey}, 'ready', ${body.byteLength}, ${durationMs},
-           ${version.voice}, ${version.modelRevision}, ${version.encoding})
-        ON CONFLICT (cache_key) WHERE state <> 'retiring' DO NOTHING
-        RETURNING id, object_key`;
-      if (inserted) {
-        return { id: inserted.id, objectKey: inserted.object_key };
-      }
-    } else {
-      const [inserted] = await sql<{ id: string; object_key: string }[]>`
-        INSERT INTO audio_assets
-          (id, cache_key, object_key, state, voice, model_revision, encoding)
-        VALUES
-          (${id}, ${cacheKey}, ${objectKey}, 'pending',
-           ${version.voice}, ${version.modelRevision}, ${version.encoding})
-        ON CONFLICT (cache_key) WHERE state <> 'retiring' DO NOTHING
-        RETURNING id, object_key`;
-      if (inserted) {
-        return { id: inserted.id, objectKey: inserted.object_key };
-      }
+      await storage.putObject(objectKey, body, AUDIO_CONTENT_TYPE, {
+        cacheControl: IMMUTABLE_AUDIO_CACHE_CONTROL,
+      });
+      byteSize = body.byteLength;
+      duration = durationMs;
+    }
+
+    const [inserted] = await sql<{ id: string; object_key: string }[]>`
+      INSERT INTO audio_assets
+        (id, cache_key, object_key, state, byte_size, duration_ms, voice, model_revision, encoding)
+      VALUES
+        (${id}, ${cacheKey}, ${objectKey}, ${state}, ${byteSize}, ${duration},
+         ${version.voice}, ${version.modelRevision}, ${version.encoding})
+      ON CONFLICT (cache_key) WHERE state <> 'retiring' DO NOTHING
+      RETURNING id, object_key`;
+    if (inserted) {
+      return { id: inserted.id, objectKey: inserted.object_key };
     }
 
     const [winner] = await sql<{ id: string; object_key: string }[]>`

@@ -109,11 +109,12 @@ async function playStep(
 
 async function playExampleStep(
   token: number,
-  options: ReviewAutoAdvanceOptions,
+  queryClient: QueryClient,
+  exampleLocator: SpeechLocator | undefined,
   wordPlayed: boolean,
   isRunCurrent: () => boolean,
 ): Promise<StepStatus> {
-  if (options.exampleId === null) {
+  if (!exampleLocator) {
     return 'failed';
   }
   if (wordPlayed && !(await waitForDelay(REVIEW_AUTO_STEP_DELAY_MS, token))) {
@@ -122,11 +123,7 @@ async function playExampleStep(
   if (!isRunCurrent()) {
     return 'stop';
   }
-  return playStep(
-    options.queryClient,
-    { kind: 'card-example', cardId: options.cardId, exampleId: options.exampleId },
-    isRunCurrent,
-  );
+  return playStep(queryClient, exampleLocator, isRunCurrent);
 }
 
 function exampleLocatorOf(
@@ -166,7 +163,8 @@ async function runReviewAutoAdvance(
 
     const exampleStatus = await playExampleStep(
       token,
-      options,
+      options.queryClient,
+      exampleLocator,
       wordStatus === 'ended',
       isRunCurrent,
     );

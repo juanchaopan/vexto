@@ -232,20 +232,6 @@ export function clearPreloadedSpeech(): void {
   }
 }
 
-function pauseSlotIfApplicable(
-  index: SlotIndex,
-  preserveSlotIndex?: SlotIndex,
-  skipSlotIndex?: SlotIndex,
-): void {
-  if (index === preserveSlotIndex || index === skipSlotIndex) {
-    return;
-  }
-  if (index === 1 && slots[1] === slots[0]) {
-    return;
-  }
-  slots[index]?.pause();
-}
-
 function cancelSpeech(preserveSlotIndex?: SlotIndex): number {
   playToken += 1;
   const current = activePlayback;
@@ -254,14 +240,12 @@ function cancelSpeech(preserveSlotIndex?: SlotIndex): number {
   cancelInFlight = null;
   cancel?.();
   current?.onCancelled?.();
-  const clearedPreloadSlot = preserveSlotIndex === undefined ? preloaded?.slotIndex : undefined;
-  if (preserveSlotIndex === undefined) {
-    clearPreloadedSpeech();
-  }
-  if (current) {
-    pauseSlotIfApplicable(current.slotIndex, preserveSlotIndex, clearedPreloadSlot);
-  } else {
-    pauseSlotIfApplicable(0, preserveSlotIndex, clearedPreloadSlot);
+  const clearedSlot = preloaded ? slots[preloaded.slotIndex] : null;
+  clearPreloadedSpeech();
+  const target = slots[current ? current.slotIndex : 0];
+  const preservedSlot = preserveSlotIndex === undefined ? null : slots[preserveSlotIndex];
+  if (target && target !== preservedSlot && target !== clearedSlot) {
+    target.pause();
   }
   return playToken;
 }

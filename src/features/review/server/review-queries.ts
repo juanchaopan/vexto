@@ -6,11 +6,11 @@
 import { and, asc, eq, gt, isNull, lt, lte, min, sql } from 'drizzle-orm';
 import type { Executor } from '../../../lib/db/client.ts';
 import {
-  cardExamples,
   FINAL_ROUND,
   reviewProgress,
   translationSets,
   vocabularyCards,
+  vocabularyExamples,
   type TranslationOption,
 } from '../../vocabulary/index.ts';
 import type { ReviewableMode } from '../domain/schedule.ts';
@@ -225,16 +225,25 @@ export async function cardSpeechTexts(
   ownerId: string,
   cardId: string,
 ): Promise<CardSpeechTexts | null> {
-  const [card] = await executor
-    .select({ lemma: vocabularyCards.lemma })
+  const rows = await executor
+    .select({
+      lemma: vocabularyCards.lemma,
+      exampleId: vocabularyExamples.id,
+      exampleText: vocabularyExamples.text,
+    })
     .from(vocabularyCards)
-    .where(and(eq(vocabularyCards.id, cardId), eq(vocabularyCards.ownerId, ownerId)));
-  if (!card) {
+    .leftJoin(vocabularyExamples, eq(vocabularyExamples.cardId, vocabularyCards.id))
+    .where(and(eq(vocabularyCards.id, cardId), eq(vocabularyCards.ownerId, ownerId)))
+    .orderBy(asc(vocabularyExamples.position));
+  if (rows.length === 0) {
     return null;
   }
-  const examples = await cardExamples(executor, cardId);
   return {
-    lemma: card.lemma,
-    examples: examples.map((example) => ({ id: example.id, text: example.text })),
+    lemma: rows[0].lemma,
+    examples: rows.flatMap((row) =>
+      row.exampleId !== null && row.exampleText !== null
+        ? [{ id: row.exampleId, text: row.exampleText }]
+        : [],
+    ),
   };
 }
