@@ -19,10 +19,12 @@ import {
   type Operation,
 } from '../../../lib/db/operation-receipts.ts';
 import { sha256Hex } from '../../../lib/digest.ts';
+import { errorFields, log } from '../../../lib/log.ts';
 import { modelServices, type ModelServices, type RequestMember } from '../../lookup/index.ts';
 import { dueAfter, isAnswerable, stepAfter, type ReviewableMode } from '../domain/schedule.ts';
 import { isAcceptedSpelling } from '../domain/spelling.ts';
 import {
+  cardSpeechTexts,
   holdProgress,
   moveProgress,
   nextCardId,
@@ -30,6 +32,7 @@ import {
   readProgress,
   reviewCounts,
   translationOptions,
+  type CardSpeechTexts,
   type HeldProgress,
 } from './review-queries.ts';
 import { questionOf } from './review-questions.ts';
@@ -122,8 +125,97 @@ async function commitAnswer(
   });
 }
 
+export type ReviewAudioPlayback = {
+  url: string;
+  expiresAt: string;
+  durationMs: number;
+};
+
+export type ReviewAudio = {
+  word?: ReviewAudioPlayback;
+  examples?: Record<string, ReviewAudioPlayback>;
+};
+
+export type ReviewAudioLookup = (target: CardSpeechTexts) => Promise<ReviewAudio | undefined>;
+
+export type ReviewSubmitDependencies = {
+  readyCardAudio?: ReviewAudioLookup;
+};
+
+export type SpeakReviewDependencies = {
+  models?: ModelServices;
+  readyCardAudio?: ReviewAudioLookup;
+};
+
+function isVerdictEnvelope(
+  body: unknown,
+): body is { data: Record<string, unknown> & { result: 'correct' | 'incorrect' } } {
+  if (typeof body !== 'object' || body === null || !('data' in body)) {
+    return false;
+  }
+  const data = (body as { data: unknown }).data;
+  if (typeof data !== 'object' || data === null) {
+    return false;
+  }
+  const verdict = (data as { result?: unknown }).result;
+  return verdict === 'correct' || verdict === 'incorrect';
+}
+
+function hasAnyAudio(audio: ReviewAudio | undefined): audio is ReviewAudio {
+  if (!audio) {
+    return false;
+  }
+  return Boolean(audio.word || (audio.examples && Object.keys(audio.examples).length > 0));
+}
+
+/**
+ * Attaches freshly presigned ready audio to a 200 Speak/Spell verdict outside any database
+ * transaction and without mutating the operation receipt payload. Any lookup or signing error is
+ * logged without card text and silently omitted so the verdict always succeeds.
+ */
+async function withReadyCardAudio(
+  result: ApiResult,
+  ownerId: string,
+  cardId: string,
+  readyCardAudio: ReviewAudioLookup | undefined,
+): Promise<ApiResult> {
+  if (!readyCardAudio || result.status !== 200 || !isVerdictEnvelope(result.body)) {
+    return result;
+  }
+  try {
+    const texts = await cardSpeechTexts(getDatabase(), ownerId, cardId);
+    if (!texts) {
+      return result;
+    }
+    const audio = await readyCardAudio(texts);
+    if (!hasAnyAudio(audio)) {
+      return result;
+    }
+    return {
+      status: result.status,
+      body: {
+        ...result.body,
+        data: {
+          ...result.body.data,
+          audio,
+        },
+      },
+    };
+  } catch (error) {
+    log('WARNING', 'Attaching ready review audio failed.', {
+      cardId,
+      ...errorFields(error),
+    });
+    return result;
+  }
+}
+
 /** `POST /api/review/submit` for the member. */
-export function submitAnswerResult(member: RequestMember, body: SubmitRequest): Promise<ApiResult> {
+export async function submitAnswerResult(
+  member: RequestMember,
+  body: SubmitRequest,
+  dependencies?: ReviewSubmitDependencies,
+): Promise<ApiResult> {
   const { ownerId, requestId } = member;
   const optionId = body.mode === 'translate' ? (body.answer.optionId?.toLowerCase() ?? null) : null;
   const operation: Operation = {
@@ -136,7 +228,7 @@ export function submitAnswerResult(member: RequestMember, body: SubmitRequest): 
       answer: body.mode === 'spell' ? body.answer : { optionId },
     },
   };
-  return inTransaction((tx) =>
+  const result = await inTransaction((tx) =>
     runOperation(tx, { ...operation, requestId }, (work) =>
       commitAnswer(work, ownerId, body.cardId, body.mode, (progress) =>
         body.mode === 'spell'
@@ -148,6 +240,10 @@ export function submitAnswerResult(member: RequestMember, body: SubmitRequest): 
       ),
     ),
   );
+  if (body.mode !== 'spell') {
+    return result;
+  }
+  return withReadyCardAudio(result, ownerId, body.cardId, dependencies?.readyCardAudio);
 }
 
 function commitSpeakAnswer(
@@ -166,40 +262,26 @@ function commitSpeakAnswer(
   );
 }
 
-/** `POST /api/review/speak` for the member. */
-export async function speakAnswerResult(
+async function recordedSpeakResult(
   member: RequestMember,
-  body: SpeakRequest,
-  services?: ModelServices,
+  body: Extract<SpeakRequest, { audio: Uint8Array }>,
+  operation: Operation,
+  models: ModelServices,
 ): Promise<ApiResult> {
-  const { ownerId } = member;
-  const operation: Operation = {
-    ownerId,
-    operationId: body.operationId,
-    kind: 'review.submit',
-    request: {
-      cardId: body.cardId.toLowerCase(),
-      mode: 'speak',
-      audioSha256: body.audio ? sha256Hex(body.audio) : null,
-    },
-  };
-  if (body.audio === null) {
-    return commitSpeakAnswer(member, operation, body.cardId, false);
-  }
   const database = getDatabase();
   const replayed = await findOperationResult(database, operation);
   if (replayed) {
     return replayed;
   }
-  const progress = await readProgress(database, ownerId, body.cardId, 'speak');
+  const progress = await readProgress(database, member.ownerId, body.cardId, 'speak');
   if (!progress) {
     throw cardNotFound();
   }
   if (!isAnswerable(progress, progress.now)) {
     throw closedQuestion();
   }
-  const verdict = await judgeSpokenWord(services ?? modelServices(), {
-    ownerId,
+  const verdict = await judgeSpokenWord(models, {
+    ownerId: member.ownerId,
     cardId: body.cardId,
     acceptedForms: progress.acceptedForms,
     audio: body.audio,
@@ -209,4 +291,27 @@ export async function speakAnswerResult(
     return dataResult({ result: 'invalid' });
   }
   return commitSpeakAnswer(member, operation, body.cardId, verdict.kind === 'correct');
+}
+
+/** `POST /api/review/speak` for the member. */
+export async function speakAnswerResult(
+  member: RequestMember,
+  body: SpeakRequest,
+  dependencies?: SpeakReviewDependencies,
+): Promise<ApiResult> {
+  const operation: Operation = {
+    ownerId: member.ownerId,
+    operationId: body.operationId,
+    kind: 'review.submit',
+    request: {
+      cardId: body.cardId.toLowerCase(),
+      mode: 'speak',
+      audioSha256: body.audio ? sha256Hex(body.audio) : null,
+    },
+  };
+  const result =
+    body.audio === null
+      ? await commitSpeakAnswer(member, operation, body.cardId, false)
+      : await recordedSpeakResult(member, body, operation, dependencies?.models ?? modelServices());
+  return withReadyCardAudio(result, member.ownerId, body.cardId, dependencies?.readyCardAudio);
 }

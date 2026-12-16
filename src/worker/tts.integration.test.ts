@@ -6,7 +6,11 @@ import type { Server } from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { speechConfig } from '../lib/config/speech-config.ts';
 import { listen } from '../lib/http-server.ts';
-import { createObjectStorage, storageSettingsFromEnv } from '../lib/storage/object-storage.ts';
+import {
+  createObjectStorage,
+  IMMUTABLE_AUDIO_CACHE_CONTROL,
+  storageSettingsFromEnv,
+} from '../lib/storage/object-storage.ts';
 import { failingStorage, testBucket } from '../lib/storage/testing.ts';
 import { createSynthesisService, readMp3, type SpeechEngine } from '../features/speech/index.ts';
 import {
@@ -104,7 +108,9 @@ describe('vexto-tts', () => {
 
     expect(response.status).toBe(200);
     const answer = (await response.json()) as Record<string, unknown>;
-    const stored = await testBucket().read(body.key);
+    const bucket = testBucket();
+    const stored = await bucket.read(body.key);
+    const meta = await bucket.head(body.key);
     expect(answer).toEqual({
       key: body.key,
       byteSize: stored.bytes.byteLength,
@@ -112,6 +118,7 @@ describe('vexto-tts', () => {
       usage: { cpuMs: expect.any(Number) },
     });
     expect(stored.contentType).toBe('audio/mpeg');
+    expect(meta.cacheControl).toBe(IMMUTABLE_AUDIO_CACHE_CONTROL);
     expect(readMp3(stored.bytes).comment).toBe(speechConfig.encoding.comment);
     expect(engine.texts).toEqual(['take off']);
     expect(JSON.stringify(logged)).not.toContain('take off');
@@ -127,6 +134,7 @@ describe('vexto-tts', () => {
     ).toBe(200);
 
     expect((await testBucket().read('smoke/check.mp3')).bytes.byteLength).toBeGreaterThan(first);
+    expect((await testBucket().head('smoke/check.mp3')).cacheControl).toBeUndefined();
   });
 
   it('loads the model once for every request of the instance', async () => {

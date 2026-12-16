@@ -26,11 +26,23 @@ export type QuestionBody = {
 
 export type NextBody = { question: QuestionBody | null; nextDueAt: string | null };
 
+export type PlaybackBody = {
+  url: string;
+  expiresAt: string;
+  durationMs: number;
+};
+
+export type ReviewAudioBody = {
+  word?: PlaybackBody;
+  examples?: Record<string, PlaybackBody>;
+};
+
 export type SubmitBody = {
   result: 'correct' | 'incorrect';
   answer: string;
   round: number;
   dueAt: string | null;
+  audio?: ReviewAudioBody;
 };
 
 export type SpeakBody = SubmitBody | { result: 'invalid' };

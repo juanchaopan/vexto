@@ -12,9 +12,14 @@ import { z } from 'zod';
 import { speechConfig, type SpeechConfig } from '../../../lib/config/speech-config.ts';
 import { errorResponse, type JsonRequest, type JsonResponse } from '../../../lib/http-server.ts';
 import { errorFields, log } from '../../../lib/log.ts';
-import { objectStorageFromEnv, type ObjectStorage } from '../../../lib/storage/object-storage.ts';
+import {
+  IMMUTABLE_AUDIO_CACHE_CONTROL,
+  objectStorageFromEnv,
+  type ObjectStorage,
+} from '../../../lib/storage/object-storage.ts';
 import {
   AUDIO_CONTENT_TYPE,
+  SMOKE_OBJECT_KEY,
   speechRequestSchema,
   type SpeechAnswer,
   type SpeechRequest,
@@ -82,7 +87,11 @@ export function createSynthesisService(
 
   async function synthesizeAndStore(request: SpeechRequest): Promise<SpeechAnswer> {
     const narration = await narrate(await engine(), encoder, [request.text], 0);
-    await storage.putObject(request.key, narration.mp3, AUDIO_CONTENT_TYPE);
+    const putOptions =
+      request.key === SMOKE_OBJECT_KEY
+        ? undefined
+        : { cacheControl: IMMUTABLE_AUDIO_CACHE_CONTROL };
+    await storage.putObject(request.key, narration.mp3, AUDIO_CONTENT_TYPE, putOptions);
     return {
       key: request.key,
       byteSize: narration.mp3.byteLength,

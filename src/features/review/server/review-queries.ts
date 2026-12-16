@@ -6,6 +6,7 @@
 import { and, asc, eq, gt, isNull, lt, lte, min, sql } from 'drizzle-orm';
 import type { Executor } from '../../../lib/db/client.ts';
 import {
+  cardExamples,
   FINAL_ROUND,
   reviewProgress,
   translationSets,
@@ -208,4 +209,32 @@ export async function modeRound(
     .from(reviewProgress)
     .where(and(ownProgress(ownerId, mode), eq(reviewProgress.cardId, cardId)));
   return row?.round;
+}
+
+export type CardSpeechTexts = {
+  lemma: string;
+  examples: { id: string; text: string }[];
+};
+
+/**
+ * The member's card lemma and ordered example texts for read-only audio lookup, or null when the
+ * card does not exist or belongs to another member.
+ */
+export async function cardSpeechTexts(
+  executor: Executor,
+  ownerId: string,
+  cardId: string,
+): Promise<CardSpeechTexts | null> {
+  const [card] = await executor
+    .select({ lemma: vocabularyCards.lemma })
+    .from(vocabularyCards)
+    .where(and(eq(vocabularyCards.id, cardId), eq(vocabularyCards.ownerId, ownerId)));
+  if (!card) {
+    return null;
+  }
+  const examples = await cardExamples(executor, cardId);
+  return {
+    lemma: card.lemma,
+    examples: examples.map((example) => ({ id: example.id, text: example.text })),
+  };
 }

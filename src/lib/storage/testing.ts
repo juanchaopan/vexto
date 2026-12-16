@@ -27,13 +27,46 @@ export function testBucket() {
         return false;
       }
     },
-    /** The object's bytes and content type. */
+    /** The object's metadata from HEAD, including its Cache-Control header if stored. */
+    async head(key: string) {
+      const meta = await head(key);
+      return {
+        contentType: meta.ContentType,
+        cacheControl: meta.CacheControl,
+        contentLength: meta.ContentLength,
+      };
+    },
+    /** The object's bytes, content type and cache-control metadata. */
     async read(key: string) {
       const object = await client.send(new GetObjectCommand({ Bucket: settings.bucket, Key: key }));
       const bytes = await object.Body!.transformToByteArray();
-      return { bytes, contentType: object.ContentType };
+      return { bytes, contentType: object.ContentType, cacheControl: object.CacheControl };
     },
   };
+}
+
+export type StoredMemoryObject = {
+  body: Uint8Array;
+  contentType: string;
+  cacheControl?: string;
+};
+
+/** In-memory object storage double that records bytes, content type and Cache-Control metadata. */
+export function memoryObjectStorage() {
+  const objects = new Map<string, StoredMemoryObject>();
+  const storage: ObjectStorage = {
+    async putObject(key, body, contentType, options) {
+      objects.set(key, {
+        body: new Uint8Array(body),
+        contentType,
+        ...(options?.cacheControl !== undefined ? { cacheControl: options.cacheControl } : {}),
+      });
+    },
+    async deleteObject(key) {
+      objects.delete(key);
+    },
+  };
+  return { storage, objects };
 }
 
 /** Storage that fails every write and deletion, as an unreachable bucket does. */

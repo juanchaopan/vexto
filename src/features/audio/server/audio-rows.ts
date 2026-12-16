@@ -3,7 +3,7 @@
 // an existing one, or a new `pending` row with a new ID and object key. When two requests insert
 // at once, the first insert wins (ON CONFLICT DO NOTHING) and both read the row back.
 import { randomUUID } from 'node:crypto';
-import { and, eq, ne, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import type { Executor } from '../../../lib/db/client.ts';
 import type { SpeechVersion } from '../../../lib/config/speech-config.ts';
 import { audioAssets } from './schema.ts';
@@ -17,6 +17,14 @@ export type LiveAudioRow = {
   state: 'pending' | 'ready';
   byteSize: number | null;
   durationMs: number | null;
+};
+
+export type ReadyAudioRow = {
+  id: string;
+  cacheKey: string;
+  objectKey: string;
+  byteSize: number | null;
+  durationMs: number;
 };
 
 export type ClaimedAudioRow = { row: LiveAudioRow; created: boolean };
@@ -45,6 +53,49 @@ export async function findLiveAudio(
     .from(audioAssets)
     .where(and(eq(audioAssets.cacheKey, cacheKey), ne(audioAssets.state, 'retiring')));
   return row as LiveAudioRow | undefined;
+}
+
+/**
+ * Ready audio rows for the given cache keys whose duration is recorded, keyed by `cacheKey`.
+ * Runs a single read-only query and returns an empty map immediately when `cacheKeys` is empty.
+ */
+export async function findReadyAudioByCacheKeys(
+  executor: Executor,
+  cacheKeys: readonly string[],
+): Promise<Map<string, ReadyAudioRow>> {
+  const uniqueKeys = [...new Set(cacheKeys)];
+  if (uniqueKeys.length === 0) {
+    return new Map();
+  }
+  const rows = await executor
+    .select({
+      id: audioAssets.id,
+      cacheKey: audioAssets.cacheKey,
+      objectKey: audioAssets.objectKey,
+      byteSize: audioAssets.byteSize,
+      durationMs: audioAssets.durationMs,
+    })
+    .from(audioAssets)
+    .where(
+      and(
+        inArray(audioAssets.cacheKey, uniqueKeys),
+        eq(audioAssets.state, 'ready'),
+        isNotNull(audioAssets.durationMs),
+      ),
+    );
+  const byKey = new Map<string, ReadyAudioRow>();
+  for (const row of rows) {
+    if (row.durationMs !== null) {
+      byKey.set(row.cacheKey, {
+        id: row.id,
+        cacheKey: row.cacheKey,
+        objectKey: row.objectKey,
+        byteSize: row.byteSize,
+        durationMs: row.durationMs,
+      });
+    }
+  }
+  return byKey;
 }
 
 export type AudioRowRequest = {

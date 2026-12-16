@@ -49,7 +49,11 @@ import { jsonRequest, readSuccess } from '../src/lib/api/testing.ts';
 import { speechConfig, speechVersionOf } from '../src/lib/config/speech-config.ts';
 import { closeDatabase, getDatabase } from '../src/lib/db/client.ts';
 import { sha256Hex } from '../src/lib/digest.ts';
-import { objectStorageFromEnv, type ObjectStorage } from '../src/lib/storage/object-storage.ts';
+import {
+  IMMUTABLE_AUDIO_CACHE_CONTROL,
+  objectStorageFromEnv,
+  type ObjectStorage,
+} from '../src/lib/storage/object-storage.ts';
 import { testBucket } from '../src/lib/storage/testing.ts';
 import {
   createLocalSpeechItemSynthesizer,
@@ -355,7 +359,9 @@ describe('real MP3 encoding, idempotent re-run, and Web playback reuse', () => {
       });
 
       const stored = await bucket.read(row.objectKey);
+      const meta = await bucket.head(row.objectKey);
       expect(stored.contentType).toBe(AUDIO_CONTENT_TYPE);
+      expect(meta.cacheControl).toBe(IMMUTABLE_AUDIO_CACHE_CONTROL);
       expect(stored.bytes.byteLength).toBe(row.byteSize);
 
       const mp3 = readMp3(stored.bytes);
@@ -489,11 +495,11 @@ describe('failure cleanup, concurrent pending protection, and invalid DB text', 
     };
 
     const interceptedStorage: ObjectStorage = {
-      async putObject(key, body, contentType) {
+      async putObject(key, body, contentType, options) {
         if (key === failUploadKey) {
           throw new Error('simulated S3 put failure');
         }
-        await storage.putObject(key, body, contentType);
+        await storage.putObject(key, body, contentType, options);
       },
       deleteObject(key) {
         return storage.deleteObject(key);
@@ -569,7 +575,8 @@ describe('failure cleanup, concurrent pending protection, and invalid DB text', 
     };
 
     const interceptedStorage: ObjectStorage = {
-      putObject: (key, body, contentType) => storage.putObject(key, body, contentType),
+      putObject: (key, body, contentType, options) =>
+        storage.putObject(key, body, contentType, options),
       async deleteObject(key) {
         if (key === targetObjectKey) {
           throw new Error('simulated transient S3 delete failure');

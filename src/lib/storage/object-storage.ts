@@ -6,6 +6,9 @@
 // them.
 import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
+/** Long-lived HTTP caching metadata for UUID-keyed immutable audio objects. */
+export const IMMUTABLE_AUDIO_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+
 export type StorageSettings = {
   endpoint: string;
   region: string;
@@ -14,14 +17,44 @@ export type StorageSettings = {
   secretAccessKey: string;
 };
 
+export type PutObjectOptions = {
+  cacheControl?: string;
+};
+
 export type ObjectStorage = {
   /** Writes the object, replacing one already at that key. */
-  putObject(key: string, body: Uint8Array, contentType: string): Promise<void>;
+  putObject(
+    key: string,
+    body: Uint8Array,
+    contentType: string,
+    options?: PutObjectOptions,
+  ): Promise<void>;
   /** Deletes the object; deleting one that does not exist succeeds as well. */
   deleteObject(key: string): Promise<void>;
 };
 
 type Env = Readonly<Record<string, string | undefined>>;
+
+/**
+ * The HTTP(S) origin of `S3_ENDPOINT` (scheme, host and optional port), or null when unset or
+ * invalid. Strips credentials, bucket names, paths, queries and fragments so it is safe to emit
+ * as a browser `<link rel="preconnect">` hint.
+ */
+export function storageOriginFromEnv(env: Env = process.env): string | null {
+  const raw = env.S3_ENDPOINT?.trim();
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.origin === 'null' ? null : parsed.origin;
+  } catch {
+    return null;
+  }
+}
 
 function required(env: Env, name: string) {
   const value = env[name];
@@ -57,7 +90,7 @@ export function s3ClientFor(settings: StorageSettings): S3Client {
 export function createObjectStorage(settings: StorageSettings): ObjectStorage {
   const client = s3ClientFor(settings);
   return {
-    async putObject(key, body, contentType) {
+    async putObject(key, body, contentType, options) {
       await client.send(
         new PutObjectCommand({
           Bucket: settings.bucket,
@@ -65,6 +98,7 @@ export function createObjectStorage(settings: StorageSettings): ObjectStorage {
           Body: body,
           ContentType: contentType,
           ContentLength: body.byteLength,
+          ...(options?.cacheControl ? { CacheControl: options.cacheControl } : {}),
         }),
       );
     },
@@ -79,7 +113,8 @@ export function objectStorageFromEnv(env: Env = process.env): ObjectStorage {
   let storage: ObjectStorage | undefined;
   const current = () => (storage ??= createObjectStorage(storageSettingsFromEnv(env)));
   return {
-    putObject: (key, body, contentType) => current().putObject(key, body, contentType),
+    putObject: (key, body, contentType, options) =>
+      current().putObject(key, body, contentType, options),
     deleteObject: (key) => current().deleteObject(key),
   };
 }

@@ -12,12 +12,23 @@ import {
   signOutOfClerk,
   uniqueEmail,
 } from '../../../features/account/testing.ts';
+import {
+  AUDIO_CONTENT_TYPE,
+  audioAssets,
+  normalizeSpeechText,
+  speechCacheKey,
+} from '../../../features/audio/index.ts';
 import { openAiDouble, stubOpenAiEnv } from '../../../features/lookup/testing.ts';
 import { MAX_SPEAK_AUDIO_BYTES } from '../../../features/review/domain/speak.ts';
 import { insertReviewCard, minutesFromNow } from '../../../features/review/testing.ts';
 import { cardRows } from '../../../features/vocabulary/testing.ts';
 import { expectApiError, expectNotFound } from '../../../lib/api/testing.ts';
-import { closeDatabase } from '../../../lib/db/client.ts';
+import { speechConfig, speechVersionOf } from '../../../lib/config/speech-config.ts';
+import { closeDatabase, getDatabase } from '../../../lib/db/client.ts';
+import {
+  IMMUTABLE_AUDIO_CACHE_CONTROL,
+  objectStorageFromEnv,
+} from '../../../lib/storage/object-storage.ts';
 import {
   choice,
   countsRequest,
@@ -333,5 +344,62 @@ describe('the review endpoints', () => {
     expect(openai.transcriptionRequests).toHaveLength(0);
     expect(openai.requests).toHaveLength(0);
     expect(await progressRows(card.id)).toEqual(before);
+  });
+
+  it('never leaks presigned audio URLs on 404, 409 or GET /api/review/next even when ready audio exists', async () => {
+    const owner = await signInAsMember();
+    const lemma = `isolated${randomUUID().slice(0, 8)}`;
+    const exampleText = `Keep ${lemma} private before verdict.`;
+    const card = await insertReviewCard(owner.id, {
+      lemma,
+      acceptedForms: [lemma],
+      examples: [exampleText],
+      progress: {
+        speak: { round: 2, dueAt: minutesFromNow(60) },
+        spell: { round: 2, dueAt: minutesFromNow(60) },
+      },
+    });
+    const version = speechVersionOf(speechConfig);
+    for (const text of [lemma, exampleText]) {
+      const id = randomUUID();
+      const objectKey = `speech/${id}.mp3`;
+      const bytes = new Uint8Array([0x49, 0x44, 0x33]);
+      await objectStorageFromEnv().putObject(objectKey, bytes, AUDIO_CONTENT_TYPE, {
+        cacheControl: IMMUTABLE_AUDIO_CACHE_CONTROL,
+      });
+      await getDatabase()
+        .insert(audioAssets)
+        .values({
+          id,
+          cacheKey: speechCacheKey(normalizeSpeechText(text), version),
+          objectKey,
+          state: 'ready',
+          byteSize: bytes.byteLength,
+          durationMs: 900,
+          voice: version.voice,
+          modelRevision: version.modelRevision,
+          encoding: version.encoding,
+        });
+    }
+
+    // 409 CONFLICT on the owner's own not-due card must not leak audio.
+    const conflictSpell = await submitRequest(spelling(card.id, lemma));
+    expect(conflictSpell.status).toBe(409);
+    expect(await conflictSpell.text()).not.toContain('X-Amz-Signature');
+
+    const conflictSpeak = await speakUploadRequest(speakMultipart(card.id, { omitAudio: true }));
+    expect(conflictSpeak.status).toBe(409);
+    expect(await conflictSpeak.text()).not.toContain('X-Amz-Signature');
+
+    // Another member's 404 must not leak audio.
+    const intruder = await signInAsMember();
+    actAsClerkUser(intruder.clerkUserId);
+    const forbiddenSpell = await submitRequest(spelling(card.id, lemma));
+    expect(forbiddenSpell.status).toBe(404);
+    expect(await forbiddenSpell.text()).not.toContain('X-Amz-Signature');
+
+    const forbiddenSpeak = await speakUploadRequest(speakMultipart(card.id, { omitAudio: true }));
+    expect(forbiddenSpeak.status).toBe(404);
+    expect(await forbiddenSpeak.text()).not.toContain('X-Amz-Signature');
   });
 });

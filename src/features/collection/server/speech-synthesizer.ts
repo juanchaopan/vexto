@@ -4,7 +4,11 @@
 // audio row's object key. A failed model, encoder or upload is an ArticleSynthesisError with its
 // code, so the article is retried; messages never contain the article's text.
 import { speechConfig, type SpeechConfig } from '../../../lib/config/speech-config.ts';
-import { objectStorageFromEnv, type ObjectStorage } from '../../../lib/storage/object-storage.ts';
+import {
+  IMMUTABLE_AUDIO_CACHE_CONTROL,
+  objectStorageFromEnv,
+  type ObjectStorage,
+} from '../../../lib/storage/object-storage.ts';
 import { AUDIO_CONTENT_TYPE } from '../../audio/index.ts';
 import {
   configuredEncoder,
@@ -42,7 +46,9 @@ async function narrated(parts: SpeechSynthesizerParts, sentences: readonly strin
 
 async function upload(storage: ObjectStorage, objectKey: string, narration: Narration) {
   try {
-    await storage.putObject(objectKey, narration.mp3, AUDIO_CONTENT_TYPE);
+    await storage.putObject(objectKey, narration.mp3, AUDIO_CONTENT_TYPE, {
+      cacheControl: IMMUTABLE_AUDIO_CACHE_CONTROL,
+    });
   } catch (error) {
     throw new ArticleSynthesisError('upload_error', 'Uploading the article audio failed.', {
       cause: error,

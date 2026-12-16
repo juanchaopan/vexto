@@ -9,6 +9,7 @@ import { closeDatabase, getDatabase } from '../../../lib/db/client.ts';
 import {
   deletePendingAudio,
   deleteRetiringAudioRow,
+  findReadyAudioByCacheKeys,
   markAudioReady,
   retirePendingAudioRow,
   type AudioVersion,
@@ -201,5 +202,62 @@ describe('retirePendingAudioRow and deleteRetiringAudioRow', () => {
     expect(pendingRow).toEqual({ state: 'pending' });
     expect(readyRow).toEqual({ state: 'ready' });
     expect(deletedRows).toEqual([]);
+  });
+});
+
+describe('findReadyAudioByCacheKeys', () => {
+  it('returns an empty map immediately for empty input', async () => {
+    expect(await findReadyAudioByCacheKeys(db, [])).toEqual(new Map());
+  });
+
+  it('returns only ready rows for the requested cache keys, excluding pending, retiring and unknown keys', async () => {
+    const readyA = uniqueSpeechText();
+    const readyB = uniqueSpeechText();
+    const pendingText = uniqueSpeechText();
+    const retiringText = uniqueSpeechText();
+    const missingText = uniqueSpeechText();
+
+    const claimA = await claimSpeechAudioRow(db, readyA, version);
+    await markAudioReady(db, claimA.row.id, { byteSize: 2048, durationMs: 740 });
+    const claimB = await claimSpeechAudioRow(db, readyB, version);
+    await markAudioReady(db, claimB.row.id, { byteSize: 4096, durationMs: 1620 });
+    await claimSpeechAudioRow(db, pendingText, version);
+    const claimRetiring = await claimSpeechAudioRow(db, retiringText, version);
+    await markAudioReady(db, claimRetiring.row.id, { byteSize: 1024, durationMs: 410 });
+    await db
+      .update(audioAssets)
+      .set({ state: 'retiring' })
+      .where(eq(audioAssets.id, claimRetiring.row.id));
+
+    const keyA = speechCacheKey(readyA, version);
+    const keyB = speechCacheKey(readyB, version);
+    const keyPending = speechCacheKey(pendingText, version);
+    const keyRetiring = speechCacheKey(retiringText, version);
+    const keyMissing = speechCacheKey(missingText, version);
+
+    const found = await findReadyAudioByCacheKeys(db, [
+      keyA,
+      keyA,
+      keyB,
+      keyPending,
+      keyRetiring,
+      keyMissing,
+    ]);
+
+    expect([...found.keys()].sort()).toEqual([keyA, keyB].sort());
+    expect(found.get(keyA)).toEqual({
+      id: claimA.row.id,
+      cacheKey: keyA,
+      objectKey: claimA.row.objectKey,
+      byteSize: 2048,
+      durationMs: 740,
+    });
+    expect(found.get(keyB)).toEqual({
+      id: claimB.row.id,
+      cacheKey: keyB,
+      objectKey: claimB.row.objectKey,
+      byteSize: 4096,
+      durationMs: 1620,
+    });
   });
 });

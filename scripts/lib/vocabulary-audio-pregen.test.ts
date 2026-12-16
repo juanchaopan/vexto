@@ -12,7 +12,11 @@ import {
   type Mp3Encoder,
   type SpeechEngine,
 } from '../../src/features/speech/index.ts';
-import type { ObjectStorage } from '../../src/lib/storage/object-storage.ts';
+import {
+  IMMUTABLE_AUDIO_CACHE_CONTROL,
+  type ObjectStorage,
+  type PutObjectOptions,
+} from '../../src/lib/storage/object-storage.ts';
 import {
   createLocalSpeechItemSynthesizer,
   pregenerateVocabularyAudio,
@@ -40,7 +44,10 @@ function createHarness(options: {
   let seq = 0;
   const rowsByCacheKey = new Map<string, FakeRow>();
   const rowsById = new Map<string, FakeRow>();
-  const objects = new Map<string, { body: Uint8Array; contentType: string }>();
+  const objects = new Map<
+    string,
+    { body: Uint8Array; contentType: string; cacheControl?: string }
+  >();
 
   for (const readyText of options.readyTexts ?? []) {
     seq += 1;
@@ -145,9 +152,17 @@ function createHarness(options: {
   };
 
   const storage: ObjectStorage = {
-    putObject: vi.fn(async (key: string, body: Uint8Array, contentType: string) => {
-      objects.set(key, { body, contentType });
-    }),
+    putObject: vi.fn(
+      async (key: string, body: Uint8Array, contentType: string, putOptions?: PutObjectOptions) => {
+        objects.set(key, {
+          body,
+          contentType,
+          ...(putOptions?.cacheControl !== undefined
+            ? { cacheControl: putOptions.cacheControl }
+            : {}),
+        });
+      },
+    ),
     deleteObject: vi.fn(async (key: string) => {
       deletedObjects.push(key);
       objects.delete(key);
@@ -348,6 +363,12 @@ describe('pregenerateVocabularyAudio', () => {
       { index: 2, total: 2, status: 'synthesized', durationMs: 1200 },
     ]);
     expect(summary).toEqual(expectedSummary({ total: 2, synthesized: 1, skippedReady: 1 }));
+    expect([...harness.objects.values()]).toEqual([
+      expect.objectContaining({
+        contentType: AUDIO_CONTENT_TYPE,
+        cacheControl: IMMUTABLE_AUDIO_CACHE_CONTROL,
+      }),
+    ]);
   });
 
   it('handles markReady returning false when the same row became ready without deleting its object', async () => {

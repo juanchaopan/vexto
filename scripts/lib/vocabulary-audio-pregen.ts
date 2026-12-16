@@ -30,7 +30,10 @@ import {
 } from '../../src/features/speech/index.ts';
 import { speechConfig, speechVersionOf } from '../../src/lib/config/speech-config.ts';
 import type { Database } from '../../src/lib/db/client.ts';
-import type { ObjectStorage } from '../../src/lib/storage/object-storage.ts';
+import {
+  IMMUTABLE_AUDIO_CACHE_CONTROL,
+  type ObjectStorage,
+} from '../../src/lib/storage/object-storage.ts';
 
 export type VocabularyAudioPregenScan = {
   total: number;
@@ -345,7 +348,9 @@ async function synthesizePendingRow(
   let failureReason = 'upload_error';
   try {
     uploadAttempted = true;
-    await storage.putObject(claimed.row.objectKey, audio.mp3, AUDIO_CONTENT_TYPE);
+    await storage.putObject(claimed.row.objectKey, audio.mp3, AUDIO_CONTENT_TYPE, {
+      cacheControl: IMMUTABLE_AUDIO_CACHE_CONTROL,
+    });
     failureReason = 'db_error';
     const marked = await store.markReady(claimed.row.id, {
       byteSize: audio.mp3.byteLength,
