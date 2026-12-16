@@ -8,7 +8,24 @@ export type AudioHolder = {
   pause(): void;
 };
 
+type AudioFocusListener = (next: AudioHolder | null) => void;
+
 let holder: AudioHolder | null = null;
+const focusListeners = new Set<AudioFocusListener>();
+
+function notifyFocusChange(next: AudioHolder | null): void {
+  for (const listener of [...focusListeners]) {
+    listener(next);
+  }
+}
+
+/** Subscribes to audio focus changes triggered by `takeAudioFocus` and `pauseAllAudio`. */
+export function onAudioFocusChange(listener: AudioFocusListener): () => void {
+  focusListeners.add(listener);
+  return () => {
+    focusListeners.delete(listener);
+  };
+}
 
 /** Makes `next` the one audio that plays, pausing the holder before it. */
 export function takeAudioFocus(next: AudioHolder): void {
@@ -17,6 +34,7 @@ export function takeAudioFocus(next: AudioHolder): void {
   if (previous && previous !== next) {
     previous.pause();
   }
+  notifyFocusChange(next);
 }
 
 /** Gives the focus up when this holder stops by itself; another holder's focus stays. */
@@ -31,4 +49,5 @@ export function pauseAllAudio(): void {
   const previous = holder;
   holder = null;
   previous?.pause();
+  notifyFocusChange(null);
 }

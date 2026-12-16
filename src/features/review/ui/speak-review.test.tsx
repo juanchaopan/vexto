@@ -11,7 +11,7 @@
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
-import { takeAudioFocus } from '../../../lib/ui/audio-focus.ts';
+import { pauseAllAudio, takeAudioFocus } from '../../../lib/ui/audio-focus.ts';
 import { runSignOutCleanups } from '../../../lib/ui/sign-out-cleanup.ts';
 import {
   setSpeechElementFactory,
@@ -4042,5 +4042,103 @@ describe('the Speak review', () => {
       cancelReviewAutoAdvance({ stopAudio: true });
       stopSpeech();
     }
+  });
+
+  it('cancels preloaded slot 2 and auto-advance when another audio takes focus or pauseAllAudio runs during the 300 ms gaps', async () => {
+    const [slot0, slot1] = installDualSpeechSlots();
+    let verdictIdx = 0;
+    const verdicts = [
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-gap-word') }),
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-gap-pause') }),
+      () => resultAnswer({ round: 3, audio: readyCardAudio('card-gap-example') }),
+    ];
+    const sent = await openSpeak(
+      nextRoute(
+        () => questionAnswer(speakQuestion({ cardId: 'card-gap-word', meaningZh: '词后焦点抢占' })),
+        () =>
+          questionAnswer(speakQuestion({ cardId: 'card-gap-pause', meaningZh: '词后全局暂停' })),
+        () =>
+          questionAnswer(
+            speakQuestion({ cardId: 'card-gap-example', meaningZh: '例句后焦点抢占' }),
+          ),
+        () => noQuestionAnswer(null),
+      ),
+      speakSubmitRoute(() => verdicts[verdictIdx++]()),
+      cardWordUrlRoute(),
+    );
+
+    // 1. After card-word ends (300 ms gap before example), takeAudioFocus(other) immediately
+    // releases slot 1 preload and cancels auto-advance without ever pausing other.
+    await screen.findByText('词后焦点抢占');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-gap-word.mp3'));
+    expect(slot1.preload).toBe('auto');
+    expect(slot1.src).toBe('https://audio.test/ex-card-gap-word-example-1.mp3');
+    const loadsBeforeFocus = slot1.loadCount;
+    const slot1PlaysBeforeFocus = slot1.playCalls.length;
+
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    const articleHolder = { pause: vi.fn() };
+    act(() => takeAudioFocus(articleHolder));
+
+    expect(slot1.preload).toBe('none');
+    expect(slot1.src).toBe('');
+    expect(slot1.removedAttributes).toContain('src');
+    expect(slot1.loadCount).toBe(loadsBeforeFocus + 1);
+
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
+    });
+    expect(slot1.playCalls).toHaveLength(slot1PlaysBeforeFocus);
+    expect(articleHolder.pause).not.toHaveBeenCalled();
+    expect(screen.getByText('词后焦点抢占')).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(1);
+
+    // 2. After card-word ends, pauseAllAudio() also releases slot 1 preload and cancels auto-advance.
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('词后全局暂停');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-gap-pause.mp3'));
+    expect(slot1.preload).toBe('auto');
+    const loadsBeforePauseAll = slot1.loadCount;
+    const slot1PlaysBeforePauseAll = slot1.playCalls.length;
+
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    act(() => pauseAllAudio());
+
+    expect(slot1.preload).toBe('none');
+    expect(slot1.src).toBe('');
+    expect(slot1.loadCount).toBe(loadsBeforePauseAll + 1);
+
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
+    });
+    expect(slot1.playCalls).toHaveLength(slot1PlaysBeforePauseAll);
+    expect(screen.getByText('词后全局暂停')).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(2);
+
+    // 3. After card-example ends (300 ms gap before auto-advance), takeAudioFocus(other) cancels
+    // auto-advance so the card stays on screen and other.pause() is never called.
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('例句后焦点抢占');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(slot0.src).toBe('https://audio.test/word-card-gap-example.mp3'));
+    act(() => slot0.dispatchEvent(new Event('ended')));
+    await waitFor(
+      () =>
+        expect(slot1.playCalls).toContain('https://audio.test/ex-card-gap-example-example-1.mp3'),
+      { timeout: 1500 },
+    );
+
+    act(() => slot1.dispatchEvent(new Event('ended')));
+    const resumedArticle = { pause: vi.fn() };
+    act(() => takeAudioFocus(resumedArticle));
+
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, REVIEW_AUTO_STEP_DELAY_MS + 150));
+    });
+    expect(resumedArticle.pause).not.toHaveBeenCalled();
+    expect(screen.getByText('例句后焦点抢占')).toBeVisible();
+    expect(nextRequests(sent)).toHaveLength(3);
   });
 });

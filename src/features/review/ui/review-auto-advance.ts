@@ -14,11 +14,12 @@
 //   - Translate advances after a short timer without playing any audio (800 ms after `correct`,
 //     1500 ms after `incorrect`).
 // Manual Next/Enter, Play example, example switching, lookup/word selection, leaving review,
-// pagehide, and sign-out cancel any active run immediately.
+// pagehide, sign-out, and external audio focus interruptions cancel any active run immediately.
 import type { QueryClient } from '@tanstack/react-query';
 import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
 import {
   clearPreloadedSpeech,
+  onSpeechAudioInterrupted,
   playSpeechSilently,
   stopSpeech,
   type SilentSpeechOptions,
@@ -258,6 +259,12 @@ export function cancelReviewAutoAdvance(options?: { stopAudio?: boolean }): void
     }
   }
 }
+
+onSpeechAudioInterrupted(() => {
+  if (active && activeHasAudio) {
+    cancelReviewAutoAdvance({ stopAudio: false });
+  }
+});
 
 onSignOut(() => {
   cancelReviewAutoAdvance({ stopAudio: true });

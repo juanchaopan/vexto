@@ -25,7 +25,12 @@ import {
   offersRetry,
   type ClientErrorCode,
 } from '../api/client.ts';
-import { releaseAudioFocus, takeAudioFocus, type AudioHolder } from './audio-focus.ts';
+import {
+  onAudioFocusChange,
+  releaseAudioFocus,
+  takeAudioFocus,
+  type AudioHolder,
+} from './audio-focus.ts';
 import { setAudioSessionType } from './audio-session.ts';
 import { onSignOut } from './sign-out-cleanup.ts';
 
@@ -126,6 +131,18 @@ let activePlayback: ActivePlayback | null = null;
 let preloaded: PreloadedSpeech | null = null;
 const cachedClients = new Set<WeakRef<QueryClient>>();
 const trackedClients = new WeakSet<QueryClient>();
+const interruptionListeners = new Set<() => void>();
+
+/**
+ * Subscribes to external audio-focus interruptions (`takeAudioFocus` by another holder or
+ * `pauseAllAudio`), including when speech audio already released focus between sequential clips.
+ */
+export function onSpeechAudioInterrupted(listener: () => void): () => void {
+  interruptionListeners.add(listener);
+  return () => {
+    interruptionListeners.delete(listener);
+  };
+}
 
 function otherSlotIndex(index: SlotIndex): SlotIndex {
   return index === 0 ? 1 : 0;
@@ -206,6 +223,12 @@ export function clearSpeechCache(queryClient: QueryClient): void {
   queryClient.removeQueries({ queryKey: SPEECH_QUERY_PREFIX });
 }
 
+function resetSlotPreload(slot: SpeechElement | null): void {
+  if (slot?.preload === 'auto') {
+    slot.preload = 'none';
+  }
+}
+
 function releaseSlotMedia(slot: SpeechElement): void {
   slot.pause();
   slot.preload = 'none';
@@ -246,6 +269,7 @@ function cancelSpeech(preserveSlotIndex?: SlotIndex): number {
   const preservedSlot = preserveSlotIndex === undefined ? null : slots[preserveSlotIndex];
   if (target && target !== preservedSlot && target !== clearedSlot) {
     target.pause();
+    resetSlotPreload(target);
   }
   return playToken;
 }
@@ -256,12 +280,23 @@ const holder: AudioHolder = {
   },
 };
 
+onAudioFocusChange((next) => {
+  if (next === holder) {
+    return;
+  }
+  clearPreloadedSpeech();
+  for (const listener of [...interruptionListeners]) {
+    listener();
+  }
+});
+
 function handleSlotEnded(slotIndex: SlotIndex): void {
   const current = activePlayback;
   if (!current || current.slotIndex !== slotIndex) {
     return;
   }
   activePlayback = null;
+  resetSlotPreload(slots[slotIndex]);
   releaseAudioFocus(holder);
   current.onEnded?.();
 }
@@ -270,6 +305,7 @@ function handleSlotError(slotIndex: SlotIndex): void {
   const current = activePlayback;
   if (current && current.slotIndex === slotIndex) {
     activePlayback = null;
+    resetSlotPreload(slots[slotIndex]);
     evictSpeechUrl(current.queryClient, current.locator);
     releaseAudioFocus(holder);
     current.onError();
@@ -480,7 +516,11 @@ function handlePlaybackFailure(
   } else {
     evictSpeechUrl(queryClient, locator);
   }
-  slots[slotIndex]?.pause();
+  const slot = slots[slotIndex];
+  if (slot) {
+    slot.pause();
+    resetSlotPreload(slot);
+  }
   releaseAudioFocus(holder);
 }
 
@@ -568,6 +608,11 @@ export function stopSpeech(): void {
 
 onSignOut(() => {
   stopSpeech();
+  for (const slot of new Set(slots)) {
+    if (slot) {
+      releaseSlotMedia(slot);
+    }
+  }
   clearTrackedSpeechCaches();
 });
 

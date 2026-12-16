@@ -14,6 +14,7 @@ import { pauseAllAudio, takeAudioFocus } from './audio-focus.ts';
 import { runSignOutCleanups } from './sign-out-cleanup.ts';
 import {
   clearPreloadedSpeech,
+  onSpeechAudioInterrupted,
   playSpeechSilently,
   preloadSpeechFromCache,
   seedSpeechCache,
@@ -1903,5 +1904,150 @@ describe('seedSpeechCache, unlockDualSpeechAudio, and dual-slot preloading', () 
     expect(slot1.src).toBe('');
     expect(queryClient.getQueryData(speechQueryKey(CARD_WORD_LOCATOR))).toBeUndefined();
     expect(queryClient.getQueryData(speechQueryKey(CARD_EXAMPLE_1_LOCATOR))).toBeUndefined();
+  });
+
+  it('aborts preloaded slot 1 and notifies interruption listeners when another audio takes focus or pauseAllAudio runs after slot 0 ended', async () => {
+    const [slot0, slot1] = installDualSlots();
+    unlockDualSpeechAudio();
+    const interrupted = vi.fn();
+    const unsubscribe = onSpeechAudioInterrupted(interrupted);
+    try {
+      seedSpeechCache(queryClient, [
+        {
+          locator: CARD_WORD_LOCATOR,
+          url: 'https://audio.test/word.mp3',
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+        {
+          locator: CARD_EXAMPLE_1_LOCATOR,
+          url: 'https://audio.test/ex-1.mp3',
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+      ]);
+
+      // 1. Another AudioHolder takes focus during the gap after slot 0 ended.
+      const firstWord = playSpeechSilently(queryClient, CARD_WORD_LOCATOR, {
+        preloadNext: CARD_EXAMPLE_1_LOCATOR,
+      });
+      await waitFor(() => expect(slot0.playing).toBe(true));
+      expect(slot1.preload).toBe('auto');
+      expect(slot1.src).toBe('https://audio.test/ex-1.mp3');
+
+      slot0.dispatchEvent(new Event('ended'));
+      await expect(firstWord).resolves.toBe('ended');
+      expect(interrupted).not.toHaveBeenCalled();
+      expect(slot1.preload).toBe('auto');
+      expect(slot1.src).toBe('https://audio.test/ex-1.mp3');
+
+      const loadsBeforeFocus = slot1.loadCount;
+      const articleHolder = { pause: vi.fn() };
+      takeAudioFocus(articleHolder);
+
+      expect(slot1.preload).toBe('none');
+      expect(slot1.src).toBe('');
+      expect(slot1.removedAttributes).toContain('src');
+      expect(slot1.loadCount).toBe(loadsBeforeFocus + 1);
+      expect(interrupted).toHaveBeenCalledTimes(1);
+      expect(articleHolder.pause).not.toHaveBeenCalled();
+
+      // 2. pauseAllAudio() runs during the gap after slot 0 ended.
+      const secondWord = playSpeechSilently(queryClient, CARD_WORD_LOCATOR, {
+        preloadNext: CARD_EXAMPLE_1_LOCATOR,
+      });
+      await waitFor(() => expect(slot0.playing).toBe(true));
+      expect(slot1.preload).toBe('auto');
+      expect(slot1.src).toBe('https://audio.test/ex-1.mp3');
+
+      slot0.dispatchEvent(new Event('ended'));
+      await expect(secondWord).resolves.toBe('ended');
+
+      const loadsBeforePauseAll = slot1.loadCount;
+      pauseAllAudio();
+
+      expect(slot1.preload).toBe('none');
+      expect(slot1.src).toBe('');
+      expect(slot1.loadCount).toBe(loadsBeforePauseAll + 1);
+      expect(interrupted).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('releases media and resets preload on both slots on sign-out even after slot 1 became active, and resets slot 1 preload on stop or failure', async () => {
+    const [slot0, slot1] = installDualSlots();
+    unlockDualSpeechAudio();
+    const seedPair = () =>
+      seedSpeechCache(queryClient, [
+        {
+          locator: CARD_WORD_LOCATOR,
+          url: 'https://audio.test/word.mp3',
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+        {
+          locator: CARD_EXAMPLE_1_LOCATOR,
+          url: 'https://audio.test/ex-1.mp3',
+          expiresAt: new Date(nowMs + 10 * 60 * 1000).toISOString(),
+        },
+      ]);
+
+    // 1. After slot 1 becomes active from preload, sign-out clears src and resets preload on both slots.
+    seedPair();
+    const wordOutcome = playSpeechSilently(queryClient, CARD_WORD_LOCATOR, {
+      preloadNext: CARD_EXAMPLE_1_LOCATOR,
+    });
+    await waitFor(() => expect(slot0.playing).toBe(true));
+    slot0.dispatchEvent(new Event('ended'));
+    await expect(wordOutcome).resolves.toBe('ended');
+
+    const exampleOutcome = playSpeechSilently(queryClient, CARD_EXAMPLE_1_LOCATOR);
+    await waitFor(() => expect(slot1.playing).toBe(true));
+    expect(slot0.src).toBe('https://audio.test/word.mp3');
+    expect(slot1.src).toBe('https://audio.test/ex-1.mp3');
+    const slot0LoadsBefore = slot0.loadCount;
+    const slot1LoadsBefore = slot1.loadCount;
+
+    runSignOutCleanups();
+    await expect(exampleOutcome).resolves.toBe('cancelled');
+
+    expect(slot0.playing).toBe(false);
+    expect(slot0.src).toBe('');
+    expect(slot0.preload).toBe('none');
+    expect(slot0.removedAttributes).toContain('src');
+    expect(slot0.loadCount).toBeGreaterThan(slot0LoadsBefore);
+
+    expect(slot1.playing).toBe(false);
+    expect(slot1.src).toBe('');
+    expect(slot1.preload).toBe('none');
+    expect(slot1.removedAttributes).toContain('src');
+    expect(slot1.loadCount).toBeGreaterThan(slot1LoadsBefore);
+
+    // 2. Stopping active slot 1 resets preload from auto to none.
+    seedPair();
+    const wordForStop = playSpeechSilently(queryClient, CARD_WORD_LOCATOR, {
+      preloadNext: CARD_EXAMPLE_1_LOCATOR,
+    });
+    await waitFor(() => expect(slot0.playing).toBe(true));
+    slot0.dispatchEvent(new Event('ended'));
+    await expect(wordForStop).resolves.toBe('ended');
+
+    const activeSlot1Stop = playSpeechSilently(queryClient, CARD_EXAMPLE_1_LOCATOR);
+    await waitFor(() => expect(slot1.playing).toBe(true));
+    expect(slot1.preload).toBe('auto');
+    stopSpeech();
+    await expect(activeSlot1Stop).resolves.toBe('cancelled');
+    expect(slot1.preload).toBe('none');
+
+    // 3. play() rejection on preloaded slot 1 resets preload from auto to none.
+    seedPair();
+    const wordForFail = playSpeechSilently(queryClient, CARD_WORD_LOCATOR, {
+      preloadNext: CARD_EXAMPLE_1_LOCATOR,
+    });
+    await waitFor(() => expect(slot0.playing).toBe(true));
+    slot0.dispatchEvent(new Event('ended'));
+    await expect(wordForFail).resolves.toBe('ended');
+
+    slot1.rejectNextPlay = new DOMException('Playback blocked', 'NotAllowedError');
+    await expect(playSpeechSilently(queryClient, CARD_EXAMPLE_1_LOCATOR)).resolves.toBe('failed');
+    expect(slot1.preload).toBe('none');
   });
 });

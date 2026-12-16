@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { pauseAllAudio, releaseAudioFocus, takeAudioFocus } from './audio-focus.ts';
+import {
+  onAudioFocusChange,
+  pauseAllAudio,
+  releaseAudioFocus,
+  takeAudioFocus,
+} from './audio-focus.ts';
 
 function holder() {
   return { pause: vi.fn() };
@@ -59,5 +64,27 @@ describe('audio focus', () => {
     pauseAllAudio();
 
     expect(article.pause).toHaveBeenCalledOnce();
+  });
+
+  it('notifies onAudioFocusChange listeners on takeAudioFocus and pauseAllAudio, skips releaseAudioFocus, and supports unsubscribe', () => {
+    const article = holder();
+    const word = holder();
+    const events: Array<unknown> = [];
+    const unsubscribe = onAudioFocusChange((next) => {
+      events.push(next);
+    });
+
+    takeAudioFocus(article);
+    releaseAudioFocus(article);
+    takeAudioFocus(word);
+    pauseAllAudio();
+
+    expect(events).toEqual([article, word, null]);
+
+    unsubscribe();
+    takeAudioFocus(article);
+    pauseAllAudio();
+
+    expect(events).toEqual([article, word, null]);
   });
 });

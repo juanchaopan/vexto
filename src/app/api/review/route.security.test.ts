@@ -359,8 +359,19 @@ describe('the review endpoints', () => {
         spell: { round: 2, dueAt: minutesFromNow(60) },
       },
     });
+    const dueLemma = `dueword${randomUUID().slice(0, 8)}`;
+    const dueExampleText = `Keep ${dueLemma} private on review next.`;
+    const dueCard = await insertReviewCard(owner.id, {
+      lemma: dueLemma,
+      acceptedForms: [dueLemma],
+      examples: [dueExampleText],
+      progress: {
+        speak: due(),
+        spell: due(),
+      },
+    });
     const version = speechVersionOf(speechConfig);
-    for (const text of [lemma, exampleText]) {
+    for (const text of [lemma, exampleText, dueLemma, dueExampleText]) {
       const id = randomUUID();
       const objectKey = `speech/${id}.mp3`;
       const bytes = new Uint8Array([0x49, 0x44, 0x33]);
@@ -380,6 +391,21 @@ describe('the review endpoints', () => {
           modelRevision: version.modelRevision,
           encoding: version.encoding,
         });
+    }
+
+    // GET /api/review/next for Speak and Spell on a due card with ready audio must not leak audio.
+    for (const mode of ['speak', 'spell'] as const) {
+      const nextRes = await nextRequest(`mode=${mode}`);
+      expect(nextRes.status).toBe(200);
+      const rawNext = await nextRes.text();
+      expect(rawNext).not.toContain('X-Amz-Signature');
+      expect(rawNext).not.toContain('speech/');
+      const parsed = JSON.parse(rawNext) as {
+        data: { question: { cardId: string; audio?: unknown } | null; audio?: unknown };
+      };
+      expect(parsed.data.question?.cardId).toBe(dueCard.id);
+      expect(parsed.data).not.toHaveProperty('audio');
+      expect(parsed.data.question).not.toHaveProperty('audio');
     }
 
     // 409 CONFLICT on the owner's own not-due card must not leak audio.
