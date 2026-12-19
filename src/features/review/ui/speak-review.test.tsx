@@ -4362,6 +4362,15 @@ describe('the Speak examples', () => {
     expect(openSelectionTool).toHaveBeenCalledOnce();
   });
 
+  it('keeps the blanked examples when a replayed verdict carries no examples', async () => {
+    await recordAnswer(() => resultAnswer({ round: 3, examples: undefined }));
+
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
+    expect(within(group()).getByRole('img', { name: 'Hidden word' })).toBeInTheDocument();
+    expect(shownText()).toContain('city can adapt');
+    expect(group()).not.toHaveTextContent('resilient');
+  });
+
   it.each([
     ['invalid', () => speakInvalidAnswer(), "Couldn't hear a word. Try again."],
     ['offline', () => noResponse(), 'Not saved. Reconnect to check the result.'],

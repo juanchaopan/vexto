@@ -1,12 +1,11 @@
 // The questions of the reviews (.docs/design/interfaces.md, 下一题, and .docs/design/rules.md,
 // Speak, Spell and Translate). A Speak or Spell question holds the Chinese meaning, the part of
-// speech and every example with the target cut out; the lemma, the accepted forms, the example
-// text and the audio URLs of a Speak question never leave the server, and its example audio is
-// requested by IDs only; every form the
-// card accepts is hidden wherever it stands in an example, also where the stored target ranges
-// missed it, and a lookup in the example refuses the same ranges. A Translate question holds the
-// lemma, the part of speech, the examples as they are and the four options in their fixed order,
-// without saying which one is right.
+// speech and every example with the target cut out; the lemma, the accepted forms and the example
+// text never leave the server, and a Speak question's example audio is requested by IDs only.
+// Every form the card accepts is hidden wherever it stands in an example, also where the stored
+// target ranges missed it, and a lookup in the example refuses the same ranges. A Translate
+// question holds the lemma, the part of speech, the examples as they are and the four options in
+// their fixed order, without saying which one is right.
 import type { Executor } from '../../../lib/db/client.ts';
 import { spellHiddenRanges } from '../../lookup/index.ts';
 import { cardExamples, type CardExampleView } from '../../vocabulary/index.ts';

@@ -24,28 +24,17 @@ import {
   isPageShortcutIgnored,
   isPlainKey,
 } from '../../../lib/ui/keyboard.ts';
-import { useLookupBridge, type ExampleLookupContext } from '../../../lib/ui/lookup-bridge.ts';
 import { useSpeech } from '../../../lib/ui/speech-audio.ts';
 import { SpeechFailureRow } from '../../../lib/ui/speech-controls.tsx';
-import { showToast } from '../../../lib/ui/toast.tsx';
 import { useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
-import { isShown, standInText, touchesGap, type ClozeSegment } from '../domain/cloze.ts';
+import { standInText } from '../domain/cloze.ts';
 import { SPELL_ANSWER_MAX_LENGTH } from '../domain/spelling.ts';
+import { useExampleLookup } from './example-lookup.tsx';
 import { PlayExampleButton } from './play-example-button.tsx';
 import type { SpellQuestion } from './review-api.ts';
 import { cancelReviewAutoAdvance } from './review-auto-advance.ts';
 import { isLocked, sessionOf, showExample, useSession, writeAnswer } from './review-session.ts';
 import { handleExampleNavigationKey, playExampleAudio } from './review-shortcuts.ts';
-import { SelectWordsButton } from './select-words-button.tsx';
-
-export const HIDDEN_WORD = 'Select words on one side of the blank.';
-
-const WORD = /[\p{L}\p{N}]/u;
-
-/** The parts of an example a person can choose words from: the text around its blanks. */
-export function choosableParts(segments: readonly ClozeSegment[]) {
-  return segments.filter(isShown).filter((segment) => WORD.test(segment.text));
-}
 
 function toCarouselExamples(examples: SpellQuestion['examples']) {
   return examples.map((example) => ({
@@ -177,57 +166,29 @@ function useSpellShortcuts(ctx: SpellShortcutContext): void {
 }
 
 export function SpellPrompt({ question }: { question: SpellQuestion }) {
-  const bridge = useLookupBridge();
   const speech = useSpeech({ onBeforePlay: cancelAutoAdvanceBeforePlay });
   const inputRef = useRef<HTMLInputElement>(null);
-  const selectWordsRef = useRef<HTMLButtonElement>(null);
   const index = useSession('spell', (session) => session.exampleIndex);
   const examples = toCarouselExamples(question.examples);
   const shownIndex = Math.min(index, Math.max(0, examples.length - 1));
   const shown = examples[shownIndex];
   const shownExample = question.examples[shownIndex];
-  const lookupOf = useCallback(
-    (exampleId: string): ExampleLookupContext => ({
-      kind: 'spell-example',
-      cardId: question.cardId,
-      exampleId,
-    }),
-    [question.cardId],
-  );
+  const lookup = useExampleLookup({
+    cardId: question.cardId,
+    kind: 'spell-example',
+    shown,
+    disabled: false,
+  });
   const playCurrentExample = useCallback(() => {
     playExampleAudio(speech, question.cardId, shownExample?.id);
   }, [question.cardId, shownExample?.id, speech]);
-  const openSelection = useCallback(
-    (anchor: HTMLElement) => {
-      if (!shownExample) {
-        return;
-      }
-      cancelReviewAutoAdvance({ stopAudio: true });
-      bridge?.openSelectionTool({
-        anchor,
-        context: {
-          kind: 'example',
-          lookup: lookupOf(shownExample.id),
-          text: standInText(shownExample.segments),
-          segments: choosableParts(shownExample.segments),
-        },
-      });
-    },
-    [bridge, lookupOf, shownExample],
-  );
-  const openSelectionFromButton = useCallback(() => {
-    if (selectWordsRef.current) {
-      openSelection(selectWordsRef.current);
-    }
-  }, [openSelection]);
-
   useSpellShortcuts({
     shownIndex,
     examplesCount: examples.length,
     hasShownExample: Boolean(shownExample),
-    canOpenSelection: Boolean(bridge && shownExample),
+    canOpenSelection: lookup.canOpenSelection,
     onPlayExample: playCurrentExample,
-    onOpenSelection: openSelectionFromButton,
+    onOpenSelection: lookup.openSelectionFromButton,
     inputRef,
   });
 
@@ -239,32 +200,13 @@ export function SpellPrompt({ question }: { question: SpellQuestion }) {
         examples={examples}
         index={shown ? shownIndex : 0}
         onIndexChange={(next) => showExample('spell', next)}
-        onLookUp={(example, range) => {
-          cancelReviewAutoAdvance({ stopAudio: true });
-          if (touchesGap(example.segments ?? [], [range.start, range.end])) {
-            showToast(HIDDEN_WORD);
-            return;
-          }
-          bridge?.lookUp({
-            context: lookupOf(example.id),
-            contextText: example.text,
-            selection: range,
-          });
-        }}
+        onLookUp={lookup.onLookUp}
         lead={
           shown ? (
             <PlayExampleButton speech={speech} cardId={question.cardId} exampleId={shown.id} />
           ) : undefined
         }
-        controls={
-          shown ? (
-            <SelectWordsButton
-              buttonRef={selectWordsRef}
-              disabled={!bridge}
-              onOpen={openSelection}
-            />
-          ) : null
-        }
+        controls={shown ? lookup.selectWords : null}
       />
       <SpeechFailureRow speech={speech} />
       <AnswerField inputRef={inputRef} onPlayExample={playCurrentExample} />

@@ -108,6 +108,7 @@ async function commitAnswer(
   cardId: string,
   mode: ReviewableMode,
   resolveVerdict: (progress: HeldProgress) => Promise<Verdict> | Verdict,
+  extraData?: (tx: Transaction) => Promise<Record<string, unknown>>,
 ): Promise<ApiResult> {
   const progress = await holdProgress(tx, ownerId, cardId, mode);
   if (!progress) {
@@ -125,6 +126,7 @@ async function commitAnswer(
     answer: verdict.answer,
     round: step.round,
     dueAt: dueAt?.toISOString() ?? null,
+    ...(await extraData?.(tx)),
   });
 }
 
@@ -256,18 +258,21 @@ function commitSpeakAnswer(
   correct: boolean,
 ): Promise<ApiResult> {
   return inTransaction((tx) =>
-    runOperation(tx, { ...operation, requestId: member.requestId }, async (work) => {
-      const committed = await commitAnswer(work, member.ownerId, cardId, 'speak', (latest) => ({
-        correct,
-        answer: latest.lemma,
-      }));
-      const examples = (await cardExamples(work, cardId)).map((example) => ({
-        id: example.id,
-        text: example.text,
-      }));
-      const data = (committed.body as { data: Record<string, unknown> }).data;
-      return dataResult({ ...data, examples });
-    }),
+    runOperation(tx, { ...operation, requestId: member.requestId }, (work) =>
+      commitAnswer(
+        work,
+        member.ownerId,
+        cardId,
+        'speak',
+        (latest) => ({ correct, answer: latest.lemma }),
+        async (tx) => ({
+          examples: (await cardExamples(tx, cardId)).map((example) => ({
+            id: example.id,
+            text: example.text,
+          })),
+        }),
+      ),
+    ),
   );
 }
 

@@ -81,7 +81,8 @@ export type ReviewAudio = z.infer<typeof reviewAudioSchema>;
 export type SubmitResult = z.infer<typeof resultSchema>;
 
 const speakResultSchema = resultSchema.extend({
-  examples: z.array(z.object({ id: z.string(), text: z.string() })),
+  // Receipts stored before examples were added replay without them.
+  examples: z.array(z.object({ id: z.string(), text: z.string() })).optional(),
 });
 
 const speakOutcomeSchema = z.union([z.object({ result: z.literal('invalid') }), speakResultSchema]);

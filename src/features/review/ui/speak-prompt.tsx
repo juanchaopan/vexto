@@ -36,13 +36,12 @@ import {
   isPageShortcutIgnored,
   isPlainKey,
 } from '../../../lib/ui/keyboard.ts';
-import { useLookupBridge, type ExampleLookupContext } from '../../../lib/ui/lookup-bridge.ts';
 import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
 import { unlockDualSpeechAudio, useSpeech, type Speech } from '../../../lib/ui/speech-audio.ts';
 import { SpeechFailureRow } from '../../../lib/ui/speech-controls.tsx';
-import { showToast } from '../../../lib/ui/toast.tsx';
 import { useDocumentKey, useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
-import { standInText, touchesGap } from '../domain/cloze.ts';
+import { standInText } from '../domain/cloze.ts';
+import { useExampleLookup } from './example-lookup.tsx';
 import { PlayExampleButton } from './play-example-button.tsx';
 import type { SpeakQuestion } from './review-api.ts';
 import { cancelReviewAutoAdvance } from './review-auto-advance.ts';
@@ -60,8 +59,6 @@ import {
 } from './review-session.ts';
 import { handleExampleNavigationKey, playExampleAudio } from './review-shortcuts.ts';
 import type { SpeakSubmitPayload } from './review-submit.ts';
-import { SelectWordsButton } from './select-words-button.tsx';
-import { choosableParts, HIDDEN_WORD } from './spell-prompt.tsx';
 import {
   isSpeakMicrophoneSessionActive,
   MIC_ACCESS_ERROR,
@@ -129,7 +126,6 @@ type SpeakExamples = {
   shownId: string | undefined;
   canOpenSelection: boolean;
   openSelectionFromButton: () => void;
-  selectWordsRef: RefObject<HTMLButtonElement | null>;
   carousel: ReactNode;
 };
 
@@ -140,45 +136,17 @@ type SpeakExamplesOptions = {
 };
 
 function useSpeakExamples({ question, speech, disabled }: SpeakExamplesOptions): SpeakExamples {
-  const bridge = useLookupBridge();
   const index = useSession('speak', (session) => session.exampleIndex);
   const outcome = useSession('speak', (session) => session.outcome);
-  const selectWordsRef = useRef<HTMLButtonElement>(null);
   const { restored, examples } = shownExamples(question, outcome);
   const shownIndex = Math.min(index, Math.max(0, examples.length - 1));
   const shown = examples[shownIndex];
-  const lookupOf = useCallback(
-    (exampleId: string): ExampleLookupContext => ({
-      kind: restored ? 'vocabulary-example' : 'speak-example',
-      cardId: question.cardId,
-      exampleId,
-    }),
-    [question.cardId, restored],
-  );
-  const openSelection = useCallback(
-    (anchor: HTMLElement) => {
-      const blanked = question.examples[shownIndex];
-      if (!shown || disabled) {
-        return;
-      }
-      cancelReviewAutoAdvance({ stopAudio: true });
-      bridge?.openSelectionTool({
-        anchor,
-        context: {
-          kind: 'example',
-          lookup: lookupOf(shown.id),
-          text: shown.text,
-          ...(restored || !blanked ? {} : { segments: choosableParts(blanked.segments) }),
-        },
-      });
-    },
-    [bridge, disabled, lookupOf, question.examples, restored, shown, shownIndex],
-  );
-  const openSelectionFromButton = useCallback(() => {
-    if (selectWordsRef.current) {
-      openSelection(selectWordsRef.current);
-    }
-  }, [openSelection]);
+  const lookup = useExampleLookup({
+    cardId: question.cardId,
+    kind: restored ? 'vocabulary-example' : 'speak-example',
+    shown,
+    disabled,
+  });
 
   const carousel = shown ? (
     <ExampleCarousel
@@ -187,22 +155,7 @@ function useSpeakExamples({ question, speech, disabled }: SpeakExamplesOptions):
       disabled={disabled}
       blurArrowsOnPointerClick
       onIndexChange={(next) => showExample('speak', next)}
-      onLookUp={
-        disabled
-          ? undefined
-          : (example, range) => {
-              cancelReviewAutoAdvance({ stopAudio: true });
-              if (touchesGap(example.segments ?? [], [range.start, range.end])) {
-                showToast(HIDDEN_WORD);
-                return;
-              }
-              bridge?.lookUp({
-                context: lookupOf(example.id),
-                contextText: example.text,
-                selection: range,
-              });
-            }
-      }
+      onLookUp={lookup.onLookUp}
       lead={
         <PlayExampleButton
           speech={speech}
@@ -211,22 +164,15 @@ function useSpeakExamples({ question, speech, disabled }: SpeakExamplesOptions):
           disabled={disabled}
         />
       }
-      controls={
-        <SelectWordsButton
-          buttonRef={selectWordsRef}
-          disabled={!bridge || disabled}
-          onOpen={openSelection}
-        />
-      }
+      controls={lookup.selectWords}
     />
   ) : null;
 
   return {
     shownIndex,
     shownId: shown?.id,
-    canOpenSelection: Boolean(bridge && shown),
-    openSelectionFromButton,
-    selectWordsRef,
+    canOpenSelection: lookup.canOpenSelection,
+    openSelectionFromButton: lookup.openSelectionFromButton,
     carousel,
   };
 }
@@ -836,7 +782,6 @@ type SpeakShortcutContext = {
   question: SpeakQuestion;
   shownIndex: number;
   shownExampleId: string | undefined;
-  examplesCount: number;
   canOpenSelection: boolean;
   onOpenSelection: () => void;
   speech: Speech;
@@ -882,7 +827,7 @@ function handleSpeakActionKey(event: KeyboardEvent, ctx: SpeakShortcutContext): 
     handleExampleNavigationKey(event, {
       mode: 'speak',
       index: ctx.shownIndex,
-      count: ctx.examplesCount,
+      count: ctx.question.examples.length,
       disabled,
     })
   ) {
@@ -985,7 +930,6 @@ export function SpeakPrompt({ question, onAutoSubmit }: SpeakPromptProps) {
     question,
     shownIndex: examples.shownIndex,
     shownExampleId: examples.shownId,
-    examplesCount: question.examples.length,
     canOpenSelection: examples.canOpenSelection,
     onOpenSelection: examples.openSelectionFromButton,
     speech,
