@@ -8,7 +8,8 @@
 //   - judged: the result row, and the answer stays read-only (Speak and Spell seed the client URL
 //     cache from any ready `audio` attached to the verdict, then run the post-judgment word ->
 //     current example -> auto-advance chain on dual slots unlocked synchronously on
-//     release/submit/retry; Speak also suspends any cached microphone stream; Translate runs a
+//     release/submit/retry; Speak also suspends any cached microphone stream and restores its
+//     blanked examples to plain text from the verdict; Translate runs a
 //     timed auto-advance without audio playback);
 //   - invalid (Speak): yellow `Couldn't hear a word. Try again.`, progress and counts unchanged,
 //     controls unlocked for re-recording;
@@ -138,14 +139,7 @@ function lockedFailureKind(error: unknown): 'offline' | 'changed' | null {
 }
 
 function shownExampleId(question: Question, exampleIndex: number): string | null {
-  if (question.mode === 'speak') {
-    const shownIndex = Math.max(
-      0,
-      Math.min(exampleIndex, Math.max(0, question.exampleIds.length - 1)),
-    );
-    return question.exampleIds[shownIndex] ?? null;
-  }
-  if (question.mode === 'spell') {
+  if (question.mode === 'speak' || question.mode === 'spell') {
     const shownIndex = Math.max(
       0,
       Math.min(exampleIndex, Math.max(0, question.examples.length - 1)),
@@ -311,7 +305,7 @@ function startSubmit(mode: ReviewableMode, submission: SentSubmission) {
 export function useAnswering(mode: ReviewableMode, question: Question): Answering {
   const queryClient = useQueryClient();
   const { mutateAsync } = useMutation({
-    mutationFn: (submission: SentSubmission): Promise<SpeakOutcome> =>
+    mutationFn: (submission: SentSubmission): Promise<SpeakOutcome | SubmitResult> =>
       submission.mode === 'speak'
         ? submitSpeakAnswer(queryClient, submission)
         : requestSubmit(queryClient, submission),

@@ -8,10 +8,15 @@
 // post-judgment sequential word -> example auto-play and auto-advance with silent degradation,
 // manual interruption, leave/pagehide/sign-out cleanup, offline and 500/503 retries reusing
 // operationId, conflict, deleted card, and closing back.
-import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { pauseAllAudio, takeAudioFocus } from '../../../lib/ui/audio-focus.ts';
+import {
+  provideLookup,
+  type LookupTarget,
+  type SelectionToolRequest,
+} from '../../../lib/ui/lookup-bridge.ts';
 import { runSignOutCleanups } from '../../../lib/ui/sign-out-cleanup.ts';
 import {
   setSpeechElementFactory,
@@ -238,7 +243,7 @@ describe('the Speak review', () => {
     expect(screen.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
     expect(screen.getByText(MEANING)).toBeVisible();
     expect(screen.getByText('adjective')).toBeVisible();
-    expect(screen.getByRole('group', { name: 'Example audio' })).toBeVisible();
+    expect(screen.getByRole('group', { name: 'Examples' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Play the full example' })).toBeVisible();
     expect(screen.getByText('1 / 2')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Previous example' })).toBeDisabled();
@@ -2725,6 +2730,7 @@ describe('the Speak review', () => {
       const expectedButtons = [
         'Close review and return to Vocabulary',
         'Play the full example',
+        'Select words for lookup',
         'Previous example',
         'Next example',
         'Hold to speak',
@@ -3406,7 +3412,7 @@ describe('the Speak review', () => {
         playbackRequests(sent).filter((r) => (r.body as { cardId: string }).cardId === 'card-5'),
       ).toHaveLength(2),
     );
-    const exampleGroup = screen.getByRole('group', { name: 'Example audio' });
+    const exampleGroup = screen.getByRole('group', { name: 'Examples' });
     fireEvent.pointerDown(exampleGroup, { clientX: 200, clientY: 100 });
     fireEvent.pointerUp(exampleGroup, { clientX: 100, clientY: 105 });
     expect(screen.getByText('2 / 2')).toBeVisible();
@@ -3640,7 +3646,14 @@ describe('the Speak review', () => {
             speakQuestion({
               cardId: 'card-1',
               meaningZh: '失焦测试一',
-              exampleIds: ['example-1', 'example-2', 'example-3'],
+              examples: [1, 2, 3].map((n) => ({
+                id: `example-${n}`,
+                segments: [
+                  { start: 0, text: 'Example ' },
+                  { gap: true },
+                  { start: 12, text: ' text.' },
+                ],
+              })),
             }),
           ),
         () => questionAnswer(speakQuestion({ cardId: 'card-2', meaningZh: '失焦测试二' })),
@@ -4140,5 +4153,271 @@ describe('the Speak review', () => {
     expect(resumedArticle.pause).not.toHaveBeenCalled();
     expect(screen.getByText('例句后焦点抢占')).toBeVisible();
     expect(nextRequests(sent)).toHaveLength(3);
+  });
+});
+
+describe('the Speak examples', () => {
+  const lookUp = vi.fn<(target: LookupTarget) => void>();
+  const openSelectionTool = vi.fn<(request: SelectionToolRequest) => void>();
+  let removeBridge: () => void = () => undefined;
+
+  beforeEach(() => {
+    lookUp.mockReset();
+    openSelectionTool.mockReset();
+    removeBridge = provideLookup({ lookUp, openSelectionTool });
+  });
+
+  afterEach(() => removeBridge());
+
+  const group = () => screen.getByRole('group', { name: 'Examples' });
+  const shownText = () => (group().textContent ?? '').replace(/\s+/g, ' ');
+  const BLANKED = `A ${' '.repeat(9)} city can adapt to unexpected challenges.`;
+  const PLAIN = 'A resilient city can adapt to unexpected challenges.';
+  const selectWords = () => screen.getByRole('button', { name: 'Select words for lookup' });
+
+  async function expectExamplesOff() {
+    expect(screen.getByRole('button', { name: 'Play the full example' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Previous example' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Next example' })).toBeDisabled();
+    expect(selectWords()).toBeDisabled();
+
+    await userEvent.click(within(group()).getByText('city'));
+    await userEvent.keyboard('w');
+    await userEvent.keyboard('{ArrowRight}');
+    fireEvent.pointerDown(group(), { clientX: 200, clientY: 100 });
+    fireEvent.pointerUp(group(), { clientX: 100, clientY: 105 });
+
+    expect(lookUp).not.toHaveBeenCalled();
+    expect(openSelectionTool).not.toHaveBeenCalled();
+    expect(screen.getByText('1 / 2')).toBeVisible();
+  }
+
+  /** Opens a question, moves to the second example when asked, and records one answer. */
+  async function recordAnswer(
+    verdict: () => Response,
+    options: { second?: boolean; routes?: Route[] } = {},
+  ) {
+    installRecorder(() => clipOutcome(1.8));
+    const sent = await openQuestion(speakSubmitRoute(verdict), ...(options.routes ?? []));
+    if (options.second) {
+      await userEvent.click(screen.getByRole('button', { name: 'Next example' }));
+    }
+    await holdAndRelease();
+    return sent;
+  }
+
+  it('shows the blanked example with Play example, Select words and 1 / N, without the word', async () => {
+    await openQuestion();
+
+    expect(screen.getByRole('button', { name: 'Play the full example' })).toBeVisible();
+    expect(selectWords()).toBeEnabled();
+    expect(screen.getByText('1 / 2')).toBeVisible();
+    expect(within(group()).getByRole('img', { name: 'Hidden word' })).toBeInTheDocument();
+    expect(document.body.textContent).toContain('city can adapt');
+    expect(document.body.textContent).not.toContain('resilient');
+    expect(document.body.textContent).not.toContain('A resilient city');
+  });
+
+  it('looks up a word beside the blank with the speak-example context', async () => {
+    const sent = await openQuestion();
+
+    await userEvent.click(within(group()).getByText('city'));
+
+    expect(lookUp).toHaveBeenCalledWith({
+      context: { kind: 'speak-example', cardId: 'card-1', exampleId: 'example-1' },
+      contextText: BLANKED,
+      selection: { start: 12, end: 16 },
+    });
+    expect(speakSubmits(sent)).toHaveLength(0);
+  });
+
+  it('says to select on one side of the blank and asks nothing when a selection touches it', async () => {
+    const sent = await openQuestion();
+    const before = within(group()).getByText('A').firstChild as Node;
+    const after = within(group()).getByText('city').firstChild as Node;
+    const requests = sent.length;
+
+    window.getSelection()?.setBaseAndExtent(before, 0, after, 4);
+    document.dispatchEvent(new PointerEvent('pointerup'));
+
+    expect(await screen.findByText('Select words on one side of the blank.')).toBeVisible();
+    expect(lookUp).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(requests);
+    window.getSelection()?.removeAllRanges();
+  });
+
+  it('opens the selection tool with the choosable parts from the button and from w', async () => {
+    await openQuestion();
+
+    await userEvent.click(selectWords());
+    await userEvent.keyboard('w');
+
+    expect(openSelectionTool).toHaveBeenCalledTimes(2);
+    expect(openSelectionTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        anchor: selectWords(),
+        context: {
+          kind: 'example',
+          lookup: { kind: 'speak-example', cardId: 'card-1', exampleId: 'example-1' },
+          text: BLANKED,
+          segments: [
+            { start: 0, text: 'A ' },
+            { start: 11, text: ' city can adapt to unexpected challenges.' },
+          ],
+        },
+      }),
+    );
+
+    const layer = document.createElement('div');
+    layer.setAttribute('data-lookup-layer', '');
+    document.body.append(layer);
+    openSelectionTool.mockReset();
+    await userEvent.keyboard('w');
+    layer.remove();
+    expect(openSelectionTool).not.toHaveBeenCalled();
+  });
+
+  it('turns lookups, Select words, w, arrows, swipe and Play example off while Starting…', async () => {
+    const deferredStart = createDeferred<ActiveRecording>();
+    recorderGlobal.__vextoSpeakRecorder = { start: () => deferredStart.promise };
+    await openQuestion();
+
+    fireEvent.pointerDown(holdButton(), { button: 0, pointerId: 1 });
+    expect(holdButton()).toHaveTextContent('Starting…');
+
+    await expectExamplesOff();
+  });
+
+  it('turns lookups, Select words, w, arrows, swipe and Play example off while Recording…', async () => {
+    installRecorder(() => clipOutcome(1.8));
+    await openQuestion();
+
+    fireEvent.pointerDown(holdButton(), { button: 0, pointerId: 1 });
+    await screen.findByText(/Recording… 0:00/);
+
+    await expectExamplesOff();
+  });
+
+  it('turns lookups, Select words, w, arrows, swipe and Play example off while sending', async () => {
+    installRecorder(() => clipOutcome(1.8));
+    const pending = deferredResponse();
+    const sent = await openQuestion(speakSubmitRoute(() => pending.promise));
+
+    await holdAndRelease();
+    await waitFor(() => expect(speakSubmits(sent)).toHaveLength(1));
+
+    await expectExamplesOff();
+    await act(async () => {
+      pending.resolve(resultAnswer());
+      await Promise.resolve();
+    });
+  });
+  it('restores the full plain text after a correct answer, keeps the example and looks up with vocabulary-example', async () => {
+    await recordAnswer(() => resultAnswer({ round: 3 }), { second: true });
+
+    expect(await screen.findByText('Correct · resilient · Next review in 4 days')).toBeVisible();
+    expect(screen.getByText('2 / 2')).toBeVisible();
+    expect(within(group()).queryByRole('img', { name: 'Hidden word' })).toBeNull();
+    expect(group().querySelector('mark')).toBeNull();
+    expect(shownText()).toContain('She remained resilient during a difficult first year abroad.');
+
+    await userEvent.click(within(group()).getByText('resilient'));
+    expect(lookUp).toHaveBeenCalledWith({
+      context: { kind: 'vocabulary-example', cardId: 'card-1', exampleId: 'example-2' },
+      contextText: 'She remained resilient during a difficult first year abroad.',
+      selection: { start: 13, end: 22 },
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Previous example' }));
+    expect(screen.getByText('1 / 2')).toBeVisible();
+    expect(shownText()).toContain(PLAIN);
+
+    await userEvent.keyboard('w');
+    expect(openSelectionTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        context: {
+          kind: 'example',
+          lookup: { kind: 'vocabulary-example', cardId: 'card-1', exampleId: 'example-1' },
+          text: PLAIN,
+        },
+      }),
+    );
+  });
+
+  it('restores the full plain text after an incorrect answer and looks up with vocabulary-example', async () => {
+    await recordAnswer(() => resultAnswer({ result: 'incorrect', round: 1 }));
+
+    expect(await screen.findByText('resilient · Try again in 10 mins')).toBeVisible();
+    expect(within(group()).queryByRole('img', { name: 'Hidden word' })).toBeNull();
+    expect(shownText()).toContain(PLAIN);
+
+    await userEvent.click(within(group()).getByText('resilient'));
+    expect(lookUp).toHaveBeenCalledWith({
+      context: { kind: 'vocabulary-example', cardId: 'card-1', exampleId: 'example-1' },
+      contextText: PLAIN,
+      selection: { start: 2, end: 11 },
+    });
+
+    await userEvent.click(selectWords());
+    expect(openSelectionTool).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['invalid', () => speakInvalidAnswer(), "Couldn't hear a word. Try again."],
+    ['offline', () => noResponse(), 'Not saved. Reconnect to check the result.'],
+    ['changed', () => json(409, errorBody('CONFLICT')), 'This word changed on another device.'],
+    ['failed', () => json(500, errorBody('INTERNAL', true)), "Couldn't save your answer."],
+  ])('keeps the example blanked after a %s answer', async (_name, verdict, notice) => {
+    await recordAnswer(verdict);
+
+    expect(await screen.findByText(notice)).toBeVisible();
+    expect(within(group()).getByRole('img', { name: 'Hidden word' })).toBeInTheDocument();
+    expect(group()).not.toHaveTextContent('resilient');
+
+    await userEvent.click(within(group()).getByText('city'));
+    expect(lookUp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        context: { kind: 'speak-example', cardId: 'card-1', exampleId: 'example-1' },
+      }),
+    );
+  });
+
+  describe('after judging', () => {
+    const unavailable: Route = (request) =>
+      request.path === '/api/media/playback'
+        ? json(503, errorBody('UNAVAILABLE', true))
+        : undefined;
+
+    async function judged() {
+      installDualSpeechSlots();
+      const sent = await recordAnswer(() => resultAnswer({ round: 3 }), { routes: [unavailable] });
+      await screen.findByText('Correct · resilient · Next review in 4 days');
+      return sent;
+    }
+
+    const waitPastFallback = () =>
+      act(async () => {
+        await new Promise((done) => setTimeout(done, REVIEW_AUTO_FALLBACK_DELAY_MS + 200));
+      });
+
+    it('advances on its own when nothing is opened', async () => {
+      const sent = await judged();
+
+      await waitFor(() => expect(nextRequests(sent)).toHaveLength(2), { timeout: 3000 });
+    });
+
+    it.each([
+      ['tapping a word', () => userEvent.click(within(group()).getByText('resilient'))],
+      ['the Select words button', () => userEvent.click(selectWords())],
+      ['the w shortcut', () => userEvent.keyboard('w')],
+    ])('stops the auto-advance when %s opens a lookup', async (_name, open) => {
+      const sent = await judged();
+
+      await open();
+      await waitPastFallback();
+
+      expect(nextRequests(sent)).toHaveLength(1);
+      expect(screen.getByText(MEANING)).toBeVisible();
+    });
   });
 });

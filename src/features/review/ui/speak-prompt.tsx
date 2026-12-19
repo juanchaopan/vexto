@@ -1,13 +1,20 @@
 'use client';
 
 // The Speak question (.docs/design/screens.md, Speak, screens 73–80, 91–92, and 94): the Chinese
-// meaning in large type, the part of speech, an example audio card with `Play example` and `1 / N`
-// arrows (no example text or word lookup), a hold-to-speak button (pointer and Space/Enter) with
-// neutral-gray `Starting…` feedback during capture startup, live pulsing red dot and timer while
-// recording, pointer drag-out-to-cancel beyond a 12px tolerance, automatic submission on release
-// (with synchronous speech audio unlock and empty auto-submission when locally silent), 10-second
-// timeout discard with inline prompt, playback-first microphone suspension with silent
-// post-playback warm-up, and an inline alert row for microphone or local precheck errors.
+// meaning in large type, the part of speech, `Play example` with the Select words button, the
+// examples with a blank for the target word and the arrows with `1 / N`, a hold-to-speak button
+// (pointer and Space/Enter) with neutral-gray `Starting…` feedback during capture startup, live
+// pulsing red dot and timer while recording, pointer drag-out-to-cancel beyond a 12px tolerance,
+// automatic submission on release (with synchronous speech audio unlock and empty
+// auto-submission when locally silent), 10-second timeout discard with inline prompt,
+// playback-first microphone suspension with silent post-playback warm-up, and an inline alert
+// row for microphone or local precheck errors. Words on either side of a blank can be looked up
+// (also with Select words and `w`); a selection that reaches into a blank says
+// `Select words on one side of the blank.` and asks nothing. Starting, recording and sending
+// turn off Play example, the arrows, the swipe, lookups and Select words. Once the answer is
+// judged the examples become their plain texts (no blanks, no highlight), every word can be
+// looked up, the shown example stays; an invalid, offline, changed or failed submit keeps the
+// blanks.
 import {
   useCallback,
   useEffect,
@@ -21,18 +28,21 @@ import {
 } from 'react';
 import { pauseAllAudio } from '../../../lib/ui/audio-focus.ts';
 import { Button } from '../../../lib/ui/button.tsx';
+import { ExampleCarousel, type CarouselExample } from '../../../lib/ui/example-carousel.tsx';
 import { Icon } from '../../../lib/ui/icon.tsx';
 import {
-  blurOnPointerClick,
   hasOpenOverlay,
   isInteractiveTarget,
   isPageShortcutIgnored,
   isPlainKey,
 } from '../../../lib/ui/keyboard.ts';
+import { useLookupBridge, type ExampleLookupContext } from '../../../lib/ui/lookup-bridge.ts';
 import { onSignOut } from '../../../lib/ui/sign-out-cleanup.ts';
 import { unlockDualSpeechAudio, useSpeech, type Speech } from '../../../lib/ui/speech-audio.ts';
 import { SpeechFailureRow } from '../../../lib/ui/speech-controls.tsx';
+import { showToast } from '../../../lib/ui/toast.tsx';
 import { useDocumentKey, useDocumentKeyDown } from '../../../lib/ui/use-document-key.ts';
+import { standInText, touchesGap } from '../domain/cloze.ts';
 import { PlayExampleButton } from './play-example-button.tsx';
 import type { SpeakQuestion } from './review-api.ts';
 import { cancelReviewAutoAdvance } from './review-auto-advance.ts';
@@ -43,15 +53,15 @@ import {
   isSpeakBusy,
   prepareSpeakRecording,
   sessionOf,
+  showExample,
   stopSpeakRecording,
   useSession,
+  type Outcome,
 } from './review-session.ts';
-import {
-  handleExampleNavigationKey,
-  playExampleAudio,
-  stepReviewExample,
-} from './review-shortcuts.ts';
+import { handleExampleNavigationKey, playExampleAudio } from './review-shortcuts.ts';
 import type { SpeakSubmitPayload } from './review-submit.ts';
+import { SelectWordsButton } from './select-words-button.tsx';
+import { choosableParts, HIDDEN_WORD } from './spell-prompt.tsx';
 import {
   isSpeakMicrophoneSessionActive,
   MIC_ACCESS_ERROR,
@@ -64,8 +74,6 @@ import {
   type RecordingOutcome,
 } from './speak-recorder.ts';
 
-const SWIPE_MIN_PX = 45;
-const SWIPE_RATIO = 1.3;
 const TIMER_INTERVAL_MS = 100;
 const CANCEL_TOLERANCE_PX = 12;
 
@@ -90,94 +98,138 @@ function capturePointer(target: HTMLButtonElement, pointerId: number): void {
   }
 }
 
-type ExampleAudioCardProps = {
+type ShownExamples = {
+  /** Whether the examples are the plain texts of a judged answer rather than the blanked ones. */
+  restored: boolean;
+  examples: CarouselExample[];
+};
+
+/** The blanked examples of the question, or their plain texts once the answer is judged. */
+function shownExamples(question: SpeakQuestion, outcome: Outcome | null): ShownExamples {
+  const plain = outcome?.kind === 'answered' ? outcome.result.examples : undefined;
+  if (plain) {
+    return {
+      restored: true,
+      examples: plain.map((example) => ({ id: example.id, text: example.text, targetRanges: [] })),
+    };
+  }
+  return {
+    restored: false,
+    examples: question.examples.map((example) => ({
+      id: example.id,
+      text: standInText(example.segments),
+      targetRanges: [],
+      segments: example.segments,
+    })),
+  };
+}
+
+type SpeakExamples = {
+  shownIndex: number;
+  shownId: string | undefined;
+  canOpenSelection: boolean;
+  openSelectionFromButton: () => void;
+  selectWordsRef: RefObject<HTMLButtonElement | null>;
+  carousel: ReactNode;
+};
+
+type SpeakExamplesOptions = {
+  question: SpeakQuestion;
   speech: Speech;
-  cardId: string;
-  exampleIds: readonly string[];
-  index: number;
   disabled: boolean;
 };
 
-function ExampleAudioCard({ speech, cardId, exampleIds, index, disabled }: ExampleAudioCardProps) {
-  const swipeStart = useRef<{ x: number; y: number } | null>(null);
-  const exampleId = exampleIds[index];
-
-  const move = (delta: -1 | 1) => {
-    if (!disabled) {
-      stepReviewExample('speak', index, exampleIds.length, delta);
-    }
-  };
-
-  const onPointerDown = (event: PointerEvent<HTMLElement>) => {
-    if (!disabled) {
-      swipeStart.current = { x: event.clientX, y: event.clientY };
-    }
-  };
-
-  const onPointerUp = (event: PointerEvent<HTMLElement>) => {
-    const start = swipeStart.current;
-    swipeStart.current = null;
-    if (!start || disabled) {
-      return;
-    }
-    const across = event.clientX - start.x;
-    const down = Math.abs(event.clientY - start.y);
-    if (Math.abs(across) >= SWIPE_MIN_PX && Math.abs(across) > SWIPE_RATIO * down) {
-      move(across < 0 ? 1 : -1);
-    }
-  };
-
-  return (
-    <section
-      role="group"
-      aria-label="Example audio"
-      className="mt-3.5 touch-pan-y rounded-[5px] border border-line bg-surface p-3"
-      onPointerDown={onPointerDown}
-      onPointerUp={onPointerUp}
-    >
-      <PlayExampleButton
-        speech={speech}
-        cardId={cardId}
-        exampleId={exampleId}
-        disabled={disabled}
-      />
-      <div className="mt-3 grid grid-cols-[44px_minmax(0,1fr)_44px] items-center">
-        <Button
-          variant="flat"
-          shape="icon"
-          aria-label="Previous example"
-          disabled={disabled || index === 0}
-          onClick={(event) => {
-            blurOnPointerClick(event);
-            move(-1);
-          }}
-        >
-          <Icon name="chevron-left" />
-        </Button>
-        <span
-          role="status"
-          aria-live="polite"
-          className="text-center text-[11px] whitespace-nowrap text-muted tabular-nums"
-        >
-          {index + 1} / {exampleIds.length}
-        </span>
-        <Button
-          variant="flat"
-          shape="icon"
-          aria-label="Next example"
-          disabled={disabled || index === exampleIds.length - 1}
-          onClick={(event) => {
-            blurOnPointerClick(event);
-            move(1);
-          }}
-        >
-          <Icon name="chevron-right" />
-        </Button>
-      </div>
-    </section>
+function useSpeakExamples({ question, speech, disabled }: SpeakExamplesOptions): SpeakExamples {
+  const bridge = useLookupBridge();
+  const index = useSession('speak', (session) => session.exampleIndex);
+  const outcome = useSession('speak', (session) => session.outcome);
+  const selectWordsRef = useRef<HTMLButtonElement>(null);
+  const { restored, examples } = shownExamples(question, outcome);
+  const shownIndex = Math.min(index, Math.max(0, examples.length - 1));
+  const shown = examples[shownIndex];
+  const lookupOf = useCallback(
+    (exampleId: string): ExampleLookupContext => ({
+      kind: restored ? 'vocabulary-example' : 'speak-example',
+      cardId: question.cardId,
+      exampleId,
+    }),
+    [question.cardId, restored],
   );
-}
+  const openSelection = useCallback(
+    (anchor: HTMLElement) => {
+      const blanked = question.examples[shownIndex];
+      if (!shown || disabled) {
+        return;
+      }
+      cancelReviewAutoAdvance({ stopAudio: true });
+      bridge?.openSelectionTool({
+        anchor,
+        context: {
+          kind: 'example',
+          lookup: lookupOf(shown.id),
+          text: shown.text,
+          ...(restored || !blanked ? {} : { segments: choosableParts(blanked.segments) }),
+        },
+      });
+    },
+    [bridge, disabled, lookupOf, question.examples, restored, shown, shownIndex],
+  );
+  const openSelectionFromButton = useCallback(() => {
+    if (selectWordsRef.current) {
+      openSelection(selectWordsRef.current);
+    }
+  }, [openSelection]);
 
+  const carousel = shown ? (
+    <ExampleCarousel
+      examples={examples}
+      index={shownIndex}
+      disabled={disabled}
+      blurArrowsOnPointerClick
+      onIndexChange={(next) => showExample('speak', next)}
+      onLookUp={
+        disabled
+          ? undefined
+          : (example, range) => {
+              cancelReviewAutoAdvance({ stopAudio: true });
+              if (touchesGap(example.segments ?? [], [range.start, range.end])) {
+                showToast(HIDDEN_WORD);
+                return;
+              }
+              bridge?.lookUp({
+                context: lookupOf(example.id),
+                contextText: example.text,
+                selection: range,
+              });
+            }
+      }
+      lead={
+        <PlayExampleButton
+          speech={speech}
+          cardId={question.cardId}
+          exampleId={shown.id}
+          disabled={disabled}
+        />
+      }
+      controls={
+        <SelectWordsButton
+          buttonRef={selectWordsRef}
+          disabled={!bridge || disabled}
+          onOpen={openSelection}
+        />
+      }
+    />
+  ) : null;
+
+  return {
+    shownIndex,
+    shownId: shown?.id,
+    canOpenSelection: Boolean(bridge && shown),
+    openSelectionFromButton,
+    selectWordsRef,
+    carousel,
+  };
+}
 type HoldSource = 'pointer' | 'keyboard';
 type SpeakKeyboardKey = ' ' | 'Enter';
 
@@ -783,6 +835,10 @@ function SpeakHoldButton({ buttonRef, disabled, starting, recording, hold }: Spe
 type SpeakShortcutContext = {
   question: SpeakQuestion;
   shownIndex: number;
+  shownExampleId: string | undefined;
+  examplesCount: number;
+  canOpenSelection: boolean;
+  onOpenSelection: () => void;
   speech: Speech;
   hold: HoldRecorder;
   holdButtonRef: RefObject<HTMLButtonElement | null>;
@@ -826,18 +882,20 @@ function handleSpeakActionKey(event: KeyboardEvent, ctx: SpeakShortcutContext): 
     handleExampleNavigationKey(event, {
       mode: 'speak',
       index: ctx.shownIndex,
-      count: ctx.question.exampleIds.length,
+      count: ctx.examplesCount,
       disabled,
     })
   ) {
     return;
   }
   if (isPlainKey(event, 'e')) {
-    const exampleId = ctx.question.exampleIds[ctx.shownIndex];
-    if (!disabled && exampleId) {
+    if (!disabled && ctx.shownExampleId) {
       event.preventDefault();
-      playExampleAudio(ctx.speech, ctx.question.cardId, exampleId);
+      playExampleAudio(ctx.speech, ctx.question.cardId, ctx.shownExampleId);
     }
+  } else if (isPlainKey(event, 'w') && !disabled && ctx.canOpenSelection) {
+    event.preventDefault();
+    ctx.onOpenSelection();
   }
 }
 
@@ -894,7 +952,6 @@ export type SpeakPromptProps = {
 
 export function SpeakPrompt({ question, onAutoSubmit }: SpeakPromptProps) {
   const warmInBackgroundIfReady = useSpeakPromptMicrophone();
-  const index = useSession('speak', (session) => session.exampleIndex);
   const starting = useSession('speak', (session) => session.starting);
   const recording = useSession('speak', (session) => session.recording);
   const sending = useSession('speak', (session) => session.sending);
@@ -903,7 +960,6 @@ export function SpeakPrompt({ question, onAutoSubmit }: SpeakPromptProps) {
 
   const busy = starting || recording;
   const controlsDisabled = busy || sending;
-  const shownIndex = Math.min(index, Math.max(0, question.exampleIds.length - 1));
   const cancelHoldRef = useRef<() => void>(() => {});
   const prepareForExamplePlay = useCallback((): boolean => {
     const session = sessionOf('speak').getState();
@@ -924,9 +980,14 @@ export function SpeakPrompt({ question, onAutoSubmit }: SpeakPromptProps) {
   useEffect(() => {
     cancelHoldRef.current = hold.cancelHold;
   }, [hold.cancelHold]);
+  const examples = useSpeakExamples({ question, speech, disabled: controlsDisabled });
   useSpeakShortcuts({
     question,
-    shownIndex,
+    shownIndex: examples.shownIndex,
+    shownExampleId: examples.shownId,
+    examplesCount: question.examples.length,
+    canOpenSelection: examples.canOpenSelection,
+    onOpenSelection: examples.openSelectionFromButton,
     speech,
     hold,
     holdButtonRef,
@@ -936,13 +997,7 @@ export function SpeakPrompt({ question, onAutoSubmit }: SpeakPromptProps) {
     <>
       <p className="text-xl leading-[1.4] font-medium">{question.meaningZh}</p>
       <p className="text-[11px] text-muted">{question.pos}</p>
-      <ExampleAudioCard
-        speech={speech}
-        cardId={question.cardId}
-        exampleIds={question.exampleIds}
-        index={shownIndex}
-        disabled={controlsDisabled}
-      />
+      {examples.carousel}
       <SpeechFailureRow speech={speech} disabled={controlsDisabled} />
       <div className="mt-[18px] grid gap-2.5">
         <SpeakHoldButton

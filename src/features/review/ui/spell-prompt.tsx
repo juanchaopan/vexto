@@ -43,7 +43,7 @@ export const HIDDEN_WORD = 'Select words on one side of the blank.';
 const WORD = /[\p{L}\p{N}]/u;
 
 /** The parts of an example a person can choose words from: the text around its blanks. */
-function choosableParts(segments: readonly ClozeSegment[]) {
+export function choosableParts(segments: readonly ClozeSegment[]) {
   return segments.filter(isShown).filter((segment) => WORD.test(segment.text));
 }
 

@@ -8,7 +8,9 @@
 // across than down, never while text is selected). Moving says `Example <n> of <N>` in a short
 // notice and writes nothing.
 //
-// A Spell question's example comes as the parts around its hidden words: each hidden word is a
+// With `disabled` the arrows and the swipe do nothing (a Speak question while it records or sends).
+//
+// A Spell or Speak question's example comes as the parts around its hidden words: each hidden word is a
 // blank line that screen readers read as `Hidden word`, and the parts keep their places in the
 // whole example, so what is chosen in them is reported in the whole example's offsets.
 //
@@ -20,7 +22,7 @@
 import { useRef, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { Button } from './button.tsx';
 import { Icon } from './icon.tsx';
-import { isPlainKey, isRangeInput } from './keyboard.ts';
+import { blurOnPointerClick, isPlainKey, isRangeInput } from './keyboard.ts';
 import { renderTappableWords } from './tappable-words.tsx';
 import { offsetIn, useTextSelectionRelease } from './text-selection.ts';
 import { showToast } from './toast.tsx';
@@ -48,6 +50,10 @@ export type ExampleCarouselProps = {
   lead?: ReactNode;
   /** The buttons on the right of the label row. */
   controls?: ReactNode;
+  /** Turns off the arrows and the swipe; the caller also withholds onLookUp while it is set. */
+  disabled?: boolean;
+  /** Drops the focus from an arrow pressed with a pointer, so a later Space is not taken by it. */
+  blurArrowsOnPointerClick?: boolean;
 };
 
 const SWIPE_MIN_PX = 45;
@@ -226,22 +232,32 @@ export function ExampleCarousel({
   onLookUp,
   lead,
   controls,
+  disabled = false,
+  blurArrowsOnPointerClick = false,
 }: ExampleCarouselProps) {
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
   const lastSwipeAt = useRef<number | null>(null);
   const example = examples[index];
 
   const move = (delta: -1 | 1) => {
-    stepExample(index, examples.length, delta, onIndexChange);
+    if (!disabled) {
+      stepExample(index, examples.length, delta, onIndexChange);
+    }
+  };
+  const onArrow = (event: MouseEvent<HTMLElement>, delta: -1 | 1) => {
+    if (blurArrowsOnPointerClick) {
+      blurOnPointerClick(event);
+    }
+    move(delta);
   };
 
   const onPointerDown = (event: PointerEvent<HTMLElement>) => {
-    swipeStart.current = { x: event.clientX, y: event.clientY };
+    swipeStart.current = disabled ? null : { x: event.clientX, y: event.clientY };
   };
   const onPointerUp = (event: PointerEvent<HTMLElement>) => {
     const start = swipeStart.current;
     swipeStart.current = null;
-    if (!start || !window.getSelection()?.isCollapsed) {
+    if (!start || disabled || !window.getSelection()?.isCollapsed) {
       return;
     }
     const across = event.clientX - start.x;
@@ -273,8 +289,8 @@ export function ExampleCarousel({
         shape="icon"
         className="col-start-1 row-start-3 self-center"
         aria-label="Previous example"
-        disabled={index === 0}
-        onClick={() => move(-1)}
+        disabled={disabled || index === 0}
+        onClick={(event) => onArrow(event, -1)}
       >
         <Icon name="chevron-left" />
       </Button>
@@ -290,8 +306,8 @@ export function ExampleCarousel({
         shape="icon"
         className="col-start-3 row-start-3 self-center"
         aria-label="Next example"
-        disabled={index === examples.length - 1}
-        onClick={() => move(1)}
+        disabled={disabled || index === examples.length - 1}
+        onClick={(event) => onArrow(event, 1)}
       >
         <Icon name="chevron-right" />
       </Button>
