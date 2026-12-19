@@ -9,7 +9,9 @@
 // transcription and optional homophone check) outside any database transaction: check operation
 // receipts and pre-check card/progress first, run the AI pipeline, return invalid immediately with
 // no receipt or progress update, and commit valid verdicts in a short locked transaction with
-// operation-receipt deduplication.
+// operation-receipt deduplication. A Speak verdict also carries the card's examples in full, in
+// order, stored in the receipt so a replay returns the same ones; the Speak question shows them
+// cut out until then.
 import { ApiError } from '../../../lib/api/errors.ts';
 import { dataResult, type ApiResult } from '../../../lib/api/responses.ts';
 import { getDatabase, inTransaction, type Transaction } from '../../../lib/db/client.ts';
@@ -35,6 +37,7 @@ import {
   type CardSpeechTexts,
   type HeldProgress,
 } from './review-queries.ts';
+import { cardExamples } from '../../vocabulary/index.ts';
 import { questionOf } from './review-questions.ts';
 import { nextQuestionRequest, type SpeakRequest, type SubmitRequest } from './review-request.ts';
 import { judgeSpokenWord } from './speak-judge.ts';
@@ -253,12 +256,18 @@ function commitSpeakAnswer(
   correct: boolean,
 ): Promise<ApiResult> {
   return inTransaction((tx) =>
-    runOperation(tx, { ...operation, requestId: member.requestId }, (work) =>
-      commitAnswer(work, member.ownerId, cardId, 'speak', (latest) => ({
+    runOperation(tx, { ...operation, requestId: member.requestId }, async (work) => {
+      const committed = await commitAnswer(work, member.ownerId, cardId, 'speak', (latest) => ({
         correct,
         answer: latest.lemma,
-      })),
-    ),
+      }));
+      const examples = (await cardExamples(work, cardId)).map((example) => ({
+        id: example.id,
+        text: example.text,
+      }));
+      const data = (committed.body as { data: Record<string, unknown> }).data;
+      return dataResult({ ...data, examples });
+    }),
   );
 }
 

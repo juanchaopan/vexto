@@ -35,6 +35,7 @@ import {
   nextRequest,
   readCounts,
   readNext,
+  readSpeak,
   speakMultipart,
   speakUploadRequest,
   spelling,
@@ -270,7 +271,49 @@ describe('the review endpoints', () => {
     const speak = await readNext('speak');
 
     expect(JSON.stringify(spell.question)).not.toMatch(/mouse|mice/i);
-    expect(JSON.stringify(speak.question)).not.toMatch(/mouse|mice|floor|barn|shy/i);
+    expect(JSON.stringify(speak.question)).not.toMatch(/mouse|mice/i);
+    expect(speak.question).toMatchObject({ mode: 'speak', examples: [{}, {}] });
+    expect(speak.question).not.toHaveProperty('exampleIds');
+    expect(speak.question?.examples).toEqual(spell.question?.examples);
+    for (const example of speak.question?.examples ?? []) {
+      expect(Object.keys(example).sort()).toEqual(['id', 'segments']);
+    }
+  });
+
+  it('give the examples in full only with a recorded Speak verdict, never with invalid', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      lemma: 'mouse',
+      acceptedForms: ['mouse', 'mice'],
+      examples: ['Mice ran across the floor.', 'A mouse lives in the old barn.'],
+      progress: { speak: due() },
+    });
+    openai.answerNextTranscription({ text: '   ', languages: ['en'], seconds: 1 });
+
+    const invalid = await readSpeak(speakMultipart(card.id));
+
+    expect(invalid).toEqual({ result: 'invalid' });
+    const refused = await speakUploadRequest(speakMultipart(card.id, { mimeType: 'text/plain' }));
+    expect(refused.status).toBe(422);
+    expect(JSON.stringify(await refused.json())).not.toMatch(/mice|floor|barn/i);
+    const verdict = await readSpeak(speakMultipart(card.id, { omitAudio: true }));
+    expect(verdict).toMatchObject({
+      result: 'incorrect',
+      examples: [
+        { id: card.examples[0].id, text: 'Mice ran across the floor.' },
+        { id: card.examples[1].id, text: 'A mouse lives in the old barn.' },
+      ],
+    });
+  });
+
+  it('give no examples to a Speak submission for another member’s card', async () => {
+    const { card } = await intruderAndCard();
+
+    for (const body of [speakMultipart(card.id), speakMultipart(card.id, { omitAudio: true })]) {
+      const response = await speakUploadRequest(body);
+      expect(response.status).toBe(404);
+      expect(JSON.stringify(await response.json())).not.toMatch(/examples|text/i);
+    }
   });
 
   it('refuse invalid Speak uploads with 422 and never call OpenAI', async () => {

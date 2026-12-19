@@ -29,6 +29,7 @@ export const lookupContextRequest = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('lookup-example'), lookupId: id, exampleId: id }),
   z.strictObject({ kind: z.literal('vocabulary-example'), cardId: id, exampleId: id }),
   z.strictObject({ kind: z.literal('spell-example'), cardId: id, exampleId: id }),
+  z.strictObject({ kind: z.literal('speak-example'), cardId: id, exampleId: id }),
 ]);
 
 export type LookupContextLocator = z.infer<typeof lookupContextRequest>;

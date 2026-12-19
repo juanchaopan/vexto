@@ -1,8 +1,8 @@
 // The questions of the reviews (.docs/design/interfaces.md, 下一题, and .docs/design/rules.md,
-// Speak, Spell and Translate). A Speak question holds only the Chinese meaning, the part of speech
-// and the ordered example IDs: the lemma, the accepted forms, the example text and the audio URLs
-// never leave the server, and example audio is requested by IDs only. A Spell question holds the
-// Chinese meaning, the part of speech and every example with the target cut out; every form the
+// Speak, Spell and Translate). A Speak or Spell question holds the Chinese meaning, the part of
+// speech and every example with the target cut out; the lemma, the accepted forms, the example
+// text and the audio URLs of a Speak question never leave the server, and its example audio is
+// requested by IDs only; every form the
 // card accepts is hidden wherever it stands in an example, also where the stored target ranges
 // missed it, and a lookup in the example refuses the same ranges. A Translate question holds the
 // lemma, the part of speech, the examples as they are and the four options in their fixed order,
@@ -24,7 +24,7 @@ type QuestionHead = { cardId: string; nextRound: number; pos: string };
 export type SpeakQuestion = QuestionHead & {
   mode: 'speak';
   meaningZh: string;
-  exampleIds: string[];
+  examples: { id: string; segments: ClozeSegment[] }[];
 };
 
 export type SpellQuestion = QuestionHead & {
@@ -42,6 +42,11 @@ export type TranslateQuestion = QuestionHead & {
 
 export type Question = SpeakQuestion | SpellQuestion | TranslateQuestion;
 
+function hiddenExample(example: CardExampleView, acceptedForms: readonly string[]) {
+  const hidden = spellHiddenRanges(example.text, example.targetRanges, acceptedForms);
+  return { id: example.id, segments: clozeSegments(example.text, hidden) };
+}
+
 function speakQuestion(
   card: QuestionCard,
   round: number,
@@ -53,13 +58,8 @@ function speakQuestion(
     nextRound: round + 1,
     pos: card.pos,
     meaningZh: card.meaningZh,
-    exampleIds: examples.map((example) => example.id),
+    examples: examples.map((example) => hiddenExample(example, card.acceptedForms)),
   };
-}
-
-function hiddenExample(example: CardExampleView, acceptedForms: readonly string[]) {
-  const hidden = spellHiddenRanges(example.text, example.targetRanges, acceptedForms);
-  return { id: example.id, segments: clozeSegments(example.text, hidden) };
 }
 
 function spellQuestion(

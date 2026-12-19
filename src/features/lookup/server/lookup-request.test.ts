@@ -14,6 +14,8 @@ describe('lookupRequest', () => {
     expect(valid({ kind: 'lookup-example', lookupId: id, exampleId: id })).toBe(true);
     expect(valid({ kind: 'vocabulary-example', cardId: id, exampleId: id })).toBe(true);
     expect(valid({ kind: 'spell-example', cardId: id, exampleId: id })).toBe(true);
+    expect(valid({ kind: 'speak-example', cardId: id, exampleId: id })).toBe(true);
+    expect(valid({ kind: 'speak-example', lookupId: id, exampleId: id })).toBe(false);
   });
 
   it('refuses text in place of IDs and fields of another kind', () => {

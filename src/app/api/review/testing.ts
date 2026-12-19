@@ -19,7 +19,6 @@ export type QuestionBody = {
   pos: string;
   meaningZh?: string;
   lemma?: string;
-  exampleIds?: string[];
   examples?: { id: string; segments?: Segment[]; text?: string }[];
   options?: { id: string; pos: string; meaningZh: string }[];
 };
@@ -45,7 +44,10 @@ export type SubmitBody = {
   audio?: ReviewAudioBody;
 };
 
-export type SpeakBody = SubmitBody | { result: 'invalid' };
+/** A Speak verdict also gives the card's examples in full. */
+export type SpeakVerdictBody = SubmitBody & { examples: { id: string; text: string }[] };
+
+export type SpeakBody = SpeakVerdictBody | { result: 'invalid' };
 
 export function countsRequest(): Promise<Response> {
   return getCounts();

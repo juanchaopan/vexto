@@ -231,7 +231,7 @@ describe('another member’s data', () => {
         selection: { start: 0, end: 3 },
       }),
     );
-    for (const kind of ['vocabulary-example', 'spell-example']) {
+    for (const kind of ['vocabulary-example', 'spell-example', 'speak-example']) {
       await expectNotFound(
         await lookUp({
           operationId: randomUUID(),
