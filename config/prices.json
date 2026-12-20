@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-02",
+  "version": "2026-12-20",
   "prices": [
     {
       "provider": "openai",
@@ -13,11 +13,11 @@
     },
     {
       "provider": "openai",
-      "model": "gpt-transcribe",
+      "model": "whisper-1",
       "unit": "audio-minutes",
-      "usdPerAudioMinute": "0.0045",
+      "usdPerAudioMinute": "0.006",
       "source": "https://developers.openai.com/api/docs/pricing",
-      "checkedOn": "2026-12-02",
+      "checkedOn": "2026-12-20",
       "note": "Audio transcription billed by audio duration reported by the API; unknown duration leaves cost unset."
     },
     {

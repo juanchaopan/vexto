@@ -1,5 +1,5 @@
 // Pure rules of Speak review (.docs/design/rules.md, Speak, and .docs/design/interfaces.md, 提交
-// Speak 录音): audio upload bounds, accepted MIME types and their file extensions for blind
+// Speak 录音): audio upload bounds, accepted MIME types and their file extensions for
 // transcription, spoken-text normalization for exact matching, and blank-transcription detection.
 
 /** The largest Speak audio upload accepted by the endpoint, in bytes (1 MiB). */
@@ -69,13 +69,54 @@ export function isExactSpokenMatch(transcript: string, acceptedForms: readonly s
   return heard.length > 0 && acceptedForms.some((form) => normalizeSpokenText(form) === heard);
 }
 
+/** The `no_speech_prob` from which a segment counts as silence (a hallucination risk). */
+export const NO_SPEECH_PROB_THRESHOLD = 0.6;
+
 /**
- * Whether a transcription carries no usable speech: either the normalized text is empty or the
- * model reported an empty detected-languages list.
+ * Whether a transcription carries no usable speech: the normalized text is empty, the model
+ * reported an empty detected-languages list, or every reported segment is probably silence.
+ * Missing languages or missing segments are not blank by themselves.
  */
-export function isBlankTranscription(text: string, languages?: readonly string[] | null): boolean {
+export function isBlankTranscription(
+  text: string,
+  languages?: readonly string[] | null,
+  noSpeechProbs?: readonly number[] | null,
+): boolean {
   if (Array.isArray(languages) && languages.length === 0) {
     return true;
   }
+  if (
+    noSpeechProbs &&
+    noSpeechProbs.length > 0 &&
+    noSpeechProbs.every((probability) => probability >= NO_SPEECH_PROB_THRESHOLD)
+  ) {
+    return true;
+  }
   return normalizeSpokenText(text).length === 0;
+}
+
+/** The most vocabulary entries a transcription prompt carries. */
+export const MAX_SPEAK_VOCABULARY = 30;
+
+/**
+ * The transcription prompt `Vocabulary: a, b, c`: the current card's lemma first, then the other
+ * lemmas in the given order, deduplicated by normalized text and cut to the limit. Only lemmas
+ * (never accepted forms) are used.
+ */
+export function buildSpeakVocabularyPrompt(
+  currentLemma: string,
+  otherLemmas: readonly string[],
+  limit = MAX_SPEAK_VOCABULARY,
+): string {
+  const seen = new Set<string>();
+  const words: string[] = [];
+  for (const lemma of [currentLemma, ...otherLemmas]) {
+    const key = normalizeSpokenText(lemma);
+    if (key.length === 0 || seen.has(key) || words.length >= limit) {
+      continue;
+    }
+    seen.add(key);
+    words.push(lemma.trim());
+  }
+  return `Vocabulary: ${words.join(', ')}`;
 }

@@ -175,6 +175,28 @@ describe('the review endpoints', () => {
     expect(await progressRows(card.id)).toEqual(before);
   });
 
+  it('never put another member’s lemmas into the transcription prompt', async () => {
+    const owner = await signInAsMember();
+    const secret = `secret${randomUUID().slice(0, 8)}`;
+    await insertReviewCard(owner.id, {
+      lemma: secret,
+      progress: { speak: { round: 2, dueAt: minutesFromNow(-120) } },
+    });
+    const intruder = await signInAsMember();
+    actAsClerkUser(intruder.clerkUserId);
+    const mine = await insertReviewCard(intruder.id, {
+      lemma: `mine${randomUUID().slice(0, 8)}`,
+      progress: { speak: { round: 2, dueAt: minutesFromNow(-60) } },
+    });
+    openai.answerNextTranscription({ text: mine.lemma, languages: ['en'] });
+
+    await readSpeak(speakMultipart(mine.id));
+
+    expect(openai.transcriptionRequests).toHaveLength(1);
+    expect(openai.transcriptionRequests[0].prompt).toBe(`Vocabulary: ${mine.lemma}`);
+    expect(openai.transcriptionRequests[0].prompt).not.toContain(secret);
+  });
+
   it('answer a made-up card ID with 404, and one that is not a UUID as invalid input', async () => {
     await signInAsMember();
 

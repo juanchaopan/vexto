@@ -21,9 +21,9 @@ const aiShape = z.strictObject({
   maxOutputTokens,
   /** How much the model reasons before it answers. */
   reasoningEffort,
-  /** Blind speech transcription parameters for Speak review. */
+  /** Speech transcription parameters for Speak review. */
   transcription: z.strictObject({
-    /** The model every Speak transcription call uses, such as `gpt-transcribe`. */
+    /** The model every Speak transcription call uses, such as `whisper-1`. */
     model: plainName,
     /** How long one transcription call may take before it counts as timed out. */
     requestTimeoutMs,

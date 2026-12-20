@@ -2,8 +2,8 @@
 //   - Responses API tasks (`runModelTask`): a lookup, a sentence grammar analysis, a new example,
 //     the Translate options, the same-meaning check or the Speak homophone check, with structured
 //     output in the task's JSON schema, no tools and nothing stored on OpenAI's side.
-//   - Blind speech transcription (`runTranscription`): Audio Transcriptions API for Speak review,
-//     with no target word supplied.
+//   - Speech transcription (`runTranscription`): Audio Transcriptions API for Speak review,
+//     with an optional vocabulary prompt and the verbose response format.
 // Every call has its own timeout and usage record:
 //   - a temporary failure (timeout, lost connection, 429, 5xx) is tried once more;
 //   - a Responses API answer that fails the task's checks is sent back once with the reasons;
@@ -252,11 +252,15 @@ export type TranscriptionTask = {
   audio: Uint8Array;
   filename: string;
   mimeType: string;
+  /** An optional vocabulary hint that helps the model recognize expected words. */
+  prompt?: string;
 };
 
 export type TranscriptionResult = {
   text: string;
   languages?: string[];
+  /** The no-speech probability of each segment, when the API reports segments. */
+  noSpeechProbs?: number[];
 };
 
 const transcriptionLanguageItem = z.union([z.string(), z.looseObject({ code: z.string() })]);
@@ -264,6 +268,7 @@ const transcriptionLanguageItem = z.union([z.string(), z.looseObject({ code: z.s
 const transcriptionResponseSchema = z.looseObject({
   text: z.string(),
   languages: z.array(transcriptionLanguageItem).optional(),
+  segments: z.array(z.looseObject({ no_speech_prob: z.number().optional() })).optional(),
   usage: z.unknown().optional(),
 });
 
@@ -323,7 +328,8 @@ function transcribeOnce(
           model: config.transcription.model,
           file,
           language: 'en',
-          response_format: 'json',
+          response_format: 'verbose_json',
+          ...(task.prompt === undefined ? {} : { prompt: task.prompt }),
         },
         { timeout: config.transcription.requestTimeoutMs, maxRetries: 0 },
       );
@@ -345,10 +351,14 @@ function transcribeOnce(
       const languages = parsed.data.languages?.map((item) =>
         typeof item === 'string' ? item : item.code,
       );
-      const value: TranscriptionResult =
-        languages === undefined
-          ? { text: parsed.data.text }
-          : { text: parsed.data.text, languages };
+      const noSpeechProbs = parsed.data.segments
+        ?.map((segment) => segment.no_speech_prob)
+        .filter((probability) => probability !== undefined);
+      const value: TranscriptionResult = {
+        text: parsed.data.text,
+        ...(languages === undefined ? {} : { languages }),
+        ...(noSpeechProbs === undefined ? {} : { noSpeechProbs }),
+      };
       return {
         result: { ok: true, value },
         outcome: {
@@ -364,7 +374,7 @@ function transcribeOnce(
 }
 
 /**
- * Runs one blind speech transcription with at most one retry on temporary errors; throws
+ * Runs one speech transcription with at most one retry on temporary errors; throws
  * UNAVAILABLE when the transcription API fails or returns an invalid payload. Audio and
  * transcripts are never logged.
  */

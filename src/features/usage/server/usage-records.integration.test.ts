@@ -283,7 +283,7 @@ describe('trackUsage', () => {
         requestId: 'req_transcribe_1',
         audioMs: 2_000,
         byteCount: 18_432,
-        estimatedCost: '0.000150',
+        estimatedCost: '0.000200',
         priceVersion: priceConfig.version,
       }),
     ]);
@@ -389,7 +389,7 @@ describe('pricedOutcome', () => {
       status: 'succeeded',
       audioMs: 2_000,
       byteCount: 16_000,
-      estimatedCost: '0.000150',
+      estimatedCost: '0.000200',
       priceVersion: priceConfig.version,
     });
     expect(pricedOutcome(transcription, { status: 'succeeded', byteCount: 16_000 })).toEqual({

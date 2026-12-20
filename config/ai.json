@@ -5,7 +5,7 @@
   "maxOutputTokens": 2000,
   "reasoningEffort": "low",
   "transcription": {
-    "model": "gpt-transcribe",
+    "model": "whisper-1",
     "requestTimeoutMs": 15000
   },
   "grammar": {

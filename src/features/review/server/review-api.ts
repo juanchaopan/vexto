@@ -5,13 +5,13 @@
 // while another device deletes or answers it. Spell, Translate and empty Speak submissions commit
 // in one transaction with an operation receipt: lock the progress row, verify with database time
 // that the question is still open, judge the answer against the card as it is now, and move the
-// round and due time on. Recorded Speak submissions keep external OpenAI calls (blind
-// transcription and optional homophone check) outside any database transaction: check operation
-// receipts and pre-check card/progress first, run the AI pipeline, return invalid immediately with
-// no receipt or progress update, and commit valid verdicts in a short locked transaction with
-// operation-receipt deduplication. A Speak verdict also carries the card's examples in full, in
-// order, stored in the receipt so a replay returns the same ones; the Speak question shows them
-// cut out until then.
+// round and due time on. Recorded Speak submissions keep external OpenAI calls (transcription with
+// a vocabulary prompt and optional homophone check) outside any database transaction: check
+// operation receipts and pre-check card/progress first, run the AI pipeline, return invalid
+// immediately with no receipt or progress update, and commit valid verdicts in a short locked
+// transaction with operation-receipt deduplication. A Speak verdict also carries the card's
+// examples in full, in order, stored in the receipt so a replay returns the same ones; the Speak
+// question shows them cut out until then.
 import { ApiError } from '../../../lib/api/errors.ts';
 import { dataResult, type ApiResult } from '../../../lib/api/responses.ts';
 import { getDatabase, inTransaction, type Transaction } from '../../../lib/db/client.ts';
@@ -41,6 +41,7 @@ import { cardExamples } from '../../vocabulary/index.ts';
 import { questionOf } from './review-questions.ts';
 import { nextQuestionRequest, type SpeakRequest, type SubmitRequest } from './review-request.ts';
 import { judgeSpokenWord } from './speak-judge.ts';
+import { speakVocabularyPrompt } from './speak-vocabulary.ts';
 
 const cardNotFound = () => new ApiError('NOT_FOUND', 'The card was not found.');
 const closedQuestion = () =>
@@ -294,10 +295,13 @@ async function recordedSpeakResult(
   if (!isAnswerable(progress, progress.now)) {
     throw closedQuestion();
   }
+  // Read-only and outside any transaction, like the AI calls that follow.
+  const vocabularyPrompt = await speakVocabularyPrompt(database, member.ownerId, progress.lemma);
   const verdict = await judgeSpokenWord(models, {
     ownerId: member.ownerId,
     cardId: body.cardId,
     acceptedForms: progress.acceptedForms,
+    vocabularyPrompt,
     audio: body.audio,
     mimeType: body.mimeType,
   });
