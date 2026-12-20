@@ -790,6 +790,62 @@ describe('submitting a Speak recording', () => {
     expect(usage[0].kind).toBe('speak_transcribe');
   });
 
+  it('sends the current lemma first and then the member’s due Speak lemmas as the transcription prompt', async () => {
+    const member = await signInAsMember();
+    const current = await insertReviewCard(member.id, {
+      lemma: 'fall ill',
+      acceptedForms: ['fall ill', 'falls ill'],
+      progress: { speak: { round: 2, dueAt: minutesFromNow(-2 * HOUR) } },
+    });
+    const second = await insertReviewCard(member.id, {
+      lemma: 'attain',
+      acceptedForms: ['attain', 'attained'],
+      progress: { speak: { round: 1, dueAt: minutesFromNow(-HOUR) } },
+    });
+    await insertReviewCard(member.id, {
+      lemma: 'notdue',
+      progress: { speak: { round: 1, dueAt: minutesFromNow(HOUR) } },
+    });
+    openai.answerNextTranscription({ text: 'Fall ill.', languages: ['en'], seconds: 1 });
+
+    const result = await readSpeak(speakMultipart(second.id));
+
+    expect(result).toMatchObject({ result: 'incorrect', answer: 'attain' });
+    expect(openai.transcriptionRequests).toHaveLength(1);
+    expect(openai.transcriptionRequests[0].prompt).toBe('Vocabulary: attain, fall ill');
+    expect(openai.transcriptionRequests[0].prompt).not.toContain('falls ill');
+    expect(current.lemma).toBe('fall ill');
+  });
+
+  it('returns invalid when every segment is probably silent, even with text and languages', async () => {
+    const member = await signInAsMember();
+    const dueAt = minutesFromNow(-HOUR);
+    const card = await insertReviewCard(member.id, {
+      progress: { speak: { round: 3, dueAt } },
+    });
+    openai.answerNextTranscription(
+      { text: 'Thank you for watching.', languages: ['en'], noSpeechProbs: [0.9, 0.6], seconds: 1 },
+      { text: card.lemma, languages: ['en'], noSpeechProbs: [0.9, 0.1], seconds: 1 },
+    );
+
+    expect(await readSpeak(speakMultipart(card.id))).toEqual({ result: 'invalid' });
+    expect(await progressOf(card.id, 'speak')).toEqual({ round: 3, dueAt });
+    expect(await readSpeak(speakMultipart(card.id))).toMatchObject({ result: 'correct' });
+  });
+
+  it('judges a transcription without languages or segments by its text', async () => {
+    const member = await signInAsMember();
+    const card = await insertReviewCard(member.id, {
+      progress: { speak: { round: 3, dueAt: minutesFromNow(-HOUR) } },
+    });
+    openai.answerNextTranscription({ text: card.lemma, seconds: null });
+
+    expect(await readSpeak(speakMultipart(card.id))).toMatchObject({ result: 'correct' });
+    const usage = await cardUsage(card.id);
+    expect(usage[0].audioMs).toBeNull();
+    expect(usage[0].estimatedCost).toBeNull();
+  });
+
   it('returns invalid for blank text or empty languages, leaving progress and receipts untouched', async () => {
     const member = await signInAsMember();
     const dueAt = minutesFromNow(-HOUR);
@@ -939,8 +995,12 @@ describe('submitting a Speak recording', () => {
         'file',
         'language',
         'model',
+        'prompt',
         'response_format',
       ]);
+      expect(transcriptionRequest.model).toBe('whisper-1');
+      expect(transcriptionRequest.responseFormat).toBe('verbose_json');
+      expect(transcriptionRequest.prompt).toMatch(/^Vocabulary: /u);
     }
 
     const homophoneRequest = openai.requests[0];
@@ -1092,8 +1152,12 @@ describe('submitting a Speak recording', () => {
         'file',
         'language',
         'model',
+        'prompt',
         'response_format',
       ]);
+      expect(transcriptionRequest.model).toBe('whisper-1');
+      expect(transcriptionRequest.responseFormat).toBe('verbose_json');
+      expect(transcriptionRequest.prompt).toMatch(/^Vocabulary: /u);
     }
     expect(openai.requests).toHaveLength(2);
   });

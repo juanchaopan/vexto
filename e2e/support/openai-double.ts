@@ -362,12 +362,18 @@ async function transcriptionOf(request: IncomingMessage) {
   const file = form.get('file');
   const raw = file instanceof Blob ? await file.text() : '';
   if (raw.trim().length === 0 || raw.includes('transcript-blank')) {
-    return { text: '', languages: [] as string[], usage: { type: 'duration', seconds: 1.2 } };
+    return {
+      text: '',
+      languages: [] as string[],
+      segments: [],
+      usage: { type: 'duration', seconds: 1.2 },
+    };
   }
   const marked = /transcript:([^\r\n]+)/.exec(raw);
   return {
     text: marked ? marked[1].trim() : 'Resilient.',
     languages: ['en'],
+    segments: [{ id: 0, no_speech_prob: 0.02 }],
     usage: { type: 'duration', seconds: 1.8 },
   };
 }
