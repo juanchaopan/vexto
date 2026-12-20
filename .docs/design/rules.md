@@ -520,7 +520,7 @@
 - 状态：
   - `unknown`：调用可能已经做完了但不知道结果。AI 和语音转写是超时或连接中断；朗读服务是超时或返回的内容读不懂。
   - `failed`：AI 或语音转写返回了错误状态（`error_code` 是 `http_<状态>`），或者回答没通过检查（`invalid_output`，记下这次的 token 和金额）；朗读服务拒绝了请求、连不上，或者取不到调用它的身份令牌。
-- 金额是十进制的估算值，按价格表计算。价格表随版本发布（`config/prices.json`），有版本号，每个模型一项；AI 的输入 token 都按完整的输入价计算（缓存的输入更便宜，所以是上限）；`gpt-transcribe` 按服务商返回的 `usage.seconds` 换算为 `audio_ms` 后按每分钟音频单价用整数算术估算，响应未返回时长时 `audio_ms`、`estimated_cost` 和 `price_version` 留空；Supertonic 3 在 Cloud Run 的免费额度里，按 0 计。用量未知时不写金额和价格版本。
+- 金额是十进制的估算值，按价格表计算。价格表随版本发布（`config/prices.json`），有版本号，每个模型一项；AI 的输入 token 都按完整的输入价计算（缓存的输入更便宜，所以是上限）；`whisper-1` 按服务商返回的 `usage.seconds` 换算为 `audio_ms` 后按每分钟音频单价用整数算术估算，响应未返回时长时 `audio_ms`、`estimated_cost` 和 `price_version` 留空；Supertonic 3 在 Cloud Run 的免费额度里，按 0 计。用量未知时不写金额和价格版本。
 - 记录的种类和涉及的资源（`resource_type`）：
 
 | 种类               | 什么调用                   | 资源                                         |
