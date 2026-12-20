@@ -27,10 +27,9 @@ Speak 复习要求用户听例句后读出目标词，由服务端判断读得�
 - 运行在现有 Vercel Next.js Web 应用的 Route Handler 里，复用现有 `openai` SDK 和 `OPENAI_API_KEY`，不新增组件、容器、库、外部账号或密钥。原始录音只在请求内存中流转，判定后立即丢弃。
 - 手机浏览器用 `MediaRecorder` 原生录制（Android Chrome 优先 `audio/webm;codecs=opus`，iOS Safari 用 `audio/mp4`），`AudioContext` + `AnalyserNode` 做本机时长和静音预检，经 `multipart/form-data` 直接上传，服务端按 MIME 白名单和大小上限校验，两端均不转码。
 - 转写模型名与超时参数放进 `config/ai.json` 的 `transcription` 节（模型改为 `whisper-1`）。
-- `config/prices.json` 为 `whisper-1` 加一项（每分钟 0.006 美元，同为 `audio-minutes`）；`whisper-1` 的响应不一定带 `usage.seconds`，缺时长时仍按“留空、不当作 0”处理。
+- `config/prices.json` 的 `audio-minutes` 计费项改为 `whisper-1`（每分钟 0.006 美元，2026-12-20 核对），按服务商返回的 `usage.seconds` 换算 `audio_ms` 并用整数算术估算费用；`whisper-1` 的响应不一定带 `usage.seconds`，缺时长时仍按“留空、不当作 0”处理。
 - `whisper-1` 对几乎无声的录音可能输出幻觉文字（如 `Thank you for watching`），本机静音预检和服务端的空白检查要拦住，并有测试覆盖。
 - 不做本地发音词典快速路径（原 #82 的计划）：转写改善后，需要进入同音词判定的情况大幅减少，而转成乱码的词本来就不在词典里，词典帮不上忙，不值得为它增加依赖和边界规则。若修复上线后同音词判定仍然太慢，再重新考虑。
-- `config/prices.json` 新增 `audio-minutes` 计费单位，记录 `gpt-transcribe` 每分钟 0.0045 美元（2026-12-02 核对），按服务商返回的 `usage.seconds` 换算 `audio_ms` 并用整数算术估算费用；未返回时长时留空、不当作 0。
 - `usage_records.kind` 通过增量迁移扩展 CHECK 约束，拆分为 `speak_transcribe` 和 `speak_homophone` 两种记录，遵循“每次实际外部调用一行”。
 - 单元和集成测试用 MSW 替身；端到端测试扩展 `e2e/support/openai-double.ts` 同时处理转写和同音词判定，并注入浏览器录音替身以在无头 Chromium 和 WebKit 上验证完整流程；staging 冒烟测试不引入外部账号，补充检查未登录访问 `/review/speak` 跳转登录页和 Speak 提交接口返回 401。
 
