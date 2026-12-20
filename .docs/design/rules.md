@@ -254,10 +254,10 @@
 ### 选区和上下文
 
 - 可以点一个词，也可以长按并拖动选择手柄选一段，可以跨视觉行、跨相邻的句子；拖选结束才发请求。
-- 文章、浮窗例句、词卡详情的例句和复习题面（Spell 挖空例句两侧和 Translate 例句）都可以查词。
+- 文章、浮窗例句、词卡详情的例句和复习题面（Speak 和 Spell 挖空例句两侧、Translate 例句）都可以查词。
 - 一次最多 8 个词或 80 个字符，这是选区唯一的限制；超过时提示 `Select up to 8 words.`，不发请求；服务端同样检查，超过返回 422。
 - 上下文：文章里是选区碰到的那几句（最多 8 句），例句里是整条例句。客户端只传上下文的定位（哪篇文章的第几句到第几句、哪条例句）和选区在上下文里的位置；服务端按定位重建上下文文字，不接受客户端传来的原文。定位的字段见 `interfaces.md`。
-- Spell 题的选区不能和挖空的目标词重叠，重叠时提示 `Select words on one side of the blank.`，接口返回 422 `HIDDEN_RANGE`。
+- Spell 和 Speak 题的选区不能和挖空的目标词重叠，重叠时提示 `Select words on one side of the blank.`，接口返回 422 `HIDDEN_RANGE`。
 
 ### 输出
 
@@ -404,8 +404,10 @@
 
 ### Speak
 
-- 题面：中文释义、词性、播放当前例句完整读音（含目标词）的 `Play example` 按钮和例句切换（`1 / N`）；不显示例句文字。
-- 作答前，目标词、可接受词形、例句正文和音频地址不出现在接口数据、页面元素、可访问名称和提示文字里；例句音频按 `card-example` 定位通过 `POST /api/media/playback` 取得，对象键不含原文。
+- 题面：中文释义、词性、播放当前例句完整读音（含目标词）的 `Play example` 按钮和选词辅助按钮、全部例句挖空（目标词和例句里出现的任何可接受词形都挖掉，规则同 Spell）、例句切换（`1 / N`）。
+- 作答前，目标词、可接受词形、完整例句和音频地址不出现在接口数据、页面元素、可访问名称和提示文字里；例句音频按 `card-example` 定位通过 `POST /api/media/playback` 取得，对象键不含原文。
+- 挖空例句查词：横线两侧的词可以点选/拖选查词，或用选词辅助按钮、`w` 打开选词辅助；上下文用 `speak-example`，选区跨过横线返回 422 `HIDDEN_RANGE`。录音启动中、录音中和提交判定中禁用例句查词、选词辅助和切换例句。
+- 判题后还原：`POST /api/review/speak` 返回 200 `correct` 或 `incorrect`（含正常录音、本地静音自动空提交、手动空答案提交和 `operationId` 重放）时，响应带 `examples`，界面把挖空例句原地换成完整纯正文（不高亮目标词），此后例句里的任何词（包括已还原的目标词）都可查词，上下文改用 `vocabulary-example`；判题后在例句上查词或打开选词辅助，同样取消当前题的自动连播和自动切题。判为 `invalid`、断网、500/503 或 409 时保持挖空。
 - 录音、音频会话、单次流生命周期与松手自动提交：
   - 浏览器音频会话（`navigator.audioSession`）与正常音量播放：在支持 `navigator.audioSession` 的浏览器（如 iOS Safari 16.4+）上，全站播放文章、词条或例句前，以及释放或挂起 Speak 麦克风流后，均显式将 `navigator.audioSession.type` 设为 `'playback'`，保证走主扬声器正常媒体音量，并防止离开 Speak 后同标签页继续卡在通话/听筒低音量态；开始录音时须在创建或恢复 `AudioContext` 以及发起 `getUserMedia({ audio: true })` 之前先将其切回 `'auto'`，并在 `getUserMedia` 返回后按需再次恢复 `AudioContext`，防止音频会话路由切换导致音量计卡在挂起或静音态。不支持 `navigator.audioSession` 或赋值抛出异常时静默忽略。
   - 播放优先与播完静默预热：进入 `/review/speak`、切到下一题（`Next →` 或自动切题）或从后台回到前台时，不立即打开麦克风，保持 `'playback'` 状态以便先听例句时满音量播放。在 Speak 页面点击 `Play example` 播放前，先同步挂起当前已缓存的麦克风流（调用 `track.stop()` 并使在途预热请求失效）且显式设为 `'playback'`；当 `Play example` 自然播完（`ended`）时，若仍停留在前台可见的 `/review/speak` 页面、当前题目未锁定且未开始录音或其他播放，则在后台静默调用 `getUserMedia({ audio: true })` 预热一条全新的未使用麦克风流（判定后自动连播的目标词条与例句读音播完时均不触发后台麦克风预热，以免切到下一题先听例句时拉低音量）。静默后台预热期间不禁用录音按钮，且预热失败时静默忽略不报错。
@@ -437,7 +439,7 @@
   - 自动播读降级处理：遇到非访问错误（404、500/503、断网、音频加载错误或 `audio.play()` 被浏览器拒绝）时静默忽略，不显示错误行或短提示，并清除对应定位的内存缓存——若目标词条无法播放，立即跳过词条继续播读当前例句（优先复用已预加载槽位）；若仅词条播完而例句无法播放，例句失败后停顿约 300 毫秒自动切到下一题；若词条与例句均无法播放，停留约 1.5 秒展示结果行后自动跳到下一题。遇到访问错误（401 `UNAUTHENTICATED`、403 `NOT_A_MEMBER`、`TERMS_REQUIRED`）时取消自动切题，沿用 `queryClient` 全局会话续期或切页处理，本地不显示错误行。
   - 手动打断与离开清理：
     - 播读或等待自动切题期间点击 `Next →` 或按 `Enter`（焦点不在其他独立按钮上时），立即停止剩余自动播读、中止在途音频请求与槽位 2 预加载并释放其媒体状态、清理自动切题定时器并进入下一题；
-    - 播读或等待自动切题期间点击 `Play example`（含键盘 `e`）或手动切换例句（`←`/`→`、左右箭头按钮、横滑）时，立即取消当前题的自动播读链、中止槽位 2 预加载并清理自动切题定时器，避免打断用户重听或翻看例句，后续由用户手动点 `Next →` 或按 `Enter` 切题；
+    - 播读或等待自动切题期间点击 `Play example`（含键盘 `e`）或手动切换例句（`←`/`→`、左右箭头按钮、横滑），或在例句上触发查词/打开选词辅助（点选/拖选、选词辅助按钮、`w`）时，立即取消当前题的自动播读链、中止槽位 2 预加载并清理自动切题定时器，避免打断用户重听或翻看例句，后续由用户手动点 `Next →` 或按 `Enter` 切题；
     - 离开 Speak 复习页（关闭按钮、顶栏导航、`Shift+Escape`、跳转快捷键或页面卸载）、触发 `pagehide`、其他音频抢占焦点或退出登录时，立即停止自动播读、中止在途请求与预加载槽位并清理自动切题定时器（退出登录同时清空预签名地址缓存）。
 
 ### Spell
@@ -485,7 +487,7 @@
 - 用户改了内容再提交（例如改了 Spell 的答案，或 Speak 重新录了一段）是新的操作，用新的 `operationId`；原样重试才用原来的。
 - 刷新、替换和删除不传版本号，替换只带 `DUPLICATE_WORD` 给出的 `updatedAt`，例句刷新和句子语法分析刷新带各自当前的 ID；服务端在短事务里加锁重读，状态变了就返回 409，不用 upsert。删除之后迟到的请求不会把行重新建出来；迟到的刷新只更新仍然存在、内容没被先一步替换的行。
 - Spell 和 Translate 复习：提交时在一个事务里锁住那一行复习进度复查是否到期。Spell 空答案与非空答案均按 `{ cardId, mode: 'spell', answer: { text } }` 计算请求摘要，Translate 空答案（`{ optionId: null }`）与选定选项提交（`{ optionId }`）均按 `{ cardId, mode: 'translate', answer: { optionId } }` 计算请求摘要，同一 `operationId` 重放幂等、摘要不同（含 Translate 空提交与选定选项提交或不同选项混用同一 `operationId`）返回 409 `OPERATION_MISMATCH`。`operation_receipts` 只保存 `{ result, answer, round, dueAt }`，不保存临时预签名地址；Spell 首次提交或 `operationId` 重放返回 200 后，服务端在事务外按 `(ownerId, cardId)` 现查已 `ready` 音频并现签返回（若词卡已删或音频已被淘汰则省略 `audio`，绝不返回已过期的旧签名）。两个不同的 `operationId` 紧接着提交同一张卡的同一种模式，先到的把到期时间推到将来，后到的得到 409，轮次不会重复加减。
-- Speak 复习：请求摘要按 `{ cardId, mode: 'speak', audioSha256 }` 计算（带录音时为 `sha256Hex(audio)`，空答案提交时为 `null`，不保存原始录音），同一 `operationId` 在空答案与带录音之间混用返回 409 `OPERATION_MISMATCH`。与 Spell 相同，`operation_receipts` 只保存 `{ result, answer, round, dueAt }`，首次提交与 `operationId` 重放返回 200 `correct`/`incorrect` 后均在事务外按 `(ownerId, cardId)` 现查已 `ready` 音频并现签返回（卡已删或音频已被淘汰时省略 `audio`）。
+- Speak 复习：请求摘要按 `{ cardId, mode: 'speak', audioSha256 }` 计算（带录音时为 `sha256Hex(audio)`，空答案提交时为 `null`，不保存原始录音），同一 `operationId` 在空答案与带录音之间混用返回 409 `OPERATION_MISMATCH`。与 Spell 相同，`operation_receipts` 不保存临时预签名地址，保存的是 `{ result, answer, round, dueAt, examples }`（`examples` 是判题时按位置排的完整例句 `[{ id, text }]`，重放返回首次的内容），首次提交与 `operationId` 重放返回 200 `correct`/`incorrect` 后均在事务外按 `(ownerId, cardId)` 现查已 `ready` 音频并现签返回（卡已删或音频已被淘汰时省略 `audio`）。
   - **空答案提交**：不调用 OpenAI，直接在单个短事务里经 `operation_receipts` 去重并加行锁（`SELECT … FOR UPDATE`）重读 `review_progress`：词卡不存在返回 404，未到期或已完成返回 409 `CONFLICT`，否则按答错更新轮次与 `due_at` 并写入回执，返回 200。
   - **带录音提交**：外部调用（转写和同音词判定）不在数据库事务里：
     1. 先查 `operation_receipts`：命中同摘要直接返回原响应，摘要不同返回 409 `OPERATION_MISMATCH`。
@@ -537,4 +539,4 @@
 - 文章朗读由收集任务记录，`owner_id` 为空；其余记录当时的用户。
 - 第一版不做费用看板，项目所有者直接查表。
 
-Last changed: #79 (2026-12-15)
+Last changed: #81 (2026-12-19)

@@ -23,7 +23,7 @@ const speakSchema = z.object({
   ...head,
   mode: z.literal('speak'),
   meaningZh: z.string(),
-  exampleIds: z.array(z.string()).min(1),
+  examples: z.array(z.object({ id: z.string(), segments: z.array(segmentSchema) })).min(1),
 });
 
 const spellSchema = z.object({
@@ -72,13 +72,20 @@ const resultSchema = z.object({
   round: z.number().int(),
   dueAt: isoTime.nullable(),
   audio: reviewAudioSchema.optional(),
+  /** Speak only: the plain text of the question's examples, restored once the answer is judged. */
+  examples: z.array(z.object({ id: z.string(), text: z.string() })).optional(),
 });
 
 export type ReviewAudioPlayback = z.infer<typeof audioPlaybackSchema>;
 export type ReviewAudio = z.infer<typeof reviewAudioSchema>;
 export type SubmitResult = z.infer<typeof resultSchema>;
 
-const speakOutcomeSchema = z.union([z.object({ result: z.literal('invalid') }), resultSchema]);
+const speakResultSchema = resultSchema.extend({
+  // Receipts stored before examples were added replay without them.
+  examples: z.array(z.object({ id: z.string(), text: z.string() })).optional(),
+});
+
+const speakOutcomeSchema = z.union([z.object({ result: z.literal('invalid') }), speakResultSchema]);
 
 export type SpeakOutcome = z.infer<typeof speakOutcomeSchema>;
 

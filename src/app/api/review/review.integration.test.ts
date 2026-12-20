@@ -221,7 +221,7 @@ describe('the next question', () => {
     expect(JSON.stringify(question)).not.toMatch(/\b(run|ran|running)\b/i);
   });
 
-  it('asks Speak with only meaning, part of speech and ordered example IDs', async () => {
+  it('asks Speak with the meaning, the part of speech and the examples around a gap', async () => {
     const member = await signInAsMember();
     const card = await insertReviewCard(member.id, {
       lemma: 'currant',
@@ -244,10 +244,28 @@ describe('the next question', () => {
       nextRound: 4,
       pos: 'noun',
       meaningZh: '醋栗；无核小葡萄干',
-      exampleIds: card.examples.map((example) => example.id),
+      examples: [
+        {
+          id: card.examples[0].id,
+          segments: [
+            { start: 0, text: 'She sprinkled dried ' },
+            { gap: true },
+            { start: 28, text: ' over the warm oatmeal.' },
+          ],
+        },
+        {
+          id: card.examples[1].id,
+          segments: [
+            { start: 0, text: 'A tart ' },
+            { gap: true },
+            { start: 14, text: ' sauce balances the rich roast duck.' },
+          ],
+        },
+      ],
     });
     const serialized = JSON.stringify(question);
-    expect(serialized).not.toMatch(/currant|oatmeal|duck|http|speech\//i);
+    expect(serialized).not.toMatch(/currant|http|speech\//i);
+    expect(serialized).not.toContain('exampleIds');
   });
 
   it('asks Translate with the lemma, the examples and the options in their order', async () => {
@@ -824,6 +842,9 @@ describe('submitting a Speak recording', () => {
     const replay = await readSpeak(speakMultipart(card.id, { operationId, bytes }));
 
     expect(replay).toEqual(first);
+    expect(first).toMatchObject({
+      examples: card.examples.map((example) => ({ id: example.id, text: example.text })),
+    });
     expect(openai.transcriptionRequests).toHaveLength(1);
     expect((await progressOf(card.id, 'speak')).round).toBe(1);
 
@@ -1229,6 +1250,10 @@ describe('submitting a Speak recording', () => {
     );
 
     expect(replay).toEqual(first);
+    expect(first).toMatchObject({
+      result: 'incorrect',
+      examples: card.examples.map((example) => ({ id: example.id, text: example.text })),
+    });
     expect((await progressOf(card.id, 'speak')).round).toBe(1);
 
     await expectApiError(

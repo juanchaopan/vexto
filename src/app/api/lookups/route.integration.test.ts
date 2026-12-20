@@ -279,7 +279,7 @@ describe('POST /api/lookups', () => {
     expect(sentData(openai.requests[1]).passage).toBe(example.text);
   });
 
-  it('explains a word of a card’s example and keeps clear of a Spell question’s hidden word', async () => {
+  it('explains a word of a card’s example and keeps clear of a Spell or Speak question’s hidden word', async () => {
     const card = await createCard(member.id);
     const start = card.exampleText.indexOf('sunrise');
     const ids = { cardId: card.cardId, exampleId: card.exampleId };
@@ -291,14 +291,13 @@ describe('POST /api/lookups', () => {
     });
 
     expect((await lookUp(inContext('vocabulary-example'))).status).toBe(201);
-    expect((await lookUp(inContext('spell-example'))).status).toBe(200);
-    await expectApiError(
-      await lookUp(inContext('spell-example', { start: 0, end: 4 })),
-      'HIDDEN_RANGE',
-    );
+    for (const kind of ['spell-example', 'speak-example']) {
+      expect((await lookUp(inContext(kind))).status).toBe(200);
+      await expectApiError(await lookUp(inContext(kind, { start: 0, end: 4 })), 'HIDDEN_RANGE');
+    }
   });
 
-  it('refuses a Spell selection over an accepted form the stored target ranges missed', async () => {
+  it('refuses a Spell or Speak selection over an accepted form the stored target ranges missed', async () => {
     const lemma = uniqueLemma();
     const text = `They ${lemma} the panels first and ${lemma} the rover after lunch.`;
     const [card] = await db
@@ -323,15 +322,17 @@ describe('POST /api/lookups', () => {
         contentHash: randomUUID(),
       })
       .returning({ id: vocabularyExamples.id });
-    const inSpell = ([start, end]: readonly [number, number]) => ({
-      operationId: randomUUID(),
-      context: { kind: 'spell-example', cardId: card.id, exampleId: example.id },
-      selection: { start, end },
-    });
+    for (const kind of ['spell-example', 'speak-example']) {
+      const inBlanked = ([start, end]: readonly [number, number]) => ({
+        operationId: randomUUID(),
+        context: { kind, cardId: card.id, exampleId: example.id },
+        selection: { start, end },
+      });
 
-    await expectApiError(await lookUp(inSpell(stored)), 'HIDDEN_RANGE');
-    await expectApiError(await lookUp(inSpell(missed)), 'HIDDEN_RANGE');
-    await expectApiError(await lookUp(inSpell([missed[0] - 4, missed[0] + 2])), 'HIDDEN_RANGE');
+      await expectApiError(await lookUp(inBlanked(stored)), 'HIDDEN_RANGE');
+      await expectApiError(await lookUp(inBlanked(missed)), 'HIDDEN_RANGE');
+      await expectApiError(await lookUp(inBlanked([missed[0] - 4, missed[0] + 2])), 'HIDDEN_RANGE');
+    }
     expect(openai.requests).toHaveLength(0);
   });
 

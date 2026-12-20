@@ -853,7 +853,7 @@ describe('Web API interoperability for translate-skipped imported cards', () => 
     expect(await readNext('translate')).toEqual({ question: null, nextDueAt: null });
     await expectApiError(await submitRequest(choice(cardId, randomUUID())), 'CONFLICT');
 
-    // 5. Speak next returns valid question without leaking lemma or example text.
+    // 5. Speak next returns a blanked question without leaking lemma or example text.
     const speakNext = await readNext('speak');
     expect(speakNext.nextDueAt).toBeNull();
     expect(speakNext.question).toEqual({
@@ -862,9 +862,14 @@ describe('Web API interoperability for translate-skipped imported cards', () => 
       nextRound: 1,
       pos: 'phrase',
       meaningZh: '考虑到；顾及',
-      exampleIds: [firstExample.id, secondExample.id],
+      examples: [
+        { id: firstExample.id, segments: expect.any(Array) },
+        { id: secondExample.id, segments: expect.any(Array) },
+      ],
     });
-    expect(JSON.stringify(speakNext.question)).not.toMatch(/take into account|Planners|committee/i);
+    expect(JSON.stringify(speakNext.question)).not.toMatch(
+      /take into account|took into account|taking into account/i,
+    );
 
     // 6. Spell next returns cloze gaps hiding both lemma and inflected accepted forms.
     const spellNext = await readNext('spell');

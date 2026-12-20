@@ -2,7 +2,7 @@
 // the server from the context's IDs; the client never sends text. An article context is the slice
 // of the article's body from its first sentence's start to its last sentence's end, which the
 // reader shows as the same sentences joined by a space or two line feeds. An example context is
-// the whole example of the member's own lookup or card. A Spell example also has the ranges its
+// the whole example of the member's own lookup or card. A Spell or Speak example also has the ranges its
 // question hides, which a selection must stay clear of: the same ranges the question cuts out.
 // Anything missing, not ready or another member's is NOT_FOUND, the same in every case.
 import { and, asc, between, eq } from 'drizzle-orm';
@@ -16,7 +16,7 @@ import { examples, lookupEntries } from './schema.ts';
 
 export type ExampleText = { text: string; targetRanges: TargetRange[] };
 
-/** An example of a card, with the forms its card accepts, which a Spell question hides too. */
+/** An example of a card, with the forms its card accepts, which a Spell or Speak question hides too. */
 export type CardExampleText = ExampleText & { acceptedForms: string[] };
 
 /**
@@ -37,7 +37,7 @@ export type CardSources = {
 
 export type LookupContextText = {
   text: string;
-  /** Ranges a selection must not overlap: the hidden words of a Spell question. */
+  /** Ranges a selection must not overlap: the hidden words of a Spell or Speak question. */
   hiddenRanges: TargetRange[];
 };
 
@@ -106,7 +106,7 @@ async function exampleContext(
     example && {
       text: example.text,
       hiddenRanges:
-        context.kind === 'spell-example'
+        context.kind === 'spell-example' || context.kind === 'speak-example'
           ? spellHiddenRanges(example.text, example.targetRanges, example.acceptedForms)
           : [],
     }

@@ -574,6 +574,7 @@ async function expectNoExtraSpeakAudioUi(page: Page): Promise<void> {
   await expectNoExtraAudioUi(page, [
     'Close review and return to Vocabulary',
     'Play the full example',
+    'Select words for lookup',
     'Previous example',
     'Next example',
     'Hold to speak',
@@ -1364,6 +1365,87 @@ test('a member speaks exact, homophone, invalid, wrong and archiving words, then
   }
 });
 
+test('Speak shows blanked examples with lookup, restores full examples after correct and incorrect, and keeps them blanked when invalid', async ({
+  page: signInPage,
+}, testInfo) => {
+  const page = await memberWithCards(signInPage, 'review-speak-blank', testInfo, [
+    { ...RESILIENT, progress: { speak: due, spell: due, translate: due } },
+    CURRANT,
+  ]);
+  const releasePlayback = await holdPendingPlayback(page);
+  const lookupBodies: string[] = [];
+  await page.route('**/api/lookups', async (route) => {
+    lookupBodies.push(route.request().postData() ?? '');
+    await route.fallback();
+  });
+  try {
+    const first = await captureNextReviewQuestion<{
+      cardId: string;
+      examples: { id: string; segments: unknown[] }[];
+    }>(page, () => page.getByRole('button', { name: /^Speak, 2 due/ }).click());
+    expect(first.examples).toHaveLength(2);
+    await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
+
+    // 1. The prompt shows the blanked example, Play example and Select words, and leaks nothing.
+    await expect(shown(page).getByRole('button', { name: 'Play the full example' })).toBeVisible();
+    await expect(button(page, 'Select words for lookup')).toBeVisible();
+    await expect(shown(page).getByRole('img', { name: 'Hidden word' })).toHaveCount(1);
+    await expect(shown(page).getByText('1 / 2')).toBeVisible();
+    const promptText = ((await shown(page).textContent()) ?? '').toLowerCase();
+    expect(promptText).not.toContain('resilient');
+    expect(promptText).toContain('city can adapt to unexpected challenges');
+
+    // 2. A word beside the blank opens a lookup with the speak-example context.
+    await shown(page).locator('[data-word-start]', { hasText: 'city' }).click();
+    const closeSheet = page.getByRole('button', { name: 'Close this explanation' });
+    await expect(closeSheet).toBeVisible();
+    expect(lookupBodies.some((body) => body.includes('speak-example'))).toBe(true);
+    await closeSheet.click();
+    await expect(closeSheet).toHaveCount(0);
+
+    await installSpeakRecorder(page, [
+      { kind: 'clip', payload: 'transcript-blank', durationSeconds: 1.2 },
+      { kind: 'clip', payload: 'transcript:Resilient.', durationSeconds: 1.8 },
+      { kind: 'clip', payload: 'transcript:Wrong.', durationSeconds: 1.8 },
+    ]);
+
+    // 3. Invalid keeps the example blanked and returns no examples.
+    const invalid = await captureVerdict(page, '/api/review/speak', () =>
+      holdAndReleaseSpeak(shown(page)),
+    );
+    expect(invalid.result).toBe('invalid');
+    expect(invalid.examples).toBeUndefined();
+    await expect(shown(page).getByRole('img', { name: 'Hidden word' })).toHaveCount(1);
+
+    // 4. Correct restores the full examples, for the shown one and the other one.
+    const correct = await captureVerdict(page, '/api/review/speak', () =>
+      holdAndReleaseSpeak(shown(page)),
+    );
+    expect(correct.result).toBe('correct');
+    expect(correct.examples?.map((example) => example.id)).toEqual(
+      first.examples.map((example) => example.id),
+    );
+    expect(correct.examples?.map((example) => example.text)).toEqual(RESILIENT.examples);
+    await expect(shown(page).getByRole('img', { name: 'Hidden word' })).toHaveCount(0);
+    await expect(shown(page).getByText(RESILIENT.examples[0], { exact: true })).toBeVisible();
+    await button(page, 'Next example').click();
+    await expect(shown(page).getByText(RESILIENT.examples[1], { exact: true })).toBeVisible();
+
+    // 5. Incorrect restores the full example as well.
+    await button(page, 'Next').click();
+    await expect(shown(page).getByText(CURRANT.meaningZh, { exact: true })).toBeVisible();
+    await expect(shown(page).getByRole('img', { name: 'Hidden word' })).toHaveCount(1);
+    const incorrect = await captureVerdict(page, '/api/review/speak', () =>
+      holdAndReleaseSpeak(shown(page)),
+    );
+    expect(incorrect.result).toBe('incorrect');
+    expect(incorrect.examples?.map((example) => example.text)).toEqual(CURRANT.examples);
+    await expect(shown(page).getByRole('img', { name: 'Hidden word' })).toHaveCount(0);
+    await expect(shown(page).getByText(CURRANT.examples[0], { exact: true })).toBeVisible();
+  } finally {
+    releasePlayback();
+  }
+});
 test('Speak keeps playback audioSession until post-playback warm-up or hold, suspends on playback and answer, and releases on hide and close', async ({
   page: signInPage,
 }, testInfo) => {
@@ -1596,11 +1678,11 @@ test('Speak interrupts loading or playing example audio to record, and submits e
   const toastViewport = page.locator('div[role="status"][aria-live="polite"]');
 
   try {
-    const firstQuestion = await captureNextReviewQuestion<{ cardId: string; exampleIds: string[] }>(
-      page,
-      () => page.getByRole('button', { name: 'Speak, 3 due, 0 new' }).click(),
-    );
-    resilientExampleIds = firstQuestion.exampleIds;
+    const firstQuestion = await captureNextReviewQuestion<{
+      cardId: string;
+      examples: { id: string }[];
+    }>(page, () => page.getByRole('button', { name: 'Speak, 3 due, 0 new' }).click());
+    resilientExampleIds = firstQuestion.examples.map((example) => example.id);
     expect(resilientExampleIds).toHaveLength(2);
     await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
     await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
@@ -1750,9 +1832,9 @@ test('Speak auto-plays word and selected example to next card, handles manual in
   try {
     const resilientQuestion = await captureNextReviewQuestion<{
       cardId: string;
-      exampleIds: string[];
+      examples: { id: string }[];
     }>(page, () => page.getByRole('button', { name: 'Speak, 7 due, 0 new' }).click());
-    const secondResilientExampleId = resilientQuestion.exampleIds[1];
+    const secondResilientExampleId = resilientQuestion.examples[1]?.id;
     expect(secondResilientExampleId).toBeTruthy();
     await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
     await expect(shown(page).getByText(RESILIENT.meaningZh, { exact: true })).toBeVisible();
@@ -2747,6 +2829,7 @@ type VerdictPayload = {
   result: 'correct' | 'incorrect' | 'invalid';
   answer?: string;
   audio?: VerdictAudio;
+  examples?: { id: string; text: string }[];
 };
 
 function requiredStorageOrigin(): string {
@@ -2874,10 +2957,10 @@ test('Speak and Spell auto-play ready verdict audio from S3 and auto-advance wit
 
   // 1. Speak: verdict attaches ready word and example presigned URLs; real audio plays word ->
   // selected 2nd example -> auto-advances to HARBOR, then empty Enter submit auto-advances to empty.
-  const speakFirst = await captureNextReviewQuestion<{ cardId: string; exampleIds: string[] }>(
-    page,
-    () => page.getByRole('button', { name: 'Speak, 2 due, 0 new' }).click(),
-  );
+  const speakFirst = await captureNextReviewQuestion<{
+    cardId: string;
+    examples: { id: string }[];
+  }>(page, () => page.getByRole('button', { name: 'Speak, 2 due, 0 new' }).click());
   await expect(page.getByRole('heading', { name: 'Speak', level: 1 })).toBeVisible();
   await expect(shown(page).getByText(LANTERN.meaningZh, { exact: true })).toBeVisible();
   await installSpeakRecorder(page, [
@@ -2892,7 +2975,7 @@ test('Speak and Spell auto-play ready verdict audio from S3 and auto-advance wit
   expect(speakLanternVerdict.result).toBe('correct');
   expectPresignedUrlFor(speakLanternVerdict.audio?.word, origin, lanternAudio.word.objectKey);
   expectPresignedUrlFor(
-    speakLanternVerdict.audio?.examples?.[speakFirst.exampleIds[1]],
+    speakLanternVerdict.audio?.examples?.[speakFirst.examples[1].id],
     origin,
     lanternAudio.examples[1].objectKey,
   );
@@ -2970,10 +3053,9 @@ async function runPartialAudioFallbackFlow(params: {
   const entryButton = page.getByRole('button', { name: `${endpointHeading}, 2 due, 0 new` });
   const firstQuestion = await captureNextReviewQuestion<{
     cardId: string;
-    exampleIds?: string[];
-    examples?: { id: string }[];
+    examples: { id: string }[];
   }>(page, () => entryButton.click());
-  const orchardExampleId = firstQuestion.exampleIds?.[0] ?? firstQuestion.examples?.[0]?.id ?? '';
+  const orchardExampleId = firstQuestion.examples[0]?.id ?? '';
   expect(orchardExampleId).toBeTruthy();
   await expect(page.getByRole('heading', { name: endpointHeading, level: 1 })).toBeVisible();
   await expect(shown(page).getByText(ORCHARD.meaningZh, { exact: true })).toBeVisible();

@@ -12,7 +12,8 @@ import { useSyncExternalStore } from 'react';
 export type ExampleLookupContext =
   | { kind: 'lookup-example'; lookupId: string; exampleId: string }
   | { kind: 'vocabulary-example'; cardId: string; exampleId: string }
-  | { kind: 'spell-example'; cardId: string; exampleId: string };
+  | { kind: 'spell-example'; cardId: string; exampleId: string }
+  | { kind: 'speak-example'; cardId: string; exampleId: string };
 
 /** Where the selected text sits, as `POST /api/lookups` takes it (.docs/design/interfaces.md). */
 export type LookupContext =

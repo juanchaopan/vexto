@@ -31,7 +31,7 @@ const answerJson = (status: number, body: unknown) =>
     headers: { 'Content-Type': 'application/json' },
   });
 
-/** The Speak question of the confirmed screens: `resilient` with two example audio IDs. */
+/** The Speak question of the confirmed screens: `resilient` with two blanked examples. */
 export function speakQuestion(change: Partial<SpeakQuestion> = {}): SpeakQuestion {
   return {
     cardId: 'card-1',
@@ -39,7 +39,24 @@ export function speakQuestion(change: Partial<SpeakQuestion> = {}): SpeakQuestio
     nextRound: 3,
     pos: 'adjective',
     meaningZh: MEANING,
-    exampleIds: ['example-1', 'example-2'],
+    examples: [
+      {
+        id: 'example-1',
+        segments: [
+          { start: 0, text: 'A ' },
+          { gap: true },
+          { start: 11, text: ' city can adapt to unexpected challenges.' },
+        ],
+      },
+      {
+        id: 'example-2',
+        segments: [
+          { start: 0, text: 'She remained ' },
+          { gap: true },
+          { start: 22, text: ' during a difficult first year abroad.' },
+        ],
+      },
+    ],
     ...change,
   };
 }
@@ -102,10 +119,23 @@ export const questionAnswer = (question: Question) =>
 export const noQuestionAnswer = (nextDueAt: string | null) =>
   answerJson(200, { data: { question: null, nextDueAt } });
 
+/** The plain texts a Speak verdict carries for the question's examples. */
+export const PLAIN_EXAMPLES = [
+  { id: 'example-1', text: 'A resilient city can adapt to unexpected challenges.' },
+  { id: 'example-2', text: 'She remained resilient during a difficult first year abroad.' },
+];
+
 /** A judged answer; right at round 3 by default. */
 export const resultAnswer = (change: Partial<SubmitResult> = {}) =>
   answerJson(200, {
-    data: { result: 'correct', answer: 'resilient', round: 3, dueAt: null, ...change },
+    data: {
+      result: 'correct',
+      answer: 'resilient',
+      round: 3,
+      dueAt: null,
+      examples: PLAIN_EXAMPLES,
+      ...change,
+    },
   });
 
 /** A Speak answer judged invalid (no recognizable word). */
