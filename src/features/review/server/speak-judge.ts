@@ -1,6 +1,8 @@
 // Speak review judgment pipeline (.docs/design/rules.md, Speak, and .docs/decisions/0024-speak-judgment.md):
-// 1. Blind transcription without supplying the target word, eliminating target-induced hallucination.
-// 2. Blank-transcript check (empty normalized text or empty detected languages -> invalid).
+// 1. Transcription with `whisper-1` and a general vocabulary prompt (the current card's lemma and
+//    the member's other due Speak cards), so the target is only one candidate among many.
+// 2. Blank-transcript check (empty normalized text, empty detected languages or all segments
+//    probably silent -> invalid).
 // 3. Normalized exact match against the card's accepted forms -> correct with no second AI call.
 // 4. Strict US/UK English homophone check via Responses API when the transcript differs in spelling.
 import { z } from 'zod';
@@ -28,6 +30,8 @@ export type SpeakJudgmentInput = {
   ownerId: string;
   cardId: string;
   acceptedForms: readonly string[];
+  /** The transcription prompt `Vocabulary: a, b, c`. */
+  vocabularyPrompt?: string;
   audio: Uint8Array;
   mimeType: string;
 };
@@ -147,8 +151,11 @@ export async function judgeSpokenWord(
     audio: input.audio,
     filename: `recording.${extensionForSpeakAudioMime(input.mimeType)}`,
     mimeType: baseMimeType(input.mimeType),
+    prompt: input.vocabularyPrompt,
   });
-  if (isBlankTranscription(transcription.text, transcription.languages)) {
+  if (
+    isBlankTranscription(transcription.text, transcription.languages, transcription.noSpeechProbs)
+  ) {
     return { kind: 'invalid' };
   }
   if (isExactSpokenMatch(transcription.text, input.acceptedForms)) {

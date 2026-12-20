@@ -9,6 +9,9 @@ import {
   isBlankTranscription,
   isExactSpokenMatch,
   MAX_SPEAK_AUDIO_BYTES,
+  MAX_SPEAK_VOCABULARY,
+  NO_SPEECH_PROB_THRESHOLD,
+  buildSpeakVocabularyPrompt,
   normalizeSpokenText,
 } from './speak.ts';
 
@@ -99,5 +102,55 @@ describe('spoken text normalization and matching', () => {
     expect(isBlankTranscription('hello', ['en'])).toBe(false);
     expect(isBlankTranscription('hello', undefined)).toBe(false);
     expect(isBlankTranscription('hello', null)).toBe(false);
+  });
+
+  it('treats a transcript whose segments are all probably silent as blank', () => {
+    expect(NO_SPEECH_PROB_THRESHOLD).toBe(0.6);
+    expect(isBlankTranscription('Thank you.', ['en'], [0.6])).toBe(true);
+    expect(isBlankTranscription('Thank you.', undefined, [0.95, 0.7, 0.6])).toBe(true);
+    expect(isBlankTranscription('hello', ['en'], [0.59])).toBe(false);
+    expect(isBlankTranscription('hello', ['en'], [0.9, 0.1])).toBe(false);
+  });
+
+  it('does not treat missing or empty segments or missing languages as blank by themselves', () => {
+    expect(isBlankTranscription('hello', undefined, undefined)).toBe(false);
+    expect(isBlankTranscription('hello', null, null)).toBe(false);
+    expect(isBlankTranscription('hello', undefined, [])).toBe(false);
+    expect(isBlankTranscription('', undefined, [0.1])).toBe(true);
+  });
+});
+
+describe('buildSpeakVocabularyPrompt', () => {
+  it('puts the current lemma first, then the other lemmas in the given order', () => {
+    expect(buildSpeakVocabularyPrompt('fall ill', ['attain', 'land-scarce'])).toBe(
+      'Vocabulary: fall ill, attain, land-scarce',
+    );
+  });
+
+  it('deduplicates by normalized lemma and keeps the first spelling', () => {
+    expect(buildSpeakVocabularyPrompt('Attain', ['attain', ' ATTAIN. ', 'goal', 'goal'])).toBe(
+      'Vocabulary: Attain, goal',
+    );
+  });
+
+  it('carries at most 30 lemmas and always the current one', () => {
+    const others = Array.from({ length: 50 }, (_, index) => `word${index}`);
+    const prompt = buildSpeakVocabularyPrompt('current', others);
+    const words = prompt.replace('Vocabulary: ', '').split(', ');
+
+    expect(MAX_SPEAK_VOCABULARY).toBe(30);
+    expect(words).toHaveLength(30);
+    expect(words[0]).toBe('current');
+    expect(words[29]).toBe('word28');
+  });
+
+  it('keeps the current lemma when the current card is also in the others', () => {
+    const others = ['current', ...Array.from({ length: 40 }, (_, index) => `word${index}`)];
+    const words = buildSpeakVocabularyPrompt('current', others)
+      .replace('Vocabulary: ', '')
+      .split(', ');
+
+    expect(words).toHaveLength(30);
+    expect(words.filter((word) => word === 'current')).toHaveLength(1);
   });
 });

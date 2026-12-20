@@ -23,7 +23,7 @@ const aiShape = z.strictObject({
   reasoningEffort,
   /** Blind speech transcription parameters for Speak review. */
   transcription: z.strictObject({
-    /** The model every Speak transcription call uses, such as `gpt-transcribe`. */
+    /** The model every Speak transcription call uses, such as `whisper-1`. */
     model: plainName,
     /** How long one transcription call may take before it counts as timed out. */
     requestTimeoutMs,

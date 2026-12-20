@@ -41,6 +41,7 @@ export type TranscriptionRequest = {
   model: string;
   language: string | null;
   responseFormat: string | null;
+  prompt: string | null;
   fileName: string;
   fileType: string;
   byteLength: number;
@@ -52,6 +53,8 @@ export type TranscriptionAnswer =
   | {
       text: string;
       languages?: readonly (string | { code: string })[];
+      /** `no_speech_prob` of each segment; omit for no `segments` in the response. */
+      noSpeechProbs?: readonly number[];
       /** Duration in seconds; omit for 1.5 s, pass null to omit usage (unknown duration). */
       seconds?: number | null;
     }
@@ -150,6 +153,14 @@ function transcriptionBody(answer: Extract<TranscriptionAnswer, { text: string }
           ),
         }
       : {}),
+    ...(answer.noSpeechProbs !== undefined
+      ? {
+          segments: answer.noSpeechProbs.map((probability, id) => ({
+            id,
+            no_speech_prob: probability,
+          })),
+        }
+      : {}),
     ...(seconds !== null ? { usage: { type: 'duration', seconds } } : {}),
   };
 }
@@ -162,6 +173,7 @@ async function readTranscriptionRequest(request: Request): Promise<Transcription
     language: form.get('language') === null ? null : String(form.get('language')),
     responseFormat:
       form.get('response_format') === null ? null : String(form.get('response_format')),
+    prompt: form.get('prompt') === null ? null : String(form.get('prompt')),
     fileName: file instanceof File ? file.name : '',
     fileType: file instanceof File ? file.type : '',
     byteLength: file instanceof File ? file.size : 0,

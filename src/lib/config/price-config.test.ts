@@ -29,7 +29,7 @@ describe('priceConfig', () => {
       priceOf(priceConfig, committedAi.provider, committedAi.transcription.model),
     ).toMatchObject({
       unit: 'audio-minutes',
-      usdPerAudioMinute: '0.0045',
+      usdPerAudioMinute: '0.006',
       source: expect.stringMatching(/^https:\/\//),
     });
     expect(priceOf(priceConfig, speechConfig.provider, speechConfig.model)).toMatchObject({

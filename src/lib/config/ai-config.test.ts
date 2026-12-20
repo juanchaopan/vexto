@@ -18,7 +18,7 @@ describe('aiConfig', () => {
     expect(aiConfig).toEqual(committed);
     expect(aiConfig.provider).toBe('openai');
     expect(aiConfig.transcription).toEqual({
-      model: 'gpt-transcribe',
+      model: 'whisper-1',
       requestTimeoutMs: 15_000,
     });
     expect(aiConfig.grammar).toEqual({

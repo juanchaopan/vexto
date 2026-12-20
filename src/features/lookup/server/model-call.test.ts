@@ -105,8 +105,9 @@ describe('runTranscription', () => {
     expect(params).toMatchObject({
       model: aiConfig.transcription.model,
       language: 'en',
-      response_format: 'json',
+      response_format: 'verbose_json',
     });
+    expect(params).not.toHaveProperty('prompt');
     expect(options).toEqual({ timeout: aiConfig.transcription.requestTimeoutMs, maxRetries: 0 });
     expect(recorded).toEqual([
       {
@@ -123,6 +124,40 @@ describe('runTranscription', () => {
         },
       },
     ]);
+  });
+
+  it('sends the vocabulary prompt and returns languages and segment no-speech probabilities', async () => {
+    const create = vi.fn().mockResolvedValue({
+      text: 'Fall ill.',
+      languages: ['en'],
+      segments: [{ no_speech_prob: 0.02 }, { no_speech_prob: 0.7 }, { text: 'no probability' }],
+      usage: { type: 'duration', seconds: 2 },
+    });
+
+    const result = await runTranscription(servicesWith(create), {
+      ...task,
+      prompt: 'Vocabulary: fall ill, attain',
+    });
+
+    expect(result).toEqual({ text: 'Fall ill.', languages: ['en'], noSpeechProbs: [0.02, 0.7] });
+    const [params] = create.mock.calls[0] as [Record<string, unknown>];
+    expect(params).toMatchObject({
+      model: 'whisper-1',
+      language: 'en',
+      response_format: 'verbose_json',
+      prompt: 'Vocabulary: fall ill, attain',
+    });
+  });
+
+  it('accepts a response without languages, segments or usage and leaves audioMs and cost empty', async () => {
+    const create = vi.fn().mockResolvedValue({ text: 'Hello.', _request_id: 'req_bare' });
+
+    const result = await runTranscription(servicesWith(create), task);
+
+    expect(result).toEqual({ text: 'Hello.' });
+    expect(recorded[0].outcome.status).toBe('succeeded');
+    expect(recorded[0].outcome.audioMs).toBeUndefined();
+    expect(recorded[0].outcome.estimatedCost).toBeUndefined();
   });
 
   it('leaves audioMs undefined when usage duration is absent or invalid', async () => {
