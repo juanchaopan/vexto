@@ -1,0 +1,24 @@
+[
+  {
+    "id": "attain-goals",
+    "spoken": "attain goals",
+    "acceptedForms": [
+      "attain goals",
+      "attains goals",
+      "attained goals",
+      "attaining goals",
+      "attain a goal",
+      "attain their goals"
+    ]
+  },
+  {
+    "id": "fall-ill",
+    "spoken": "fall ill",
+    "acceptedForms": ["fall ill", "falls ill", "fell ill", "fallen ill", "falling ill"]
+  },
+  {
+    "id": "land-scarce-cities",
+    "spoken": "land-scarce cities",
+    "acceptedForms": ["land-scarce cities", "land-scarce city"]
+  }
+]

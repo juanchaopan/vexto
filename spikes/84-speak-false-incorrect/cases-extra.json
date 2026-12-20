@@ -1,0 +1,62 @@
+[
+  {
+    "id": "attain-goals",
+    "spoken": "attain goals",
+    "acceptedForms": [
+      "attain goals",
+      "attains goals",
+      "attained goals",
+      "attaining goals",
+      "attain a goal",
+      "attain their goals"
+    ]
+  },
+  {
+    "id": "fall-ill",
+    "spoken": "fall ill",
+    "acceptedForms": ["fall ill", "falls ill", "fell ill", "fallen ill", "falling ill"]
+  },
+  {
+    "id": "land-scarce-cities",
+    "spoken": "land-scarce cities",
+    "acceptedForms": ["land-scarce cities", "land-scarce city"]
+  },
+  {
+    "id": "take-advantage-of",
+    "spoken": "take advantage of",
+    "acceptedForms": [
+      "take advantage of",
+      "takes advantage of",
+      "took advantage of",
+      "taking advantage of",
+      "taken advantage of"
+    ]
+  },
+  {
+    "id": "give-rise-to",
+    "spoken": "give rise to",
+    "acceptedForms": [
+      "give rise to",
+      "gives rise to",
+      "gave rise to",
+      "giving rise to",
+      "given rise to"
+    ]
+  },
+  {
+    "id": "reach-consensus",
+    "spoken": "reach consensus",
+    "acceptedForms": [
+      "reach consensus",
+      "reaches consensus",
+      "reached consensus",
+      "reaching consensus"
+    ]
+  },
+  {
+    "id": "water-scarce-regions",
+    "spoken": "water-scarce regions",
+    "acceptedForms": ["water-scarce regions", "water-scarce region"]
+  },
+  { "id": "ubiquitous", "spoken": "ubiquitous", "acceptedForms": ["ubiquitous"] }
+]
