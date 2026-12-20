@@ -423,7 +423,7 @@
   - 界面不提供已录音频回听栏（`Recorded · X.Xs` / `Play recording`）和回听快捷键 `p`；仅在自动提交遇到断网（`NO_RESPONSE`）或服务端 `500`/`503` 失败时，把该次提交的载荷（含录音二进制或空提交标记及同一 `operationId`）暂留在内存中供 `Retry` 原样重发，切题、重录或离页时立即释放。
 - 服务端判定流水线：
   1. 校验 `multipart/form-data` 字段：必填 `operationId` 与 `cardId`（UUID），`audio` 可选，不允许额外或重复字段。未传 `audio` 时为空答案提交，跳过以下第 2–4 步（不调用 OpenAI 转写或同音词接口，不写 AI `usage_records`），直接在单个短事务里经 `operation_receipts` 去重并加行锁按答错更新进度（轮次减 1、最低 0，10 分钟后重试），返回 200 `{ result: 'incorrect', answer, round, dueAt }`。传入 `audio` 时校验其为非空文件、大小不超过 1 MB、主 MIME 在白名单（`audio/webm`、`audio/mp4`、`audio/m4a`、`audio/mpeg`、`audio/wav`、`audio/ogg`）内；不合格返回 422 `INVALID_INPUT`。
-  2. 盲听转写：调用 OpenAI `POST /v1/audio/transcriptions`（模型取自 `config/ai.json` 的 `transcription.model`，`language: 'en'`，`response_format: 'json'`），**不向模型提供目标词或 `keywords`**，15 秒超时，临时错误（超时、连接中断、429、5xx）最多重试 1 次。转写文本为空或返回的 `languages` 为空数组时，判为 `invalid`，复习进度不变。
+  2. 转写：调用 OpenAI `POST /v1/audio/transcriptions`（模型取自 `config/ai.json` 的 `transcription.model`，现为 `whisper-1`；`language: 'en'`，`response_format: 'verbose_json'`），并带 `prompt = "Vocabulary: <词1>, <词2>, ..."`。词是该成员的词条（`lemma`）：当前这张词卡排第一，其后是该成员已到期的 Speak 词卡（按到期时间、词卡 ID 排序），合计最多 30 张，按规范化后的词条去重，只放词条、不放可接受词形，由服务端自己查询，接口请求不变。词汇表提示只是让模型更容易认出这些词，判对仍由下一步的精确匹配和同音词判定决定。15 秒超时，临时错误（超时、连接中断、429、5xx）最多重试 1 次。转写文本为空，或返回的 `languages` 字段存在且为空数组，或所有片段的 `no_speech_prob` 都不小于 0.6（防止几乎无声的录音产生幻觉文字）时，判为 `invalid`，复习进度不变。
   3. 规范化精确匹配：对转写文本和词卡的全部 `accepted_forms` 做规范化（NFC、弯撇号换直撇号、转小写、连字符换空格、去掉标点、合并连续空白并去首尾空白）；命中任一可接受词形即判 `correct`。
   4. 严格同音词判定：仅当转写非空且未精确命中时，复用 `runModelTask` 调用 `gpt-6-luna`（Responses API、严格 JSON schema、`store: false`、`reasoning: { effort: 'low' }`，同样 15 秒超时 + 1 次临时错误重试 + 1 次语义修复）。严格 JSON schema 按“先音标与理由、后结论”顺序输出 `{ heardIpa, bestCandidate, candidateIpa, reason, match }`（全部文本字段非空，服务端通过 Zod 校验），要求模型按标准美式/英式英语音标逐音素比对 `heard` 与 `acceptable` 中最接近的单个词形，命中列表中任一可接受词形即判 `true`（不得因其他词形带额外音素而否定；接受标准同音词、同音短语如 `fishing resistant`/`phishing-resistant`、`current`/`currant` 以及字母/数字读音如 `C`/`see`、`4`/`four`，严格拒绝近音最小对立词、截断碎片与多余词）。判定为同音词即 `correct`，否则 `incorrect`。
 - 原始录音只在请求内存中流转，判定完立即丢弃，不保存。
@@ -492,7 +492,7 @@
   - **带录音提交**：外部调用（转写和同音词判定）不在数据库事务里：
     1. 先查 `operation_receipts`：命中同摘要直接返回原响应，摘要不同返回 409 `OPERATION_MISMATCH`。
     2. 在事务外预查词卡和 `speak` 进度：词卡不存在返回 404；未到期或已完成提前返回 409 `CONFLICT`，不调用 OpenAI。
-    3. 在事务外执行盲听转写和（必要时的）同音词判定。若判为 `invalid`，不改进度、不写回执，直接返回 200 `{ result: 'invalid' }`。
+    3. 在事务外执行转写和（必要时的）同音词判定。若判为 `invalid`，不改进度、不写回执，直接返回 200 `{ result: 'invalid' }`。
     4. 若判为 `correct` 或 `incorrect`，在一个短事务里经 `operation_receipts` 去重并加行锁（`SELECT … FOR UPDATE`）重读 `review_progress`：若此时词卡已删返回 404、已被另一台设备答过返回 409 `CONFLICT`；否则更新轮次和 `due_at` 并写入回执。
 - 客户端收到 `CONFLICT` 时重新读取数据，不静默覆盖；`DUPLICATE_WORD` 打开替换对话框，`SELECTION_CHANGED` 刷新所选的词。每种错误在界面上的显示见 `screens.md` 的“错误的显示”。
 - 多设备之间的变化在切换页面、取下一题、提交和窗口重新获得焦点时核对，不用 WebSocket。
@@ -533,10 +533,10 @@
 | `article_tts`      | 文章朗读                   | `article`                                    |
 | `word_tts`         | 单词读音                   | `audio`：写入的音频行                        |
 | `example_tts`      | 例句读音                   | `audio`：写入的音频行                        |
-| `speak_transcribe` | Speak 盲听转写             | `card`：复习的词卡                           |
+| `speak_transcribe` | Speak 转写                 | `card`：复习的词卡                           |
 | `speak_homophone`  | Speak 严格同音词判定       | `card`：复习的词卡                           |
 
 - 文章朗读由收集任务记录，`owner_id` 为空；其余记录当时的用户。
 - 第一版不做费用看板，项目所有者直接查表。
 
-Last changed: #81 (2026-12-19)
+Last changed: #82 (2026-12-20)
