@@ -1,6 +1,7 @@
 // Integration tests for the Speak vocabulary query against PostgreSQL (.docs/design/rules.md,
-// Speak, step 2): only the member's own due Speak cards, rounds 1 to 6, earliest due first then
-// card ID, and a prompt of at most 30 lemmas that starts with the current card.
+// Speak, step 2): only the member's own due Speak cards (including round-0 retries once due,
+// excluding new cards without a due time), earliest due first then card ID, and a prompt of at
+// most 30 lemmas that starts with the current card.
 import { afterAll, describe, expect, it } from 'vitest';
 import { signInAsMember } from '../../account/testing.ts';
 import { closeDatabase, getDatabase } from '../../../lib/db/client.ts';
@@ -61,6 +62,25 @@ describe('dueSpeakLemmas', () => {
     const lemmas = await dueSpeakLemmas(db, member.id);
 
     expect(lemmas).toEqual([...cards].sort((a, b) => (a.id < b.id ? -1 : 1)).map((c) => c.lemma));
+  });
+
+  it('includes round-0 due cards while excluding round-0 new cards without a due time', async () => {
+    const member = await signInAsMember();
+    const roundZeroDue = await insertReviewCard(member.id, {
+      progress: { speak: { round: 0, dueAt: minutesFromNow(-5) } },
+    });
+    const roundZeroFuture = await insertReviewCard(member.id, {
+      progress: { speak: { round: 0, dueAt: minutesFromNow(10) } },
+    });
+    const roundZeroNew = await insertReviewCard(member.id, {
+      progress: { speak: { round: 0, dueAt: null } },
+    });
+
+    const lemmas = await dueSpeakLemmas(db, member.id);
+
+    expect(lemmas).toEqual([roundZeroDue.lemma]);
+    expect(lemmas).not.toContain(roundZeroFuture.lemma);
+    expect(lemmas).not.toContain(roundZeroNew.lemma);
   });
 });
 

@@ -1,5 +1,5 @@
 // Pure rules of Speak review (.docs/design/rules.md, Speak, and .docs/design/interfaces.md, 提交
-// Speak 录音): audio upload bounds, accepted MIME types and their file extensions for blind
+// Speak 录音): audio upload bounds, accepted MIME types and their file extensions for
 // transcription, spoken-text normalization for exact matching, and blank-transcription detection.
 
 /** The largest Speak audio upload accepted by the endpoint, in bytes (1 MiB). */

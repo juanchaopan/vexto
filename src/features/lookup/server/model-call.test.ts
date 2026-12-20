@@ -1,4 +1,4 @@
-// Unit tests for OpenAI Responses API tasks and blind transcription calls (.docs/design/rules.md,
+// Unit tests for OpenAI Responses API tasks and transcription calls (.docs/design/rules.md,
 // 输出, 句子语法分析, Speak and 用量记录): per-task call overrides, duration-based usage tracking,
 // unknown-duration handling, single retry on temporary failures, non-retryable API errors, and
 // timeout usage outcomes.

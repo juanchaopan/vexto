@@ -947,7 +947,7 @@ describe('submitting a Speak recording', () => {
     expect(await receiptCount(member.id)).toBe(0);
   });
 
-  it('uses blind transcription and an IPA-first strict homophone schema with multi-form matching rules', async () => {
+  it('uses vocabulary-prompted transcription and an IPA-first strict homophone schema with multi-form matching rules', async () => {
     const member = await signInAsMember();
     const phishingCard = await insertReviewCard(member.id, {
       lemma: 'phishing-resistant',
@@ -1098,7 +1098,7 @@ describe('submitting a Speak recording', () => {
     expect(openai.requests).toHaveLength(1);
   });
 
-  it('rejects minimal pairs with blind transcription', async () => {
+  it('rejects minimal pairs with vocabulary-prompted transcription', async () => {
     const member = await signInAsMember();
     const phishingCard = await insertReviewCard(member.id, {
       lemma: 'phishing-resistant',
